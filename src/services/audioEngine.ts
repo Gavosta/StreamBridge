@@ -1,0 +1,316 @@
+import { DEFAULT_EQ_BANDS } from '../data/defaultCatalog';
+import { EqBand, Track } from '../types/audio';
+import { getSynthTrackBlobUrl } from '../utils/synthTracks';
+
+export interface AudioEngineCallbacks {
+  onTimeUpdate: (currentTime: number, duration: number) => void;
+  onPlayStateChange: (isPlaying: boolean) => void;
+  onBufferingChange: (isBuffering: boolean) => void;
+  onEnded: () => void;
+  onError: (message: string) => void;
+  onWebAudioModeChange: (eqActive: boolean) => void;
+}
+
+class StreamBridgeAudioEngine {
+  private corsAudio: HTMLAudioElement;
+  private fallbackAudio: HTMLAudioElement;
+  private activeElement: HTMLAudioElement;
+
+  private audioCtx: AudioContext | null = null;
+  private sourceNode: MediaElementAudioSourceNode | null = null;
+  private filterNodes: BiquadFilterNode[] = [];
+  private gainNode: GainNode | null = null;
+  private analyserNode: AnalyserNode | null = null;
+
+  private currentTrack: Track | null = null;
+  private eqBands: EqBand[] = DEFAULT_EQ_BANDS.map((b) => ({ ...b }));
+  private eqEnabled = true;
+  private volume = 0.8;
+  private muted = false;
+  private playbackRate = 1;
+  private webAudioActive = false;
+  private triedFallbackForCurrent = false;
+  private callbacks: AudioEngineCallbacks | null = null;
+
+  constructor() {
+    this.corsAudio = new Audio();
+    this.corsAudio.crossOrigin = 'anonymous';
+    this.corsAudio.preload = 'metadata';
+
+    this.fallbackAudio = new Audio();
+    this.fallbackAudio.preload = 'metadata';
+
+    this.activeElement = this.corsAudio;
+    this.bindEvents(this.corsAudio, true);
+    this.bindEvents(this.fallbackAudio, false);
+  }
+
+  public setCallbacks(callbacks: AudioEngineCallbacks) {
+    this.callbacks = callbacks;
+  }
+
+  private bindEvents(el: HTMLAudioElement, isCorsEl: boolean) {
+    el.addEventListener('timeupdate', () => {
+      if (el !== this.activeElement) return;
+      const dur = Number.isFinite(el.duration) ? el.duration : 0;
+      this.callbacks?.onTimeUpdate(el.currentTime || 0, dur);
+    });
+
+    el.addEventListener('loadedmetadata', () => {
+      if (el !== this.activeElement) return;
+      const dur = Number.isFinite(el.duration) ? el.duration : 0;
+      this.callbacks?.onTimeUpdate(el.currentTime || 0, dur);
+    });
+
+    el.addEventListener('playing', () => {
+      if (el !== this.activeElement) return;
+      this.callbacks?.onBufferingChange(false);
+      this.callbacks?.onPlayStateChange(true);
+    });
+
+    el.addEventListener('pause', () => {
+      if (el !== this.activeElement) return;
+      this.callbacks?.onPlayStateChange(false);
+    });
+
+    el.addEventListener('waiting', () => {
+      if (el !== this.activeElement) return;
+      this.callbacks?.onBufferingChange(true);
+    });
+
+    el.addEventListener('canplay', () => {
+      if (el !== this.activeElement) return;
+      this.callbacks?.onBufferingChange(false);
+    });
+
+    el.addEventListener('ended', () => {
+      if (el !== this.activeElement) return;
+      this.callbacks?.onPlayStateChange(false);
+      this.callbacks?.onEnded();
+    });
+
+    el.addEventListener('error', () => {
+      if (el !== this.activeElement) return;
+      // If CORS-enabled audio fails on a remote stream, retry seamlessly via non-CORS fallback element
+      if (
+        isCorsEl &&
+        !this.triedFallbackForCurrent &&
+        this.currentTrack &&
+        (this.currentTrack.sourceType === 'url' || this.currentTrack.sourceType === 'radio')
+      ) {
+        this.triedFallbackForCurrent = true;
+        this.switchToFallbackAndPlay();
+        return;
+      }
+
+      this.callbacks?.onBufferingChange(false);
+      this.callbacks?.onPlayStateChange(false);
+      this.callbacks?.onError(
+        this.currentTrack
+          ? `Unable to play "${this.currentTrack.title}". Check the stream URL or audio format.`
+          : 'Audio playback error.'
+      );
+    });
+  }
+
+  private initWebAudioIfNeeded() {
+    if (this.audioCtx) return;
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+
+    const ctx = new AudioCtx();
+    const source = ctx.createMediaElementSource(this.corsAudio);
+    const filters = this.eqBands.map((band) => {
+      const filter = ctx.createBiquadFilter();
+      filter.type = band.type;
+      filter.frequency.value = band.frequency;
+      filter.Q.value = 1.0;
+      filter.gain.value = this.eqEnabled ? band.gain : 0;
+      return filter;
+    });
+
+    const gain = ctx.createGain();
+    gain.gain.value = this.muted ? 0 : this.volume;
+
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 128;
+    analyser.smoothingTimeConstant = 0.82;
+
+    // Chain: source -> filters -> gain -> analyser -> destination
+    let prev: AudioNode = source;
+    for (const f of filters) {
+      prev.connect(f);
+      prev = f;
+    }
+    prev.connect(gain);
+    gain.connect(analyser);
+    analyser.connect(ctx.destination);
+
+    this.audioCtx = ctx;
+    this.sourceNode = source;
+    this.filterNodes = filters;
+    this.gainNode = gain;
+    this.analyserNode = analyser;
+  }
+
+  private resolvePlayableUrl(track: Track): string {
+    if (track.sourceType === 'library' && track.synthPreset) {
+      return getSynthTrackBlobUrl(track.synthPreset, track.duration || 28);
+    }
+    return track.streamUrl;
+  }
+
+  private async switchToFallbackAndPlay() {
+    if (!this.currentTrack) return;
+    const url = this.resolvePlayableUrl(this.currentTrack);
+    this.corsAudio.pause();
+    this.corsAudio.removeAttribute('src');
+
+    this.activeElement = this.fallbackAudio;
+    this.webAudioActive = false;
+    this.callbacks?.onWebAudioModeChange(false);
+
+    this.fallbackAudio.src = url;
+    this.fallbackAudio.volume = this.muted ? 0 : this.volume;
+    this.fallbackAudio.playbackRate = this.currentTrack.isLive ? 1 : this.playbackRate;
+    try {
+      await this.fallbackAudio.play();
+    } catch {
+      this.callbacks?.onBufferingChange(false);
+      this.callbacks?.onPlayStateChange(false);
+      this.callbacks?.onError(
+        `Stream "${this.currentTrack.title}" could not be reached or blocked by browser security.`
+      );
+    }
+  }
+
+  public async loadAndPlay(track: Track, autoPlay = true) {
+    this.currentTrack = track;
+    this.triedFallbackForCurrent = false;
+
+    if (track.needsRelink || (!track.streamUrl && track.sourceType !== 'library')) {
+      this.callbacks?.onError(
+        `"${track.title}" is a local file from a previous session. Re-import the file to play it.`
+      );
+      return;
+    }
+
+    const url = this.resolvePlayableUrl(track);
+
+    // Stop both before loading new source
+    this.corsAudio.pause();
+    this.fallbackAudio.pause();
+
+    // Use Web Audio graph on corsAudio first
+    this.activeElement = this.corsAudio;
+    this.initWebAudioIfNeeded();
+    if (this.audioCtx && this.audioCtx.state === 'suspended') {
+      try {
+        await this.audioCtx.resume();
+      } catch {
+        // Ignore resume failure prior to gesture
+      }
+    }
+
+    this.webAudioActive = Boolean(this.audioCtx && this.sourceNode);
+    this.callbacks?.onWebAudioModeChange(this.webAudioActive);
+
+    this.corsAudio.src = url;
+    this.corsAudio.playbackRate = track.isLive ? 1 : this.playbackRate;
+    this.applyVolume();
+
+    if (autoPlay) {
+      this.callbacks?.onBufferingChange(true);
+      try {
+        await this.corsAudio.play();
+      } catch (err) {
+        // If playback threw due to CORS or autoplay restriction, fallback element might be needed on network error
+        if (err instanceof DOMException && err.name === 'NotAllowedError') {
+          this.callbacks?.onBufferingChange(false);
+          this.callbacks?.onPlayStateChange(false);
+        }
+      }
+    }
+  }
+
+  public async togglePlay(): Promise<boolean> {
+    if (!this.currentTrack) return false;
+    if (this.activeElement.paused) {
+      if (this.audioCtx && this.audioCtx.state === 'suspended') {
+        await this.audioCtx.resume();
+      }
+      try {
+        await this.activeElement.play();
+        return true;
+      } catch {
+        return false;
+      }
+    } else {
+      this.activeElement.pause();
+      return false;
+    }
+  }
+
+  public pause() {
+    this.activeElement.pause();
+  }
+
+  public seek(seconds: number) {
+    if (!this.currentTrack || this.currentTrack.isLive) return;
+    if (Number.isFinite(seconds) && seconds >= 0) {
+      this.activeElement.currentTime = seconds;
+    }
+  }
+
+  public setVolume(vol: number) {
+    this.volume = Math.max(0, Math.min(1, vol));
+    this.applyVolume();
+  }
+
+  public setMuted(muted: boolean) {
+    this.muted = muted;
+    this.applyVolume();
+  }
+
+  private applyVolume() {
+    const effective = this.muted ? 0 : this.volume;
+    if (this.activeElement === this.corsAudio && this.gainNode) {
+      this.corsAudio.volume = 1;
+      this.gainNode.gain.value = effective;
+    } else {
+      this.fallbackAudio.volume = effective;
+      this.corsAudio.volume = effective;
+    }
+  }
+
+  public setPlaybackRate(rate: number) {
+    this.playbackRate = rate;
+    if (this.currentTrack && !this.currentTrack.isLive) {
+      this.activeElement.playbackRate = rate;
+    }
+  }
+
+  public setEqBands(bands: EqBand[], enabled: boolean) {
+    this.eqBands = bands.map((b) => ({ ...b }));
+    this.eqEnabled = enabled;
+    this.filterNodes.forEach((node, idx) => {
+      if (this.eqBands[idx]) {
+        node.gain.value = enabled ? this.eqBands[idx].gain : 0;
+      }
+    });
+  }
+
+  public getFrequencyData(target: Uint8Array<ArrayBuffer>): boolean {
+    if (!this.analyserNode || !this.webAudioActive || this.activeElement.paused) {
+      return false;
+    }
+    this.analyserNode.getByteFrequencyData(target);
+    return true;
+  }
+
+  public getAnalyserBinCount(): number {
+    return this.analyserNode?.frequencyBinCount ?? 64;
+  }
+}
+
+export const audioEngine = new StreamBridgeAudioEngine();

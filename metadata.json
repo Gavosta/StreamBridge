@@ -1,0 +1,5 @@
+{
+  "name": "StreamBridge",
+  "description": "Unified multi-source music player bridging local audio files, remote stream URLs, live radio, and built-in studio tracks.",
+  "requestFramePermissions": []
+}
