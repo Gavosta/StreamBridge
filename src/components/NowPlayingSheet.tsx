@@ -274,7 +274,10 @@ export function NowPlayingSheet({
       aria-label="Lecteur immersif"
     >
       {/* Top Handle & Header */}
-      <div className="w-full max-w-lg mx-auto px-6 pt-3 pb-2 flex flex-col items-center shrink-0">
+      <div
+        style={{ paddingTop: 'calc(var(--safe-top) + 0.75rem)' }}
+        className="w-full max-w-lg mx-auto px-6 pb-2 flex flex-col items-center shrink-0"
+      >
         <div className="w-10 h-1.5 rounded-full bg-white/25 mb-3" />
         <div className="w-full flex items-center justify-between">
           <button

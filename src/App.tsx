@@ -213,7 +213,7 @@ export function App() {
         onOpenCreatePlaylist={() => setIsPlaylistModalOpen(true)}
       />
 
-      <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
+      <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden pt-[var(--safe-top)] lg:pt-0">
         <OfflineBanner offlineCount={player.offlineTracks.length} />
 
         {/* Desktop Header Bar */}
@@ -270,7 +270,7 @@ export function App() {
         </header>
 
         {/* Scrollable Content Viewport */}
-        <main className="flex-1 overflow-y-auto px-4 sm:px-8 pt-4 sm:pt-6 pb-36 lg:pb-28">
+        <main className="flex-1 overflow-y-auto px-4 sm:px-8 pt-4 sm:pt-6 pb-[calc(9.5rem+var(--safe-bottom))] lg:pb-28">
           <div className="max-w-6xl mx-auto">
             {activeSection === 'home' && (
               <HomeView
@@ -800,7 +800,10 @@ export function App() {
       />
 
       {player.toasts.length > 0 && (
-        <div className="fixed top-4 right-4 z-50 flex flex-col gap-2 max-w-sm">
+        <div
+          style={{ top: 'calc(var(--safe-top) + 0.75rem)' }}
+          className="fixed right-4 left-4 sm:left-auto z-50 flex flex-col gap-2 sm:max-w-sm"
+        >
           {player.toasts.map((toast) => (
             <div
               key={toast.id}

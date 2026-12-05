@@ -182,7 +182,8 @@ export function Sidebar({
       {/* Mobile Bottom Navigation (compact 52px matching Photo 2) */}
       <nav
         aria-label="Navigation mobile"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-13 bg-[#090A0D]/95 backdrop-blur-lg border-t border-white/8 grid grid-cols-4 items-center px-2"
+        style={{ paddingBottom: 'var(--safe-bottom)' }}
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 min-h-[52px] bg-[#090A0D]/95 backdrop-blur-lg border-t border-white/8 grid grid-cols-4 items-center px-2"
       >
         {mobileTabs.map((item) => {
           const Icon = item.icon;

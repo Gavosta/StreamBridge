@@ -81,7 +81,10 @@ export function PlayerBar({
   return (
     <>
       {/* Mobile Floating Translucent Mini-Player Pill (Matches Photo 2 Left) */}
-      <div className="lg:hidden fixed bottom-[60px] left-2.5 right-2.5 z-30">
+      <div
+        style={{ bottom: 'calc(60px + var(--safe-bottom))' }}
+        className="lg:hidden fixed left-2.5 right-2.5 z-30"
+      >
         <div className="relative rounded-2xl bg-[#1C2029]/90 backdrop-blur-xl border border-white/12 shadow-[0_12px_32px_rgba(0,0,0,0.55)] overflow-hidden">
           <div className="h-14 px-2.5 flex items-center justify-between gap-2.5">
             <button

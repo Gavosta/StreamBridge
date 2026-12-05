@@ -164,6 +164,7 @@ export function AddProviderSheet({
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
+  const [authFallbackUrl, setAuthFallbackUrl] = useState<string | null>(null);
 
   // Local file state
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -202,6 +203,7 @@ export function AddProviderSheet({
     setSelected(initialProvider ?? null);
     setErrorMsg('');
     setStatusMsg('');
+    setAuthFallbackUrl(null);
   }, [initialProvider, isOpen]);
 
   useEffect(() => {
@@ -232,9 +234,31 @@ export function AddProviderSheet({
     onClose();
   };
 
+  const openExternalAuthUrl = (url: string, name: string, features: string): boolean => {
+    try {
+      const popup = window.open(url, name, features);
+      if (popup) return true;
+    } catch {
+      // Ignore popup error and try anchor fallback
+    }
+    try {
+      const a = document.createElement('a');
+      a.href = url;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   // --- PLEX BROWSER PIN OAUTH ---
   const handlePlexBrowserLogin = async () => {
     setErrorMsg('');
+    setAuthFallbackUrl(null);
     setStatusMsg('Ouverture de la connexion Plex dans le navigateur...');
     setBusy(true);
     try {
@@ -244,20 +268,17 @@ export function AddProviderSheet({
 
       const pin = await createPlexPin(savedClientId);
       setPlexClientId(pin.clientId);
+      setAuthFallbackUrl(pin.authUrl);
 
-      const popup = window.open(pin.authUrl, 'plex_oauth', 'width=560,height=700');
-      if (!popup) {
-        setErrorMsg('Popup bloqué : autorisez les fenêtres contextuelles pour vous connecter à Plex.');
-        setBusy(false);
-        return;
-      }
+      openExternalAuthUrl(pin.authUrl, 'plex_oauth', 'width=560,height=700');
 
-      setStatusMsg('Validez la connexion sur app.plex.tv dans la fenêtre ouverte...');
+      setStatusMsg('Validez la connexion sur app.plex.tv puis revenez dans StreamBridge...');
 
+      if (plexPollRef.current) window.clearInterval(plexPollRef.current);
       let attempts = 0;
       plexPollRef.current = window.setInterval(async () => {
         attempts++;
-        if (attempts > 60) {
+        if (attempts > 90) {
           if (plexPollRef.current) window.clearInterval(plexPollRef.current);
           setBusy(false);
           setErrorMsg('Délai d’attente Plex expiré.');
@@ -267,6 +288,7 @@ export function AddProviderSheet({
           const check = await pollPlexPin(pin.id, pin.clientId, pin.code);
           if (check.authorized && check.authToken) {
             if (plexPollRef.current) window.clearInterval(plexPollRef.current);
+            setAuthFallbackUrl(null);
             setPlexToken(check.authToken);
             setStatusMsg('Connecté à Plex ! Recherche de vos serveurs...');
             const resources = await fetchPlexResources(check.authToken, pin.clientId);
@@ -404,22 +426,27 @@ export function AddProviderSheet({
   // --- AMAZON MUSIC ---
   const handleAmazonBrowserAuth = async () => {
     setErrorMsg('');
+    setAuthFallbackUrl(null);
     setBusy(true);
     try {
       const cfg = await getAmazonAuthConfig();
       const targetUrl = cfg.configured && cfg.authUrl ? cfg.authUrl : cfg.webPlayerUrl;
-      const popup = window.open(targetUrl, 'amazon_music_auth', 'width=620,height=720');
-      if (!popup) {
-        setErrorMsg('Popup bloqué : autorisez les fenêtres contextuelles pour ouvrir Amazon Music.');
+      setAuthFallbackUrl(targetUrl);
+      const opened = openExternalAuthUrl(targetUrl, 'amazon_music_auth', 'width=620,height=720');
+      if (!opened) {
+        setStatusMsg('Touchez le lien ci-dessous pour ouvrir Amazon Music dans votre navigateur.');
       } else {
         setStatusMsg(
           cfg.configured
-            ? 'Fenêtre OAuth Amazon ouverte. Finalisez la connexion dans le popup.'
+            ? 'Fenêtre OAuth Amazon ouverte. Finalisez la connexion dans le navigateur.'
             : 'Amazon Music ouvert dans votre navigateur. Importez ensuite votre playlist M3U/URL ou connectez votre serveur Bridge.'
         );
       }
     } catch {
-      setErrorMsg("Impossible d'ouvrir la connexion Amazon Music.");
+      const fallback = 'https://music.amazon.com';
+      setAuthFallbackUrl(fallback);
+      openExternalAuthUrl(fallback, 'amazon_music_auth', 'width=620,height=720');
+      setStatusMsg('Amazon Music ouvert dans votre navigateur. Importez ensuite votre playlist M3U/URL.');
     } finally {
       setBusy(false);
     }
@@ -531,12 +558,13 @@ export function AddProviderSheet({
 
   return (
     <div
+      style={{ paddingTop: 'calc(var(--safe-top) + 0.5rem)' }}
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-black/75 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
       aria-label="Ajouter un fournisseur de médias"
     >
-      <div className="w-full max-w-lg max-h-[90vh] rounded-t-3xl sm:rounded-3xl bg-[#14171F] border border-white/12 shadow-2xl flex flex-col overflow-hidden">
+      <div className="w-full max-w-lg max-h-full sm:max-h-[90vh] rounded-t-3xl sm:rounded-3xl bg-[#14171F] border border-white/12 shadow-2xl flex flex-col overflow-hidden">
         {/* Top Sheet Handle + Header (Matches Photo 3) */}
         <div className="px-5 pt-3 pb-3.5 border-b border-white/8 flex flex-col gap-2">
           <div className="sm:hidden w-10 h-1.5 rounded-full bg-white/20 mx-auto" />
@@ -1116,9 +1144,22 @@ export function AddProviderSheet({
           )}
 
           {statusMsg && (
-            <div className="p-3 rounded-xl bg-emerald-500/12 border border-emerald-500/30 text-emerald-200 text-xs flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-              <span>{statusMsg}</span>
+            <div className="p-3 rounded-xl bg-emerald-500/12 border border-emerald-500/30 text-emerald-200 text-xs space-y-2">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span>{statusMsg}</span>
+              </div>
+              {authFallbackUrl && (
+                <a
+                  href={authFallbackUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 text-amber-300 underline font-medium"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Ouvrir le lien dans le navigateur</span>
+                </a>
+              )}
             </div>
           )}
 

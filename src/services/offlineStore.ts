@@ -273,9 +273,26 @@ export async function lookupOnlineLyrics(title: string, artist: string): Promise
     const res = await fetch(
       `/api/lyrics?title=${encodeURIComponent(title)}&artist=${encodeURIComponent(artist)}`
     );
-    if (!res.ok) return null;
-    const data = (await res.json()) as { lyrics?: string | null };
-    return data.lyrics || null;
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    if (res.ok && ct.includes('application/json')) {
+      const data = (await res.json()) as { lyrics?: string | null };
+      return data.lyrics || null;
+    }
+  } catch {
+    // Fall back to direct LRCLIB lookup (Android APK / static mode)
+  }
+
+  try {
+    const url = new URL('https://lrclib.net/api/get');
+    url.searchParams.set('track_name', title);
+    if (artist) url.searchParams.set('artist_name', artist);
+    const directRes = await fetch(url.toString());
+    if (!directRes.ok) return null;
+    const data = (await directRes.json()) as {
+      syncedLyrics?: string | null;
+      plainLyrics?: string | null;
+    };
+    return data.syncedLyrics || data.plainLyrics || null;
   } catch {
     return null;
   }

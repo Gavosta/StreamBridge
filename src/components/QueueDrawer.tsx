@@ -33,7 +33,10 @@ export function QueueDrawer({
         aria-label="Playback queue"
         className="w-full max-w-md bg-[#11141A] border-l border-white/10 h-full flex flex-col shadow-2xl"
       >
-        <div className="px-5 py-4 border-b border-white/8 flex items-center justify-between">
+        <div
+          style={{ paddingTop: 'calc(var(--safe-top) + 1rem)' }}
+          className="px-5 pb-4 border-b border-white/8 flex items-center justify-between"
+        >
           <h2 className="font-display text-base font-semibold text-zinc-100">
             Playback Queue
           </h2>
