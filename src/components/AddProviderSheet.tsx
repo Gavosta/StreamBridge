@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { PointerEvent as ReactPointerEvent, TouchEvent as ReactTouchEvent } from 'react';
 import {
   ArrowLeft,
   Check,
@@ -178,6 +179,26 @@ export function AddProviderSheet({
   const [errorMsg, setErrorMsg] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
   const [authFallbackUrl, setAuthFallbackUrl] = useState<string | null>(null);
+  const [sheetDragY, setSheetDragY] = useState(0);
+  const [isDraggingSheet, setIsDraggingSheet] = useState(false);
+  const topHandleDragRef = useRef<{ active: boolean; startY: number; startAt: number; moved: boolean }>({
+    active: false,
+    startY: 0,
+    startAt: 0,
+    moved: false,
+  });
+  const lateralSwipeRef = useRef<{ active: boolean; startX: number; startY: number }>({
+    active: false,
+    startX: 0,
+    startY: 0,
+  });
+
+  useEffect(() => {
+    if (!isOpen) {
+      setSheetDragY(0);
+      setIsDraggingSheet(false);
+    }
+  }, [isOpen]);
 
   // Local file state
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -452,7 +473,92 @@ export function AddProviderSheet({
 
   const handleClose = () => {
     stopPlexPolling();
+    setSheetDragY(0);
     onClose();
+  };
+
+  const resetToProviderList = () => {
+    stopPlexPolling();
+    setBusy(false);
+    setSelected(null);
+    setErrorMsg('');
+    setStatusMsg('');
+    setAuthFallbackUrl(null);
+    setPlexLinkCode('');
+  };
+
+  const handleHeaderPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button')) return;
+    topHandleDragRef.current = {
+      active: true,
+      startY: e.clientY,
+      startAt: performance.now(),
+      moved: false,
+    };
+    setIsDraggingSheet(true);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore
+    }
+  };
+
+  const handleHeaderPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!topHandleDragRef.current.active) return;
+    const dy = e.clientY - topHandleDragRef.current.startY;
+    if (Math.abs(dy) > 6) topHandleDragRef.current.moved = true;
+    setSheetDragY(dy > 0 ? Math.min(dy, 360) : 0);
+  };
+
+  const handleHeaderPointerEnd = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!topHandleDragRef.current.active) return;
+    topHandleDragRef.current.active = false;
+    setIsDraggingSheet(false);
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore
+    }
+    const dy = Math.max(0, e.clientY - topHandleDragRef.current.startY);
+    const dt = Math.max(1, performance.now() - topHandleDragRef.current.startAt);
+    if (dy >= 65 || dy / dt > 0.55) {
+      handleClose();
+      return;
+    }
+    setSheetDragY(0);
+  };
+
+  const handleSheetTouchStart = (e: ReactTouchEvent<HTMLDivElement>) => {
+    if (e.touches.length !== 1) return;
+    const target = e.target as HTMLElement | null;
+    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) {
+      lateralSwipeRef.current.active = false;
+      return;
+    }
+    const t = e.touches[0];
+    lateralSwipeRef.current = {
+      active: t.clientX <= 64,
+      startX: t.clientX,
+      startY: t.clientY,
+    };
+  };
+
+  const handleSheetTouchEnd = (e: ReactTouchEvent<HTMLDivElement>) => {
+    if (!lateralSwipeRef.current.active || e.changedTouches.length === 0) return;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - lateralSwipeRef.current.startX;
+    const dy = t.clientY - lateralSwipeRef.current.startY;
+    lateralSwipeRef.current.active = false;
+    if (dx > 65 && dx > Math.abs(dy) * 1.35) {
+      if (selected) {
+        resetToProviderList();
+      } else {
+        handleClose();
+      }
+    }
   };
 
   const isNativeAndroid = () => {
@@ -879,23 +985,40 @@ export function AddProviderSheet({
       aria-modal="true"
       aria-label="Ajouter un fournisseur de médias"
     >
-      <div className="w-full max-w-lg max-h-full sm:max-h-[90vh] rounded-t-3xl sm:rounded-3xl bg-[#14171F] border border-white/12 shadow-2xl flex flex-col overflow-hidden">
-        {/* Top Sheet Handle + Header (Matches Photo 3) */}
-        <div className="px-5 pt-3 pb-3.5 border-b border-white/8 flex flex-col gap-2">
-          <div className="sm:hidden w-10 h-1.5 rounded-full bg-white/20 mx-auto" />
+      <div
+        style={{
+          transform: sheetDragY > 0 ? `translateY(${sheetDragY}px)` : undefined,
+          transition: isDraggingSheet ? 'none' : 'transform 200ms ease-out',
+        }}
+        onTouchStart={handleSheetTouchStart}
+        onTouchEnd={handleSheetTouchEnd}
+        className="w-full max-w-lg max-h-full sm:max-h-[90vh] rounded-t-3xl sm:rounded-3xl bg-[#14171F] border border-white/12 shadow-2xl flex flex-col overflow-hidden"
+      >
+        {/* Top Sheet Handle + Header */}
+        <div
+          onPointerDown={handleHeaderPointerDown}
+          onPointerMove={handleHeaderPointerMove}
+          onPointerUp={handleHeaderPointerEnd}
+          onPointerCancel={handleHeaderPointerEnd}
+          className="px-5 pt-2.5 pb-3.5 border-b border-white/8 flex flex-col gap-2 select-none touch-none"
+        >
+          <div
+            role="button"
+            tabIndex={0}
+            onClick={handleClose}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') handleClose();
+            }}
+            aria-label="Glisser vers le bas pour fermer"
+            className="sm:hidden py-1.5 -my-1 flex justify-center cursor-grab active:cursor-grabbing"
+          >
+            <div className="w-12 h-1.5 rounded-full bg-white/30" />
+          </div>
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
               {selected && (
                 <button
-                  onClick={() => {
-                    stopPlexPolling();
-                    setBusy(false);
-                    setSelected(null);
-                    setErrorMsg('');
-                    setStatusMsg('');
-                    setAuthFallbackUrl(null);
-                    setPlexLinkCode('');
-                  }}
+                  onClick={resetToProviderList}
                   aria-label="Retour aux fournisseurs"
                   className="min-w-[38px] min-h-[38px] -ml-1 rounded-xl flex items-center justify-center text-zinc-300 hover:bg-white/10"
                 >

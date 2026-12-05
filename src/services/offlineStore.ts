@@ -389,7 +389,7 @@ export async function lookupOnlineLyrics(title: string, artist: string): Promise
       const res = await fetchWithTimeout(
         `/api/lyrics?title=${encodeURIComponent(title)}&artist=${encodeURIComponent(artist)}`,
         {},
-        5000
+        8000
       );
       const ct = (res.headers.get('content-type') || '').toLowerCase();
       if (res.ok && ct.includes('application/json')) {
@@ -410,7 +410,7 @@ export async function lookupOnlineLyrics(title: string, artist: string): Promise
     const url = new URL('https://lrclib.net/api/get');
     url.searchParams.set('track_name', title);
     if (artist) url.searchParams.set('artist_name', artist);
-    const directRes = await fetchWithTimeout(url.toString(), {}, 5000);
+    const directRes = await fetchWithTimeout(url.toString(), {}, 8000);
     if (!directRes.ok) return null;
     const text = (await directRes.text()).trim();
     if (!text || text.startsWith('<')) return null;
@@ -547,9 +547,9 @@ export async function cacheTrackForOffline(
 
     let blob: Blob | null = null;
     let lastError: unknown = null;
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        const response = await fetchWithTimeout(sourceUrl, {}, 45000);
+        const response = await fetchWithTimeout(sourceUrl, {}, 60000);
         if (!response.ok) {
           throw new Error(`Échec du téléchargement (${response.status})`);
         }
@@ -561,8 +561,8 @@ export async function cacheTrackForOffline(
         break;
       } catch (err) {
         lastError = err;
-        if (attempt === 0) {
-          await new Promise((r) => setTimeout(r, 400));
+        if (attempt < 2) {
+          await new Promise((r) => setTimeout(r, attempt === 0 ? 500 : 1500));
         }
       }
     }
@@ -589,7 +589,7 @@ export async function cacheTrackForOffline(
   let hasSavedArtwork = Boolean(track.hasCachedArtwork);
   if (options.cacheArtwork && track.artworkUrl && !track.hasCachedArtwork) {
     try {
-      const artRes = await fetchWithTimeout(track.artworkUrl, {}, 10000);
+      const artRes = await fetchWithTimeout(track.artworkUrl, {}, 15000);
       if (artRes.ok) {
         const artBlob = await artRes.blob();
         if (artBlob && artBlob.size > 0) {

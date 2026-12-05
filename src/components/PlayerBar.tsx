@@ -205,13 +205,18 @@ export const PlayerBar = memo(function PlayerBar({
               <button
                 onClick={onToggleShuffle}
                 aria-label="Aléatoire"
-                className={`flex min-w-[36px] min-h-[36px] rounded-lg items-center justify-center transition-colors ${
+                aria-pressed={shuffle}
+                title={shuffle ? 'Lecture aléatoire activée' : 'Activer la lecture aléatoire'}
+                className={`relative flex min-w-[36px] min-h-[36px] rounded-lg items-center justify-center transition-colors ${
                   shuffle
-                    ? 'text-amber-400 bg-amber-500/10'
+                    ? 'text-[#92d813] bg-[#92d813]/15 ring-1 ring-[#92d813]/35'
                     : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/6'
                 }`}
               >
                 <Shuffle className="w-4 h-4" />
+                {shuffle && (
+                  <span className="absolute bottom-1 w-1 h-1 rounded-full bg-[#92d813]" />
+                )}
               </button>
 
               <button
@@ -247,9 +252,17 @@ export const PlayerBar = memo(function PlayerBar({
               <button
                 onClick={onCycleRepeat}
                 aria-label={`Répéter : ${repeatMode}`}
-                className={`flex min-w-[36px] min-h-[36px] rounded-lg items-center justify-center transition-colors ${
+                aria-pressed={repeatMode !== 'off'}
+                title={
+                  repeatMode === 'one'
+                    ? 'Répéter ce titre'
+                    : repeatMode === 'all'
+                    ? 'Répéter toute la liste'
+                    : 'Répétition désactivée'
+                }
+                className={`relative flex min-w-[36px] min-h-[36px] rounded-lg items-center justify-center transition-colors ${
                   repeatMode !== 'off'
-                    ? 'text-amber-400 bg-amber-500/10'
+                    ? 'text-[#92d813] bg-[#92d813]/15 ring-1 ring-[#92d813]/35'
                     : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/6'
                 }`}
               >
@@ -257,6 +270,9 @@ export const PlayerBar = memo(function PlayerBar({
                   <Repeat1 className="w-4 h-4" />
                 ) : (
                   <Repeat className="w-4 h-4" />
+                )}
+                {repeatMode !== 'off' && (
+                  <span className="absolute bottom-1 w-1 h-1 rounded-full bg-[#92d813]" />
                 )}
               </button>
             </div>

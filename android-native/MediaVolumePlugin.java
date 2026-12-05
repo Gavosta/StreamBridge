@@ -1,10 +1,12 @@
 package com.gavosta.streambridge;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.database.ContentObserver;
 import android.media.AudioManager;
 import android.net.Uri;
@@ -13,6 +15,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.webkit.WebView;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -83,6 +86,7 @@ public class MediaVolumePlugin extends Plugin {
 
   @Override
   protected void handleOnDestroy() {
+    OfflineCacheService.stop(getContext());
     stopAuthPolling();
     if (authScheduler != null) {
       authScheduler.shutdownNow();
@@ -545,5 +549,84 @@ public class MediaVolumePlugin extends Plugin {
         deleteRecursively(stagingDir);
       }
     });
+  }
+
+  private void keepWebViewAwakeInBackground(boolean keepAwake) {
+    Activity activity = getActivity();
+    if (activity == null || getBridge() == null || getBridge().getWebView() == null) return;
+    final WebView wv = getBridge().getWebView();
+    activity.runOnUiThread(() -> {
+      try {
+        if (keepAwake) {
+          wv.resumeTimers();
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
+          }
+        } else {
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_BOUND, true);
+          }
+        }
+      } catch (Exception ignored) {
+      }
+    });
+  }
+
+  @PluginMethod
+  public void startBackgroundCache(PluginCall call) {
+    int completed = call.getInt("completed", 0);
+    int total = call.getInt("total", 0);
+    String title = call.getString("title", "");
+
+    if (Build.VERSION.SDK_INT >= 33) {
+      Activity activity = getActivity();
+      if (
+        activity != null &&
+        activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+          != PackageManager.PERMISSION_GRANTED
+      ) {
+        try {
+          activity.requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, 4202);
+        } catch (Exception ignored) {
+        }
+      }
+    }
+
+    OfflineCacheService.start(getContext(), completed, total, title);
+    keepWebViewAwakeInBackground(true);
+
+    JSObject res = new JSObject();
+    res.put("started", true);
+    call.resolve(res);
+  }
+
+  @PluginMethod
+  public void updateBackgroundCache(PluginCall call) {
+    int completed = call.getInt("completed", 0);
+    int total = call.getInt("total", 0);
+    String title = call.getString("title", "");
+
+    OfflineCacheService.updateNotification(getContext(), completed, total, title);
+
+    JSObject res = new JSObject();
+    res.put("updated", true);
+    call.resolve(res);
+  }
+
+  @PluginMethod
+  public void stopBackgroundCache(PluginCall call) {
+    OfflineCacheService.stop(getContext());
+    keepWebViewAwakeInBackground(false);
+
+    JSObject res = new JSObject();
+    res.put("stopped", true);
+    call.resolve(res);
+  }
+
+  @PluginMethod
+  public void isBackgroundCacheRunning(PluginCall call) {
+    JSObject res = new JSObject();
+    res.put("running", OfflineCacheService.isRunning());
+    call.resolve(res);
   }
 }

@@ -29,6 +29,7 @@ class StreamBridgeAudioEngine {
   private volume = 1.0;
   private muted = false;
   private playbackRate = 1;
+  private repeatOne = false;
   private webAudioActive = false;
   private triedFallbackForCurrent = false;
   private callbacks: AudioEngineCallbacks | null = null;
@@ -224,6 +225,8 @@ class StreamBridgeAudioEngine {
 
     this.corsAudio.src = url;
     this.corsAudio.playbackRate = track.isLive ? 1 : this.playbackRate;
+    this.corsAudio.loop = this.repeatOne && !track.isLive;
+    this.fallbackAudio.loop = this.repeatOne && !track.isLive;
     this.applyVolume();
 
     if (autoPlay) {
@@ -260,6 +263,33 @@ class StreamBridgeAudioEngine {
 
   public pause() {
     this.activeElement.pause();
+  }
+
+  public setRepeatOne(enabled: boolean) {
+    this.repeatOne = enabled;
+    this.corsAudio.loop = enabled;
+    this.fallbackAudio.loop = enabled;
+  }
+
+  public async replayCurrent() {
+    if (!this.currentTrack) return;
+    if (this.activeElement && this.activeElement.src) {
+      if (this.audioCtx && this.audioCtx.state === 'suspended') {
+        try {
+          await this.audioCtx.resume();
+        } catch {
+          // Ignore resume errors
+        }
+      }
+      try {
+        this.activeElement.currentTime = 0;
+        await this.activeElement.play();
+        return;
+      } catch {
+        // Fallback to full reload if direct replay fails
+      }
+    }
+    await this.loadAndPlay(this.currentTrack, true);
   }
 
   public seek(seconds: number) {

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import type { PointerEvent as ReactPointerEvent, TouchEvent as ReactTouchEvent } from 'react';
 import {
   CheckCircle2,
-  ChevronDown,
   Download,
   Edit3,
   FileText,
@@ -158,9 +158,29 @@ export function NowPlayingSheet({
   const [isEditingLyrics, setIsEditingLyrics] = useState(false);
   const [lyricsDraft, setLyricsDraft] = useState('');
   const [fetchingLyrics, setFetchingLyrics] = useState(false);
+  const [dragOffsetY, setDragOffsetY] = useState(0);
+  const [isDraggingSheet, setIsDraggingSheet] = useState(false);
 
   const lyricsContainerRef = useRef<HTMLDivElement | null>(null);
   const activeLineRef = useRef<HTMLButtonElement | null>(null);
+  const topDragRef = useRef<{ active: boolean; startY: number; startAt: number; moved: boolean }>({
+    active: false,
+    startY: 0,
+    startAt: 0,
+    moved: false,
+  });
+  const lateralSwipeRef = useRef<{ active: boolean; startX: number; startY: number }>({
+    active: false,
+    startX: 0,
+    startY: 0,
+  });
+
+  useEffect(() => {
+    if (!isOpen) {
+      setDragOffsetY(0);
+      setIsDraggingSheet(false);
+    }
+  }, [isOpen]);
 
   useEffect(() => {
     setIsEditingLyrics(false);
@@ -255,30 +275,127 @@ export function NowPlayingSheet({
     }
   };
 
+  const handleHandlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button[data-no-drag="true"]')) return;
+    topDragRef.current = {
+      active: true,
+      startY: e.clientY,
+      startAt: performance.now(),
+      moved: false,
+    };
+    setIsDraggingSheet(true);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore capture errors
+    }
+  };
+
+  const handleHandlePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!topDragRef.current.active) return;
+    const dy = e.clientY - topDragRef.current.startY;
+    if (Math.abs(dy) > 6) {
+      topDragRef.current.moved = true;
+    }
+    if (dy > 0) {
+      setDragOffsetY(Math.min(dy, 360));
+    } else {
+      setDragOffsetY(0);
+    }
+  };
+
+  const handleHandlePointerEnd = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!topDragRef.current.active) return;
+    topDragRef.current.active = false;
+    setIsDraggingSheet(false);
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore
+    }
+    const dy = Math.max(0, e.clientY - topDragRef.current.startY);
+    const dt = Math.max(1, performance.now() - topDragRef.current.startAt);
+    const velocity = dy / dt;
+    if (dy >= 65 || velocity > 0.55) {
+      setDragOffsetY(0);
+      onClose();
+      return;
+    }
+    setDragOffsetY(0);
+  };
+
+  const handleSheetTouchStart = (e: ReactTouchEvent<HTMLDivElement>) => {
+    if (e.touches.length !== 1) return;
+    const target = e.target as HTMLElement | null;
+    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) {
+      lateralSwipeRef.current.active = false;
+      return;
+    }
+    const t = e.touches[0];
+    lateralSwipeRef.current = {
+      active: t.clientX <= 64,
+      startX: t.clientX,
+      startY: t.clientY,
+    };
+  };
+
+  const handleSheetTouchEnd = (e: ReactTouchEvent<HTMLDivElement>) => {
+    if (!lateralSwipeRef.current.active || e.changedTouches.length === 0) return;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - lateralSwipeRef.current.startX;
+    const dy = t.clientY - lateralSwipeRef.current.startY;
+    lateralSwipeRef.current.active = false;
+    if (dx > 65 && dx > Math.abs(dy) * 1.35) {
+      onClose();
+    }
+  };
+
   return (
     <div
+      style={{
+        transform: dragOffsetY > 0 ? `translateY(${dragOffsetY}px)` : undefined,
+        opacity: dragOffsetY > 0 ? Math.max(0.4, 1 - dragOffsetY / 420) : 1,
+        transition: isDraggingSheet ? 'none' : 'transform 200ms ease-out, opacity 200ms ease-out',
+      }}
+      onTouchStart={handleSheetTouchStart}
+      onTouchEnd={handleSheetTouchEnd}
       className="fixed inset-0 z-50 flex flex-col bg-gradient-to-b from-[#3A3B3D] via-[#1C1D21] to-[#0B0C0F] text-white overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-label="Lecteur immersif"
     >
-      {/* Top Handle & Header */}
+      {/* Top Swipe Handle & Header */}
       <div
-        style={{ paddingTop: 'calc(var(--safe-top) + 0.75rem)' }}
-        className="w-full max-w-lg mx-auto px-6 pb-2 flex flex-col items-center shrink-0"
+        style={{ paddingTop: 'calc(var(--safe-top) + 0.65rem)' }}
+        onPointerDown={handleHandlePointerDown}
+        onPointerMove={handleHandlePointerMove}
+        onPointerUp={handleHandlePointerEnd}
+        onPointerCancel={handleHandlePointerEnd}
+        className="w-full max-w-lg mx-auto px-6 pb-2 flex flex-col items-center shrink-0 select-none touch-none"
       >
-        <div className="w-10 h-1.5 rounded-full bg-white/25 mb-3" />
-        <div className="w-full flex items-center justify-between">
-          <button
-            onClick={onClose}
-            aria-label="Réduire le lecteur"
-            className="min-w-[44px] min-h-[44px] -ml-2 rounded-full flex items-center justify-center text-white/80 hover:text-white"
+        <div className="w-full relative flex items-center justify-center min-h-[42px] mb-1">
+          <div
+            role="button"
+            tabIndex={0}
+            onClick={() => {
+              if (!topDragRef.current.moved) onClose();
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') onClose();
+            }}
+            aria-label="Glisser vers le bas pour réduire le lecteur"
+            className="px-10 py-3 -my-2 flex items-center justify-center cursor-grab active:cursor-grabbing"
           >
-            <ChevronDown className="w-6 h-6" />
-          </button>
+            <div className="w-12 h-1.5 rounded-full bg-white/35 hover:bg-white/55 transition-colors" />
+          </div>
 
-          {!track.isLive ? (
+          {!track.isLive && (
             <button
+              type="button"
+              data-no-drag="true"
               onClick={() =>
                 track.isOffline ? onRemoveOffline(track.id) : onDownloadOffline(track)
               }
@@ -287,7 +404,7 @@ export function NowPlayingSheet({
                   ? 'Retirer du mode hors ligne'
                   : 'Télécharger hors ligne (320 kbps)'
               }
-              className={`min-w-[44px] min-h-[44px] -mr-2 rounded-full flex items-center justify-center transition-colors ${
+              className={`absolute right-0 top-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] -mr-2 rounded-full flex items-center justify-center transition-colors ${
                 track.isOffline
                   ? 'text-emerald-400'
                   : 'text-white/75 hover:text-white'
@@ -301,8 +418,6 @@ export function NowPlayingSheet({
                 <Download className="w-5 h-5" />
               )}
             </button>
-          ) : (
-            <div className="w-[44px]" />
           )}
         </div>
 
@@ -689,11 +804,18 @@ export function NowPlayingSheet({
             <button
               onClick={onToggleShuffle}
               aria-label="Lecture aléatoire"
-              className={`min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center transition-colors ${
-                shuffle ? 'text-amber-400' : 'text-white/60 hover:text-white'
+              aria-pressed={shuffle}
+              title={shuffle ? 'Lecture aléatoire activée' : 'Activer la lecture aléatoire'}
+              className={`relative min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center transition-all active:scale-95 ${
+                shuffle
+                  ? 'bg-[#92d813]/18 text-[#92d813] ring-1 ring-[#92d813]/45'
+                  : 'text-white/60 hover:text-white hover:bg-white/10'
               }`}
             >
               <Shuffle className="w-5 h-5" />
+              {shuffle && (
+                <span className="absolute bottom-1.5 w-1 h-1 rounded-full bg-[#92d813]" />
+              )}
             </button>
 
             <button
@@ -728,15 +850,28 @@ export function NowPlayingSheet({
 
             <button
               onClick={onCycleRepeat}
-              aria-label="Répétition"
-              className={`min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center transition-colors ${
-                repeatMode !== 'off' ? 'text-amber-400' : 'text-white/60 hover:text-white'
+              aria-label={`Répétition : ${repeatMode}`}
+              aria-pressed={repeatMode !== 'off'}
+              title={
+                repeatMode === 'one'
+                  ? 'Répéter ce titre'
+                  : repeatMode === 'all'
+                  ? 'Répéter toute la liste'
+                  : 'Répétition désactivée'
+              }
+              className={`relative min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center transition-all active:scale-95 ${
+                repeatMode !== 'off'
+                  ? 'bg-[#92d813]/18 text-[#92d813] ring-1 ring-[#92d813]/45'
+                  : 'text-white/60 hover:text-white hover:bg-white/10'
               }`}
             >
               {repeatMode === 'one' ? (
                 <Repeat1 className="w-5 h-5" />
               ) : (
                 <Repeat className="w-5 h-5" />
+              )}
+              {repeatMode !== 'off' && (
+                <span className="absolute bottom-1.5 w-1 h-1 rounded-full bg-[#92d813]" />
               )}
             </button>
           </div>

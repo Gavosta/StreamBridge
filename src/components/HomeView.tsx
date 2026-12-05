@@ -21,7 +21,7 @@ import {
   ServerConnection,
   Track,
 } from '../types/audio';
-import { formatFileSize, formatSourceLabel } from '../utils/formatters';
+import { formatSourceLabel } from '../utils/formatters';
 import { BrandIcon } from './BrandIcon';
 import { PWAInstallButton } from './PWAControls';
 import { TrackArtwork } from './TrackArtwork';
@@ -41,7 +41,11 @@ interface HomeViewProps {
   homeSettings: HomeDisplaySettings;
   onChangeQuality: (format: AudioQualityFormat, bitrate: AudioBitrate) => void;
   onSelectSection: (section: NavSection, playlistId?: string | null) => void;
-  onPlayTrack: (track: Track, context?: Track[]) => void;
+  onPlayTrack: (
+    track: Track,
+    context?: Track[],
+    options?: { respectShuffle?: boolean }
+  ) => void;
   onTogglePlayPause: () => void;
   onDownloadPlaylistOffline: (playlistId: string) => void;
   onOpenAddProvider: () => void;
@@ -64,7 +68,6 @@ export const HomeView = memo(function HomeView({
   favoriteIds,
   recentTracks,
   offlineTracks,
-  offlineTotalBytes,
   currentTrack,
   isPlaying,
   preferredFormat,
@@ -188,7 +191,9 @@ export const HomeView = memo(function HomeView({
           <button
             onClick={(e) => {
               e.stopPropagation();
-              if (plTracks[0]) onPlayTrack(plTracks[0], plTracks);
+              if (plTracks[0]) {
+                onPlayTrack(plTracks[0], plTracks, { respectShuffle: true });
+              }
             }}
             aria-label={`Lire ${pl.name}`}
             className="absolute bottom-2.5 right-2.5 w-10 h-10 rounded-full bg-amber-500 hover:bg-amber-400 text-zinc-950 shadow-xl flex items-center justify-center lg:opacity-0 lg:translate-y-1 lg:group-hover:opacity-100 lg:group-hover:translate-y-0 transition-all active:scale-95"
@@ -248,14 +253,6 @@ export const HomeView = memo(function HomeView({
             <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
               StreamBridge
             </h1>
-            <p className="text-xs text-zinc-400 mt-0.5 truncate">
-              {servers.length > 0
-                ? `${servers.length} serveur${servers.length > 1 ? 's' : ''} · `
-                : ''}
-              {tracks.length} titre{tracks.length > 1 ? 's' : ''} ·{' '}
-              {offlineTracks.length} hors ligne
-              {offlineTotalBytes > 0 ? ` (${formatFileSize(offlineTotalBytes)})` : ''}
-            </p>
           </div>
         </div>
 
@@ -512,7 +509,9 @@ export const HomeView = memo(function HomeView({
                   onClick={() =>
                     isCurrArtist
                       ? onTogglePlayPause()
-                      : onPlayTrack(artist.tracks[0], artist.tracks)
+                      : onPlayTrack(artist.tracks[0], artist.tracks, {
+                          respectShuffle: true,
+                        })
                   }
                   className="w-32 sm:w-36 shrink-0 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/6 p-2.5 text-left transition-colors group"
                 >
@@ -601,7 +600,9 @@ export const HomeView = memo(function HomeView({
                     key={srv.id}
                     onClick={() =>
                       srvTracks[0]
-                        ? onPlayTrack(srvTracks[0], srvTracks)
+                        ? onPlayTrack(srvTracks[0], srvTracks, {
+                            respectShuffle: true,
+                          })
                         : onSelectSection('servers')
                     }
                     className="group rounded-2xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/6 p-3 transition-colors flex flex-col gap-2.5 cursor-pointer"

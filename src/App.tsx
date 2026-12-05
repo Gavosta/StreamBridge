@@ -1,5 +1,7 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { TouchEvent as ReactTouchEvent } from 'react';
 import {
+  ChevronLeft,
   Download,
   Play,
   Plus,
@@ -81,9 +83,24 @@ export function App() {
   const [isNowPlayingOpen, setIsNowPlayingOpen] = useState(false);
   const [windowDragActive, setWindowDragActive] = useState(false);
   const [libraryAlphabetSort, setLibraryAlphabetSort] = useState<'title' | 'artist'>('title');
+  const [edgeBackOffset, setEdgeBackOffset] = useState(0);
 
   const mainScrollRef = useRef<HTMLElement | null>(null);
   const relinkInputRef = useRef<HTMLInputElement | null>(null);
+  const navHistoryRef = useRef<Array<{ section: NavSection; playlistId: string | null }>>([]);
+  const navStateRef = useRef({ activeSection, selectedPlaylistId });
+  navStateRef.current = { activeSection, selectedPlaylistId };
+  const lateralSwipeRef = useRef<{
+    active: boolean;
+    fromEdge: boolean;
+    startX: number;
+    startY: number;
+  }>({
+    active: false,
+    fromEdge: false,
+    startX: 0,
+    startY: 0,
+  });
   const playerRef = useRef(player);
   playerRef.current = player;
 
@@ -159,11 +176,158 @@ export function App() {
 
   const handleSelectSection = useCallback(
     (section: NavSection, playlistId?: string | null) => {
+      const nextPlaylistId = playlistId ?? null;
+      const cur = navStateRef.current;
+      if (cur.activeSection !== section || cur.selectedPlaylistId !== nextPlaylistId) {
+        navHistoryRef.current = [
+          ...navHistoryRef.current.slice(-24),
+          { section: cur.activeSection, playlistId: cur.selectedPlaylistId },
+        ];
+      }
       setActiveSection(section);
-      setSelectedPlaylistId(playlistId ?? null);
+      setSelectedPlaylistId(nextPlaylistId);
     },
     []
   );
+
+  const handleGoBack = useCallback(() => {
+    if (isPlaylistModalOpen) {
+      setIsPlaylistModalOpen(false);
+      return true;
+    }
+    if (transferModalOpen) {
+      setTransferModalOpen(false);
+      return true;
+    }
+    if (isProviderSheetOpen) {
+      setIsProviderSheetOpen(false);
+      return true;
+    }
+    if (isQueueOpen) {
+      setIsQueueOpen(false);
+      return true;
+    }
+    if (isNowPlayingOpen) {
+      setIsNowPlayingOpen(false);
+      return true;
+    }
+    const prev = navHistoryRef.current.pop();
+    if (prev) {
+      setActiveSection(prev.section);
+      setSelectedPlaylistId(prev.playlistId);
+      return true;
+    }
+    if (navStateRef.current.activeSection !== 'home' || navStateRef.current.selectedPlaylistId !== null) {
+      setActiveSection('home');
+      setSelectedPlaylistId(null);
+      return true;
+    }
+    return false;
+  }, [isPlaylistModalOpen, transferModalOpen, isProviderSheetOpen, isQueueOpen, isNowPlayingOpen]);
+
+  const canGoBack =
+    isPlaylistModalOpen ||
+    transferModalOpen ||
+    isProviderSheetOpen ||
+    isQueueOpen ||
+    isNowPlayingOpen ||
+    navHistoryRef.current.length > 0 ||
+    activeSection !== 'home' ||
+    selectedPlaylistId !== null;
+
+  const isInsideHorizontalScroller = (target: HTMLElement | null): boolean => {
+    let node: HTMLElement | null = target;
+    while (node && node !== document.body) {
+      if (
+        node.tagName === 'INPUT' ||
+        node.tagName === 'TEXTAREA' ||
+        node.tagName === 'SELECT'
+      ) {
+        return true;
+      }
+      if (node.getAttribute('role') === 'navigation') {
+        return true;
+      }
+      const style = window.getComputedStyle(node);
+      if (
+        (style.overflowX === 'auto' || style.overflowX === 'scroll') &&
+        node.scrollWidth > node.clientWidth + 4
+      ) {
+        return true;
+      }
+      node = node.parentElement;
+    }
+    return false;
+  };
+
+  const handleRootTouchStart = useCallback(
+    (e: ReactTouchEvent<HTMLDivElement>) => {
+      if (e.touches.length !== 1 || !canGoBack) {
+        lateralSwipeRef.current.active = false;
+        return;
+      }
+      const t = e.touches[0];
+      const fromEdge = t.clientX <= 64;
+      const target = e.target as HTMLElement | null;
+      if (!fromEdge && isInsideHorizontalScroller(target)) {
+        lateralSwipeRef.current.active = false;
+        return;
+      }
+      if (fromEdge && target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) {
+        lateralSwipeRef.current.active = false;
+        return;
+      }
+      lateralSwipeRef.current = {
+        active: true,
+        fromEdge,
+        startX: t.clientX,
+        startY: t.clientY,
+      };
+    },
+    [canGoBack]
+  );
+
+  const handleRootTouchMove = useCallback((e: ReactTouchEvent<HTMLDivElement>) => {
+    const sw = lateralSwipeRef.current;
+    if (!sw.active || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    const dx = t.clientX - sw.startX;
+    const dy = t.clientY - sw.startY;
+    if (Math.abs(dy) > 36 && Math.abs(dy) > Math.abs(dx)) {
+      sw.active = false;
+      setEdgeBackOffset(0);
+      return;
+    }
+    if (sw.fromEdge && dx > 12 && dx > Math.abs(dy) * 1.2) {
+      setEdgeBackOffset(Math.min(72, dx * 0.7));
+    }
+  }, []);
+
+  const handleRootTouchEnd = useCallback(
+    (e: ReactTouchEvent<HTMLDivElement>) => {
+      const sw = lateralSwipeRef.current;
+      if (!sw.active || e.changedTouches.length === 0) {
+        setEdgeBackOffset(0);
+        return;
+      }
+      const t = e.changedTouches[0];
+      const dx = t.clientX - sw.startX;
+      const dy = t.clientY - sw.startY;
+      sw.active = false;
+      setEdgeBackOffset(0);
+      const minDx = sw.fromEdge ? 60 : 95;
+      const ratio = sw.fromEdge ? 1.25 : 1.6;
+      if (dx > minDx && dx > Math.abs(dy) * ratio) {
+        handleGoBack();
+      }
+    },
+    [handleGoBack]
+  );
+
+  const handleRootTouchCancel = useCallback(() => {
+    lateralSwipeRef.current.active = false;
+    setEdgeBackOffset(0);
+  }, []);
 
   const openProviderSheet = useCallback((provider?: ServerProviderId) => {
     setInitialProvider(provider ?? null);
@@ -236,7 +400,7 @@ export function App() {
   }, []);
 
   const handleToggleShuffle = useCallback(() => {
-    playerRef.current.setShuffle((s) => !s);
+    playerRef.current.toggleShuffle();
   }, []);
 
   const handleApplyUpdate = useCallback(() => {
@@ -257,6 +421,10 @@ export function App() {
 
   return (
     <div
+      onTouchStart={handleRootTouchStart}
+      onTouchMove={handleRootTouchMove}
+      onTouchEnd={handleRootTouchEnd}
+      onTouchCancel={handleRootTouchCancel}
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes('Files')) {
           e.preventDefault();
@@ -277,6 +445,14 @@ export function App() {
       }}
       className="min-h-screen h-screen flex flex-col lg:flex-row bg-[#090A0D] text-zinc-100 overflow-hidden"
     >
+      {edgeBackOffset > 10 && (
+        <div
+          style={{ transform: `translate3d(${edgeBackOffset - 44}px, -50%, 0)` }}
+          className="fixed left-0 top-1/2 z-[60] pointer-events-none w-11 h-11 rounded-full bg-[#62ba00] text-[#090A0D] shadow-[0_6px_20px_rgba(98,186,0,0.5)] flex items-center justify-center"
+        >
+          <ChevronLeft className="w-6 h-6" />
+        </div>
+      )}
       <input
         ref={relinkInputRef}
         type="file"
@@ -584,7 +760,11 @@ export function App() {
                   <div className="flex flex-wrap items-center gap-2">
                     {playlistTracks.length > 0 && (
                       <button
-                        onClick={() => player.playTrack(playlistTracks[0], playlistTracks)}
+                        onClick={() =>
+                          player.playTrack(playlistTracks[0], playlistTracks, {
+                            respectShuffle: true,
+                          })
+                        }
                         className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold text-sm flex items-center gap-2 transition-colors whitespace-nowrap"
                       >
                         <Play className="w-4 h-4 fill-current" />

@@ -2,45 +2,101 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const root = process.cwd();
-const pkgDir = path.join(root, 'android', 'app', 'src', 'main', 'java', 'com', 'gavosta', 'streambridge');
+const androidMainDir = path.join(root, 'android', 'app', 'src', 'main');
+const pkgDir = path.join(androidMainDir, 'java', 'com', 'gavosta', 'streambridge');
 const mainActivityPath = path.join(pkgDir, 'MainActivity.java');
-const pluginSource = path.join(root, 'android-native', 'MediaVolumePlugin.java');
-const pluginDest = path.join(pkgDir, 'MediaVolumePlugin.java');
+const manifestPath = path.join(androidMainDir, 'AndroidManifest.xml');
 
 if (!fs.existsSync(pkgDir)) {
-  console.log('Android package directory not found, skipping native MediaVolume setup.');
+  console.log('Android package directory not found, skipping native Android setup.');
   process.exit(0);
 }
 
-if (fs.existsSync(pluginSource)) {
-  fs.copyFileSync(pluginSource, pluginDest);
-  console.log('Copied MediaVolumePlugin.java into Android project.');
+for (const fileName of ['MediaVolumePlugin.java', 'OfflineCacheService.java']) {
+  const src = path.join(root, 'android-native', fileName);
+  const dst = path.join(pkgDir, fileName);
+  if (fs.existsSync(src)) {
+    fs.copyFileSync(src, dst);
+    console.log(`Copied ${fileName} into Android project.`);
+  }
 }
 
 if (fs.existsSync(mainActivityPath)) {
-  let content = fs.readFileSync(mainActivityPath, 'utf8');
+  const mainActivitySource = `package com.gavosta.streambridge;
 
-  if (!content.includes('import android.os.Bundle;')) {
-    content = content.replace(
-      'import com.getcapacitor.BridgeActivity;',
-      'import android.os.Bundle;\nimport com.getcapacitor.BridgeActivity;'
-    );
+import android.os.Build;
+import android.os.Bundle;
+import android.webkit.WebView;
+import com.getcapacitor.BridgeActivity;
+
+public class MainActivity extends BridgeActivity {
+  @Override
+  public void onCreate(Bundle savedInstanceState) {
+    registerPlugin(MediaVolumePlugin.class);
+    super.onCreate(savedInstanceState);
   }
 
-  if (!content.includes('registerPlugin(MediaVolumePlugin.class);')) {
-    if (content.includes('super.onCreate(savedInstanceState);')) {
-      content = content.replace(
-        'super.onCreate(savedInstanceState);',
-        'registerPlugin(MediaVolumePlugin.class);\n    super.onCreate(savedInstanceState);'
-      );
-    } else {
-      content = content.replace(
-        'public class MainActivity extends BridgeActivity {',
-        'public class MainActivity extends BridgeActivity {\n  @Override\n  public void onCreate(Bundle savedInstanceState) {\n    registerPlugin(MediaVolumePlugin.class);\n    super.onCreate(savedInstanceState);\n  }'
-      );
+  private void keepCacheWebViewAliveIfNeeded() {
+    if (!OfflineCacheService.isRunning() || getBridge() == null) return;
+    WebView wv = getBridge().getWebView();
+    if (wv == null) return;
+    try {
+      wv.onResume();
+      wv.resumeTimers();
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
+      }
+    } catch (Exception ignored) {
     }
   }
 
-  fs.writeFileSync(mainActivityPath, content, 'utf8');
-  console.log('Patched MainActivity.java with MediaVolumePlugin registration.');
+  @Override
+  public void onPause() {
+    super.onPause();
+    keepCacheWebViewAliveIfNeeded();
+  }
+
+  @Override
+  public void onStop() {
+    super.onStop();
+    keepCacheWebViewAliveIfNeeded();
+  }
+}
+`;
+  fs.writeFileSync(mainActivityPath, mainActivitySource, 'utf8');
+  console.log('Patched MainActivity.java with MediaVolumePlugin & background cache keepalive.');
+}
+
+if (fs.existsSync(manifestPath)) {
+  let manifest = fs.readFileSync(manifestPath, 'utf8');
+
+  const requiredPermissions = [
+    'android.permission.FOREGROUND_SERVICE',
+    'android.permission.FOREGROUND_SERVICE_DATA_SYNC',
+    'android.permission.WAKE_LOCK',
+    'android.permission.ACCESS_WIFI_STATE',
+    'android.permission.POST_NOTIFICATIONS',
+  ];
+
+  const missingPermissions = requiredPermissions.filter(
+    (perm) => !manifest.includes(`android:name="${perm}"`)
+  );
+  if (missingPermissions.length > 0 && manifest.includes('<application')) {
+    const permTags = missingPermissions
+      .map((perm) => `    <uses-permission android:name="${perm}" />`)
+      .join('\n');
+    manifest = manifest.replace('<application', `${permTags}\n\n    <application`);
+  }
+
+  if (!manifest.includes('OfflineCacheService') && manifest.includes('</application>')) {
+    const serviceTag =
+      '        <service\n' +
+      '            android:name="com.gavosta.streambridge.OfflineCacheService"\n' +
+      '            android:exported="false"\n' +
+      '            android:foregroundServiceType="dataSync" />\n    </application>';
+    manifest = manifest.replace('</application>', serviceTag);
+  }
+
+  fs.writeFileSync(manifestPath, manifest, 'utf8');
+  console.log('Patched AndroidManifest.xml with foreground dataSync service & permissions.');
 }
