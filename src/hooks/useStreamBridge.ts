@@ -10,6 +10,7 @@ import {
   cacheTrackForOffline,
   clearAllOfflineTracks,
   deleteOfflineTrack,
+  deleteOfflineTracksBatch,
   getAllOfflineSnapshot,
   getOfflineArtworkUrl,
   lookupOnlineLyrics,
@@ -437,8 +438,44 @@ export function useStreamBridge() {
     return () => clearTimeout(timer);
   }, [eqBands, eqEnabled]);
 
+  const isMutedRef = useRef(isMuted);
+  isMutedRef.current = isMuted;
+
+  // Initialize hardware volume from Android STREAM_MUSIC on native mobile and listen to physical volume buttons.
   useEffect(() => {
-    audioEngine.setVolume(volume);
+    let active = true;
+    let unsubscribe: (() => void) | null = null;
+
+    if (audioEngine.isHardwareVolumeAvailable()) {
+      void audioEngine.getHardwareVolume().then((hw) => {
+        if (!active || !hw) return;
+        setVolumeState(hw.volume);
+        setIsMuted(hw.muted);
+        audioEngine.setVolume(hw.volume, false);
+        audioEngine.setMuted(hw.muted, false);
+      });
+      void audioEngine.subscribeHardwareVolume((hw) => {
+        if (!active) return;
+        setVolumeState(hw.volume);
+        setIsMuted(hw.muted);
+        audioEngine.setVolume(hw.volume, false);
+        audioEngine.setMuted(hw.muted, false);
+      }).then((unsub) => {
+        if (active) unsubscribe = unsub;
+        else if (unsub) unsub();
+      });
+    } else {
+      audioEngine.setVolume(volume, false);
+    }
+
+    return () => {
+      active = false;
+      if (unsubscribe) unsubscribe();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
     const timer = setTimeout(() => {
       try {
         localStorage.setItem(STORAGE_KEYS.volume, JSON.stringify(volume));
@@ -451,12 +488,14 @@ export function useStreamBridge() {
 
   const stateRef = useRef({
     tracks,
+    playlists,
+    servers,
     currentTrackId,
     queueIds,
     shuffle,
     repeatMode,
   });
-  stateRef.current = { tracks, currentTrackId, queueIds, shuffle, repeatMode };
+  stateRef.current = { tracks, playlists, servers, currentTrackId, queueIds, shuffle, repeatMode };
 
   const playTrackInternal = useCallback((track: Track, pushToHistory = true) => {
     const prevId = stateRef.current.currentTrackId;
@@ -639,23 +678,20 @@ export function useStreamBridge() {
     setCurrentTime(seconds);
   }, []);
 
-  const setVolume = useCallback(
-    (val: number) => {
-      setVolumeState(val);
-      if (val > 0 && isMuted) {
-        setIsMuted(false);
-        audioEngine.setMuted(false);
-      }
-    },
-    [isMuted]
-  );
+  const setVolume = useCallback((val: number) => {
+    const clamped = Math.max(0, Math.min(1, val));
+    setVolumeState(clamped);
+    audioEngine.setVolume(clamped, true);
+    if (clamped > 0 && isMutedRef.current) {
+      setIsMuted(false);
+      audioEngine.setMuted(false, true);
+    }
+  }, []);
 
   const toggleMute = useCallback(() => {
-    setIsMuted((prev) => {
-      const next = !prev;
-      audioEngine.setMuted(next);
-      return next;
-    });
+    const next = !isMutedRef.current;
+    setIsMuted(next);
+    audioEngine.setMuted(next, true);
   }, []);
 
   const cycleRepeat = useCallback(() => {
@@ -1019,15 +1055,29 @@ export function useStreamBridge() {
 
   const registerSyncedServer = useCallback(
     (connection: ServerConnection, syncResult: ServerSyncResult) => {
+      const normalizedTracks = syncResult.tracks.map((tr) => ({
+        ...tr,
+        serverId: connection.id,
+      }));
+      const normalizedPlaylists = syncResult.playlists.map((pl) => ({
+        ...pl,
+        serverId: connection.id,
+      }));
+      const normalizedConnection: ServerConnection = {
+        ...connection,
+        trackCount: normalizedTracks.length || connection.trackCount,
+        playlistCount: normalizedPlaylists.length || connection.playlistCount,
+      };
+
       setServers((prev) => {
-        const filtered = prev.filter((s) => s.id !== connection.id);
-        return [connection, ...filtered];
+        const filtered = prev.filter((s) => s.id !== normalizedConnection.id);
+        return [normalizedConnection, ...filtered];
       });
 
-      if (syncResult.tracks.length > 0) {
+      if (normalizedTracks.length > 0) {
         setTracks((prev) => {
           const existingMap = new Map(prev.map((t) => [t.id, t]));
-          for (const tr of syncResult.tracks) {
+          for (const tr of normalizedTracks) {
             const old = existingMap.get(tr.id);
             existingMap.set(
               tr.id,
@@ -1047,10 +1097,10 @@ export function useStreamBridge() {
         });
       }
 
-      if (syncResult.playlists.length > 0) {
+      if (normalizedPlaylists.length > 0) {
         setPlaylists((prev) => {
           const existingMap = new Map(prev.map((p) => [p.id, p]));
-          for (const pl of syncResult.playlists) {
+          for (const pl of normalizedPlaylists) {
             existingMap.set(pl.id, pl);
           }
           return Array.from(existingMap.values());
@@ -1058,7 +1108,7 @@ export function useStreamBridge() {
       }
 
       pushToast(
-        `${connection.name} synchronisé : ${syncResult.playlists.length} playlist(s), ${syncResult.tracks.length} titre(s).`,
+        `${normalizedConnection.name} synchronisé : ${normalizedPlaylists.length} playlist(s), ${normalizedTracks.length} titre(s).`,
         'success'
       );
     },
@@ -1066,11 +1116,94 @@ export function useStreamBridge() {
   );
 
   const removeServer = useCallback(
-    (serverId: string) => {
-      setServers((prev) => prev.filter((s) => s.id !== serverId));
-      setPlaylists((prev) => prev.filter((p) => p.serverId !== serverId));
-      setTracks((prev) => prev.filter((t) => t.serverId !== serverId || t.isOffline));
-      pushToast('Serveur déconnecté.', 'info');
+    (
+      serverId: string,
+      mode: 'purge_all' | 'clear_media_only' | 'disconnect_keep_offline' = 'purge_all'
+    ) => {
+      const {
+        tracks: allTracks,
+        playlists: allPlaylists,
+        servers: allServers,
+        currentTrackId: currId,
+      } = stateRef.current;
+
+      const targetServer = allServers.find((s) => s.id === serverId);
+      const srvPlaylists = allPlaylists.filter((p) => p.serverId === serverId);
+      const srvPlaylistTrackIds = new Set(srvPlaylists.flatMap((p) => p.trackIds));
+
+      const targetTracks = allTracks.filter(
+        (t) =>
+          t.serverId === serverId ||
+          (targetServer &&
+            !t.serverId &&
+            t.sourceType === targetServer.provider &&
+            srvPlaylistTrackIds.has(t.id))
+      );
+      const targetTrackIds = new Set(targetTracks.map((t) => t.id));
+
+      if (mode === 'disconnect_keep_offline') {
+        const nonOfflineIds = new Set(
+          targetTracks.filter((t) => !t.isOffline).map((t) => t.id)
+        );
+        setServers((prev) => prev.filter((s) => s.id !== serverId));
+        setPlaylists((prev) => prev.filter((p) => p.serverId !== serverId));
+        setTracks((prev) => prev.filter((t) => !nonOfflineIds.has(t.id)));
+        setQueueIds((prev) => prev.filter((id) => !nonOfflineIds.has(id)));
+        if (currId && nonOfflineIds.has(currId)) {
+          audioEngine.pause();
+          setIsPlaying(false);
+          setCurrentTrackId(null);
+          setCurrentTime(0);
+          setDuration(0);
+        }
+        pushToast('Serveur déconnecté (titres hors ligne conservés).', 'info');
+        return;
+      }
+
+      // Purge all server media AND cached audio, lyrics, and cover art from IndexedDB
+      if (targetTrackIds.size > 0) {
+        void deleteOfflineTracksBatch(Array.from(targetTrackIds));
+      }
+
+      if (currId && targetTrackIds.has(currId)) {
+        audioEngine.pause();
+        setIsPlaying(false);
+        setCurrentTrackId(null);
+        setCurrentTime(0);
+        setDuration(0);
+      }
+
+      setTracks((prev) => prev.filter((t) => !targetTrackIds.has(t.id)));
+      setQueueIds((prev) => prev.filter((id) => !targetTrackIds.has(id)));
+      setFavoriteIds((prev) => prev.filter((id) => !targetTrackIds.has(id)));
+      setRecentIds((prev) => prev.filter((id) => !targetTrackIds.has(id)));
+      setHistoryIds((prev) => prev.filter((id) => !targetTrackIds.has(id)));
+      setPlaylists((prev) =>
+        prev
+          .filter((p) => p.serverId !== serverId)
+          .map((p) => ({
+            ...p,
+            trackIds: p.trackIds.filter((id) => !targetTrackIds.has(id)),
+          }))
+      );
+
+      if (mode === 'clear_media_only') {
+        setServers((prev) =>
+          prev.map((s) =>
+            s.id === serverId ? { ...s, trackCount: 0, playlistCount: 0 } : s
+          )
+        );
+        pushToast(
+          `Médias et cache (audio, paroles, pochettes) effacés (${targetTrackIds.size} titre(s)).`,
+          'info'
+        );
+      } else {
+        setServers((prev) => prev.filter((s) => s.id !== serverId));
+        pushToast(
+          `Serveur, médias et cache (audio, paroles, pochettes) supprimés (${targetTrackIds.size} titre(s)).`,
+          'info'
+        );
+      }
     },
     [pushToast]
   );

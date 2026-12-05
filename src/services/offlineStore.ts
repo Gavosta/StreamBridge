@@ -248,6 +248,43 @@ export async function deleteOfflineTrack(trackId: string): Promise<void> {
   }
 }
 
+export async function deleteOfflineTracksBatch(trackIds: string[]): Promise<void> {
+  const uniqueIds = Array.from(new Set(trackIds.filter(Boolean)));
+  if (uniqueIds.length === 0) return;
+
+  for (const trackId of uniqueIds) {
+    const existingAudio = memoryBlobUrlCache.get(trackId);
+    if (existingAudio) {
+      URL.revokeObjectURL(existingAudio);
+      memoryBlobUrlCache.delete(trackId);
+    }
+    const existingArt = memoryArtworkUrlCache.get(trackId);
+    if (existingArt) {
+      URL.revokeObjectURL(existingArt);
+      memoryArtworkUrlCache.delete(trackId);
+    }
+  }
+
+  try {
+    const db = await openDb();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction([AUDIO_STORE, ARTWORK_STORE, LYRICS_STORE], 'readwrite');
+      const audioStore = tx.objectStore(AUDIO_STORE);
+      const artStore = tx.objectStore(ARTWORK_STORE);
+      const lyricsStore = tx.objectStore(LYRICS_STORE);
+      for (const trackId of uniqueIds) {
+        audioStore.delete(trackId);
+        artStore.delete(trackId);
+        lyricsStore.delete(trackId);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch {
+    // Ignore
+  }
+}
+
 export async function clearAllOfflineTracks(): Promise<void> {
   for (const url of memoryBlobUrlCache.values()) URL.revokeObjectURL(url);
   for (const url of memoryArtworkUrlCache.values()) URL.revokeObjectURL(url);

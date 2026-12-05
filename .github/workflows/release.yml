@@ -142,6 +142,7 @@ jobs:
             npx cap add android
           fi
           npx cap sync android
+          node scripts/configure-android-native.mjs
           for dir in android/app/src/main/res/mipmap-mdpi android/app/src/main/res/mipmap-hdpi android/app/src/main/res/mipmap-xhdpi android/app/src/main/res/mipmap-xxhdpi android/app/src/main/res/mipmap-xxxhdpi; do
             if [ -d "$dir" ]; then
               cp public/pwa-512x512.png "$dir/ic_launcher.png" || true

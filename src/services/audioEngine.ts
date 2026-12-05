@@ -269,18 +269,101 @@ class StreamBridgeAudioEngine {
     }
   }
 
-  public setVolume(vol: number) {
-    this.volume = Math.max(0, Math.min(1, vol));
-    this.applyVolume();
+  public isHardwareVolumeAvailable(): boolean {
+    const cap = (window as unknown as {
+      Capacitor?: {
+        isNativePlatform?: () => boolean;
+        Plugins?: { MediaVolume?: { setVolume?: unknown } };
+      };
+    }).Capacitor;
+    return Boolean(cap?.isNativePlatform?.() && cap?.Plugins?.MediaVolume?.setVolume);
   }
 
-  public setMuted(muted: boolean) {
+  private getMediaVolumePlugin(): {
+    getVolume: () => Promise<{ volume: number; muted: boolean }>;
+    setVolume: (opts: { volume: number; muted?: boolean }) => Promise<{ volume: number; muted: boolean }>;
+    addListener?: (
+      eventName: 'volumeChanged',
+      cb: (data: { volume: number; muted: boolean }) => void
+    ) => Promise<{ remove: () => Promise<void> }>;
+  } | null {
+    const cap = (window as unknown as {
+      Capacitor?: {
+        isNativePlatform?: () => boolean;
+        Plugins?: {
+          MediaVolume?: {
+            getVolume: () => Promise<{ volume: number; muted: boolean }>;
+            setVolume: (opts: { volume: number; muted?: boolean }) => Promise<{ volume: number; muted: boolean }>;
+            addListener?: (
+              eventName: 'volumeChanged',
+              cb: (data: { volume: number; muted: boolean }) => void
+            ) => Promise<{ remove: () => Promise<void> }>;
+          };
+        };
+      };
+    }).Capacitor;
+    if (!cap?.isNativePlatform?.() || !cap?.Plugins?.MediaVolume) return null;
+    return cap.Plugins.MediaVolume;
+  }
+
+  public async getHardwareVolume(): Promise<{ volume: number; muted: boolean } | null> {
+    const plugin = this.getMediaVolumePlugin();
+    if (!plugin) return null;
+    try {
+      return await plugin.getVolume();
+    } catch {
+      return null;
+    }
+  }
+
+  public async subscribeHardwareVolume(
+    listener: (data: { volume: number; muted: boolean }) => void
+  ): Promise<(() => void) | null> {
+    const plugin = this.getMediaVolumePlugin();
+    if (!plugin?.addListener) return null;
+    try {
+      const handle = await plugin.addListener('volumeChanged', listener);
+      return () => {
+        void handle.remove();
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  public setVolume(vol: number, syncHardware = true) {
+    this.volume = Math.max(0, Math.min(1, vol));
+    this.applyVolume();
+    if (syncHardware) {
+      const plugin = this.getMediaVolumePlugin();
+      if (plugin) {
+        void plugin.setVolume({ volume: this.volume, muted: this.muted }).catch(() => {});
+      }
+    }
+  }
+
+  public setMuted(muted: boolean, syncHardware = true) {
     this.muted = muted;
     this.applyVolume();
+    if (syncHardware) {
+      const plugin = this.getMediaVolumePlugin();
+      if (plugin) {
+        void plugin.setVolume({ volume: this.volume, muted: this.muted }).catch(() => {});
+      }
+    }
   }
 
   private applyVolume() {
-    const effective = this.muted ? 0 : this.volume;
+    // On native Android with hardware STREAM_MUSIC control, keep internal WebView audio at unity gain (1.0)
+    // when unmuted so hardware Media Volume directly sets the full output range.
+    const effective = this.isHardwareVolumeAvailable()
+      ? this.muted
+        ? 0
+        : 1
+      : this.muted
+      ? 0
+      : this.volume;
+
     if (this.activeElement === this.corsAudio && this.gainNode) {
       this.corsAudio.volume = 1;
       this.gainNode.gain.value = effective;

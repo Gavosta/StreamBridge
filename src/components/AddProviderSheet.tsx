@@ -3,12 +3,15 @@ import {
   ArrowLeft,
   Check,
   CheckCircle2,
+  ChevronRight,
   Copy,
   ExternalLink,
+  Folder,
   FolderOpen,
   Globe,
   KeyRound,
   Link2,
+  ListMusic,
   Loader2,
   Radio,
   RefreshCw,
@@ -24,10 +27,14 @@ import {
   ServerProviderId,
 } from '../types/audio';
 import {
+  browsePlexFolder,
+  browsePlexOverview,
   createPlexPin,
   fetchPlexResources,
   getAmazonAuthConfig,
   parseM3uPlaylistText,
+  PlexBrowseOverview,
+  PlexFolderEntry,
   PlexResource,
   pollPlexPin,
   ServerSyncResult,
@@ -188,6 +195,15 @@ export function AddProviderSheet({
   const [plex2faInput, setPlex2faInput] = useState('');
   const [plexNeeds2fa, setPlexNeeds2fa] = useState(false);
   const [copiedKey, setCopiedKey] = useState<'url' | 'code' | null>(null);
+  const [plexOverview, setPlexOverview] = useState<PlexBrowseOverview | null>(null);
+  const [plexLoadingFolders, setPlexLoadingFolders] = useState(false);
+  const [selectedPlexSections, setSelectedPlexSections] = useState<string[]>([]);
+  const [selectedPlexFolders, setSelectedPlexFolders] = useState<
+    Array<{ key: string; title: string }>
+  >([]);
+  const [importPlexPlaylists, setImportPlexPlaylists] = useState(true);
+  const [plexFolderTrail, setPlexFolderTrail] = useState<Array<{ key: string; title: string }>>([]);
+  const [plexFolderEntries, setPlexFolderEntries] = useState<PlexFolderEntry[]>([]);
   const plexPollRef = useRef<number | null>(null);
   const plexActivePinRef = useRef<{
     id: number;
@@ -229,28 +245,94 @@ export function AddProviderSheet({
     setPlexWaitingAuth(false);
   }, []);
 
-  const hydratePlexAfterToken = useCallback(async (authToken: string, clientId: string) => {
-    setPlexToken(authToken);
-    setPlexClientId(clientId);
-    setPlexLinkCode('');
-    setAuthFallbackUrl(null);
-    setStatusMsg('Connecté à Plex ! Recherche de vos serveurs...');
-    const resources = await fetchPlexResources(authToken, clientId);
-    setPlexServers(resources);
-    const firstBest =
-      resources[0]?.connections.find((c) => !c.local && c.protocol === 'https') ||
-      resources[0]?.connections.find((c) => c.protocol === 'https') ||
-      resources[0]?.connections[0];
-    if (firstBest) {
-      setPlexUrl(firstBest.uri);
-      setConnectionMode(firstBest.local ? 'browser' : 'proxy');
+  const loadPlexOverviewForServer = useCallback(
+    async (
+      targetUrl: string,
+      targetToken: string,
+      targetClientId: string,
+      targetMode: 'proxy' | 'browser'
+    ) => {
+      if (!targetUrl.trim() || !targetToken.trim()) return;
+      setPlexLoadingFolders(true);
+      setPlexFolderTrail([]);
+      setPlexFolderEntries([]);
+      try {
+        const overview = await browsePlexOverview({
+          serverUrl: targetUrl.trim(),
+          authToken: targetToken.trim(),
+          clientId: targetClientId || 'streambridge-web',
+          connectionMode: targetMode,
+        });
+        setPlexOverview(overview);
+        setSelectedPlexSections(overview.sections.slice(0, 1).map((s) => s.key));
+        setSelectedPlexFolders([]);
+      } catch (err) {
+        setErrorMsg(
+          err instanceof Error
+            ? err.message
+            : 'Impossible de charger les dossiers de ce serveur Plex.'
+        );
+      } finally {
+        setPlexLoadingFolders(false);
+      }
+    },
+    []
+  );
+
+  const openPlexSubfolder = async (key: string, title: string, resetTrail = false) => {
+    if (!plexUrl.trim() || !plexToken.trim()) return;
+    setPlexLoadingFolders(true);
+    setErrorMsg('');
+    try {
+      const entries = await browsePlexFolder({
+        serverUrl: plexUrl.trim(),
+        authToken: plexToken.trim(),
+        clientId: plexClientId || 'streambridge-web',
+        folderKey: key,
+        connectionMode,
+      });
+      setPlexFolderEntries(entries);
+      setPlexFolderTrail((prev) =>
+        resetTrail ? [{ key, title }] : [...prev, { key, title }]
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Impossible d’ouvrir ce dossier Plex.'
+      );
+    } finally {
+      setPlexLoadingFolders(false);
     }
-    setStatusMsg(
-      resources.length > 0
-        ? `${resources.length} serveur(s) Plex détecté(s). Choisissez-en un puis synchronisez.`
-        : 'Compte Plex connecté. Saisissez l’URL de votre serveur Plex ci-dessous.'
-    );
-  }, []);
+  };
+
+  const hydratePlexAfterToken = useCallback(
+    async (authToken: string, clientId: string) => {
+      setPlexToken(authToken);
+      setPlexClientId(clientId);
+      setPlexLinkCode('');
+      setAuthFallbackUrl(null);
+      setStatusMsg('Connecté à Plex ! Recherche de vos serveurs...');
+      const resources = await fetchPlexResources(authToken, clientId);
+      setPlexServers(resources);
+      const firstBest =
+        resources[0]?.connections.find((c) => !c.local && c.protocol === 'https') ||
+        resources[0]?.connections.find((c) => c.protocol === 'https') ||
+        resources[0]?.connections[0];
+      if (firstBest) {
+        const mode = firstBest.local ? 'browser' : 'proxy';
+        setPlexUrl(firstBest.uri);
+        setConnectionMode(mode);
+        const srvToken = resources[0]?.accessToken || authToken;
+        setPlexToken(srvToken);
+        void loadPlexOverviewForServer(firstBest.uri, srvToken, clientId, mode);
+      }
+      setStatusMsg(
+        resources.length > 0
+          ? `${resources.length} serveur(s) Plex détecté(s). Sélectionnez vos dossiers de musique et playlists ci-dessous.`
+          : 'Compte Plex connecté. Saisissez l’URL de votre serveur Plex ci-dessous.'
+      );
+    },
+    [loadPlexOverviewForServer]
+  );
 
   const checkPlexPinNow = useCallback(async () => {
     const active = plexActivePinRef.current;
@@ -470,6 +552,9 @@ export function AddProviderSheet({
         preferredFormat: format,
         preferredBitrate: bitrate,
         connectionMode,
+        selectedSectionKeys: selectedPlexSections,
+        selectedFolders: selectedPlexFolders,
+        importPlaylists: importPlexPlaylists,
       });
       const conn: ServerConnection = {
         id: result.connectionId || `plex-${Date.now()}`,
@@ -1009,9 +1094,16 @@ export function AddProviderSheet({
                           key={c.uri}
                           type="button"
                           onClick={() => {
+                            const nextMode = c.local ? 'browser' : 'proxy';
                             setPlexUrl(c.uri);
                             setPlexToken(srv.accessToken);
-                            setConnectionMode(c.local ? 'browser' : 'proxy');
+                            setConnectionMode(nextMode);
+                            void loadPlexOverviewForServer(
+                              c.uri,
+                              srv.accessToken,
+                              plexClientId || 'streambridge-web',
+                              nextMode
+                            );
                           }}
                           className={`w-full p-2.5 rounded-xl border text-left text-xs transition-colors ${
                             plexUrl === c.uri
@@ -1057,7 +1149,232 @@ export function AddProviderSheet({
                     className="w-full px-3.5 py-2.5 rounded-xl bg-black/40 border border-white/12 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-amber-500"
                   />
                 </div>
+
+                {plexUrl && plexToken && (
+                  <button
+                    type="button"
+                    disabled={plexLoadingFolders}
+                    onClick={() =>
+                      void loadPlexOverviewForServer(
+                        plexUrl,
+                        plexToken,
+                        plexClientId || 'streambridge-web',
+                        connectionMode
+                      )
+                    }
+                    className="w-full py-2 px-3 rounded-xl bg-white/8 hover:bg-white/12 border border-white/10 text-xs font-medium text-zinc-200 flex items-center justify-center gap-2 transition-colors"
+                  >
+                    {plexLoadingFolders ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
+                    ) : (
+                      <FolderOpen className="w-3.5 h-3.5 text-amber-400" />
+                    )}
+                    <span>
+                      {plexOverview
+                        ? 'Actualiser les dossiers musicaux et playlists'
+                        : 'Charger les dossiers musicaux et playlists'}
+                    </span>
+                  </button>
+                )}
               </div>
+
+              {plexOverview && (
+                <div className="p-3.5 rounded-2xl bg-black/35 border border-white/10 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-white">
+                      Dossiers musicaux & Playlists ({plexOverview.serverName})
+                    </span>
+                  </div>
+
+                  {/* Playlists simultaneous import toggle */}
+                  <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-white/[0.04] border border-white/8 cursor-pointer">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <ListMusic className="w-4 h-4 text-amber-400 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-zinc-100">
+                          Importer les playlists Plex ({plexOverview.playlists.count})
+                        </div>
+                        {plexOverview.playlists.names.length > 0 && (
+                          <div className="text-[11px] text-zinc-400 truncate">
+                            {plexOverview.playlists.names.join(', ')}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={importPlexPlaylists}
+                      onChange={(e) => setImportPlexPlaylists(e.target.checked)}
+                      className="rounded border-white/25 bg-black/40 text-amber-500 shrink-0"
+                    />
+                  </label>
+
+                  {/* Music library sections */}
+                  {plexOverview.sections.length > 0 ? (
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] font-medium text-zinc-400">
+                        Bibliothèques & dossiers de musique à importer :
+                      </div>
+                      {plexOverview.sections.map((sec) => {
+                        const checked = selectedPlexSections.includes(sec.key);
+                        return (
+                          <div
+                            key={sec.key}
+                            className={`p-2.5 rounded-xl border text-xs transition-colors ${
+                              checked
+                                ? 'border-amber-500/60 bg-amber-500/10'
+                                : 'border-white/8 bg-black/25'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <label className="flex items-center gap-2.5 flex-1 min-w-0 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={(e) => {
+                                    setSelectedPlexSections((prev) =>
+                                      e.target.checked
+                                        ? [...prev, sec.key]
+                                        : prev.filter((k) => k !== sec.key)
+                                    );
+                                  }}
+                                  className="rounded border-white/25 bg-black/40 text-amber-500 shrink-0"
+                                />
+                                <div className="min-w-0">
+                                  <div className="font-semibold text-zinc-100 truncate">
+                                    {sec.title}
+                                  </div>
+                                  {sec.locations.length > 0 && (
+                                    <div className="text-[11px] text-zinc-400 truncate">
+                                      {sec.locations.join(' · ')}
+                                    </div>
+                                  )}
+                                </div>
+                              </label>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void openPlexSubfolder(
+                                    `/library/sections/${encodeURIComponent(sec.key)}/folder`,
+                                    sec.title,
+                                    true
+                                  )
+                                }
+                                className="px-2.5 py-1 rounded-lg bg-white/8 hover:bg-white/14 text-[11px] font-medium text-amber-300 flex items-center gap-1 shrink-0"
+                              >
+                                <Folder className="w-3 h-3" />
+                                <span>Dossiers</span>
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="text-xs text-zinc-400">
+                      Aucune bibliothèque musicale détectée sur ce serveur.
+                    </div>
+                  )}
+
+                  {/* Subfolder explorer */}
+                  {plexFolderTrail.length > 0 && (
+                    <div className="p-2.5 rounded-xl bg-black/50 border border-white/10 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1 text-[11px] text-zinc-300 overflow-x-auto">
+                          {plexFolderTrail.map((crumb, idx) => (
+                            <span key={crumb.key} className="flex items-center gap-1 whitespace-nowrap">
+                              {idx > 0 && <ChevronRight className="w-3 h-3 text-zinc-500" />}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const nextTrail = plexFolderTrail.slice(0, idx);
+                                  setPlexFolderTrail(nextTrail);
+                                  void openPlexSubfolder(crumb.key, crumb.title, idx === 0);
+                                }}
+                                className="hover:text-amber-300 font-medium"
+                              >
+                                {crumb.title}
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPlexFolderTrail([]);
+                            setPlexFolderEntries([]);
+                          }}
+                          className="text-[11px] text-zinc-400 hover:text-white shrink-0"
+                        >
+                          Fermer
+                        </button>
+                      </div>
+
+                      <div className="max-h-40 overflow-y-auto space-y-1">
+                        {plexFolderEntries.filter((e) => e.isFolder).length === 0 ? (
+                          <div className="text-[11px] text-zinc-400 py-1">
+                            Aucun sous-dossier ici ({plexFolderEntries.length} élément(s)).
+                          </div>
+                        ) : (
+                          plexFolderEntries
+                            .filter((e) => e.isFolder)
+                            .map((entry) => {
+                              const picked = selectedPlexFolders.some((f) => f.key === entry.key);
+                              return (
+                                <div
+                                  key={entry.key}
+                                  className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] text-xs"
+                                >
+                                  <label className="flex items-center gap-2 flex-1 min-w-0 cursor-pointer">
+                                    <input
+                                      type="checkbox"
+                                      checked={picked}
+                                      onChange={(e) => {
+                                        setSelectedPlexFolders((prev) =>
+                                          e.target.checked
+                                            ? [...prev, { key: entry.key, title: entry.title }]
+                                            : prev.filter((f) => f.key !== entry.key)
+                                        );
+                                      }}
+                                      className="rounded border-white/25 bg-black/40 text-amber-500 shrink-0"
+                                    />
+                                    <Folder className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                                    <span className="truncate text-zinc-200">{entry.title}</span>
+                                  </label>
+                                  <button
+                                    type="button"
+                                    onClick={() => void openPlexSubfolder(entry.key, entry.title)}
+                                    className="px-2 py-0.5 rounded bg-white/8 hover:bg-white/14 text-[11px] text-zinc-300 shrink-0"
+                                  >
+                                    Ouvrir
+                                  </button>
+                                </div>
+                              );
+                            })
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {selectedPlexFolders.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {selectedPlexFolders.map((f) => (
+                        <button
+                          key={f.key}
+                          type="button"
+                          onClick={() =>
+                            setSelectedPlexFolders((prev) => prev.filter((item) => item.key !== f.key))
+                          }
+                          className="px-2 py-1 rounded-lg bg-amber-500/20 border border-amber-500/35 text-[11px] text-amber-200 flex items-center gap-1"
+                        >
+                          <span>{f.title}</span>
+                          <X className="w-3 h-3" />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="text-zinc-400">Mode de connexion :</span>
@@ -1094,7 +1411,9 @@ export function AddProviderSheet({
                 disabled={(busy && !plexWaitingAuth) || !plexUrl || !plexToken}
                 className="w-full py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold text-sm disabled:opacity-50"
               >
-                {busy && !plexWaitingAuth ? 'Synchronisation...' : 'Synchroniser les playlists Plex'}
+                {busy && !plexWaitingAuth
+                  ? 'Synchronisation...'
+                  : 'Synchroniser dossiers et playlists Plex'}
               </button>
             </form>
           ) : selected === 'kodi' ? (
