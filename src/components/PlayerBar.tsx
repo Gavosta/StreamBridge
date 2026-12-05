@@ -70,13 +70,13 @@ export const PlayerBar = memo(function PlayerBar({
 
   return (
     <>
-      {/* Mobile Floating Translucent Mini-Player */}
+      {/* Mobile Docked Mini-Player */}
       <div
-        style={{ bottom: 'calc(60px + var(--safe-bottom))' }}
-        className="lg:hidden fixed left-2.5 right-2.5 z-30"
+        style={{ bottom: 'calc(54px + var(--safe-bottom))' }}
+        className="lg:hidden fixed left-0 right-0 z-30"
       >
-        <div className="relative rounded-2xl bg-[#1C2029]/92 backdrop-blur-xl border border-white/12 shadow-[0_12px_32px_rgba(0,0,0,0.55)] overflow-hidden">
-          <div className="h-14 px-2.5 flex items-center justify-between gap-2.5">
+        <div className="relative bg-[#62ba00] border-t border-black/15 overflow-hidden">
+          <div className="h-14 px-3 flex items-center justify-between gap-2.5">
             <button
               onClick={onOpenNowPlaying}
               className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
@@ -91,19 +91,19 @@ export const PlayerBar = memo(function PlayerBar({
                     isPlaying={isPlaying}
                   />
                   <div className="min-w-0 flex-1">
-                    <div className="text-xs font-semibold text-white truncate flex items-center gap-1.5">
+                    <div className="text-xs font-semibold text-zinc-950 truncate flex items-center gap-1.5">
                       <span className="truncate">{track.title}</span>
                       {track.isOffline && (
-                        <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" />
+                        <CheckCircle2 className="w-3 h-3 text-zinc-950 shrink-0" />
                       )}
                     </div>
-                    <div className="text-[11px] text-zinc-400 truncate">
+                    <div className="text-[11px] font-medium text-zinc-900/80 truncate">
                       {track.artist} · {track.serverName || formatSourceLabel(track.sourceType)}
                     </div>
                   </div>
                 </>
               ) : (
-                <div className="text-xs text-zinc-400 px-1">
+                <div className="text-xs font-medium text-zinc-950/85 px-1">
                   Choisissez un titre à écouter
                 </div>
               )}
@@ -113,10 +113,10 @@ export const PlayerBar = memo(function PlayerBar({
               <button
                 onClick={onTogglePlay}
                 aria-label={isPlaying ? 'Pause' : 'Lecture'}
-                className="min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center text-white active:scale-95 transition-transform"
+                className="min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center text-zinc-950 active:scale-95 transition-transform"
               >
                 {isBuffering ? (
-                  <Loader2 className="w-5 h-5 animate-spin text-amber-400" />
+                  <Loader2 className="w-5 h-5 animate-spin text-zinc-950" />
                 ) : isPlaying ? (
                   <Pause className="w-5 h-5 fill-current" />
                 ) : (
@@ -126,7 +126,7 @@ export const PlayerBar = memo(function PlayerBar({
               <button
                 onClick={onNext}
                 aria-label="Titre suivant"
-                className="min-w-[38px] min-h-[40px] rounded-xl flex items-center justify-center text-zinc-200 active:scale-95 transition-transform"
+                className="min-w-[38px] min-h-[40px] rounded-xl flex items-center justify-center text-zinc-950 active:scale-95 transition-transform"
               >
                 <SkipForward className="w-4 h-4 fill-current" />
               </button>
@@ -134,9 +134,9 @@ export const PlayerBar = memo(function PlayerBar({
           </div>
 
           {track && !track.isLive && (
-            <div className="h-[2px] w-full bg-white/10">
+            <div className="h-[2px] w-full bg-black/20">
               <div
-                className="h-full bg-amber-400 transition-[width] duration-150"
+                className="h-full bg-zinc-950 transition-[width] duration-150"
                 style={{ width: `${progressPct}%` }}
               />
             </div>

@@ -441,7 +441,7 @@ export const HomeView = memo(function HomeView({
             <span>Écoutés récemment</span>
           </h2>
 
-          <div className="flex gap-3 overflow-x-auto pb-1">
+          <div className="flex gap-3 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {recentTracks.slice(0, 10).map((tr) => {
               const isCurr = tr.id === currentTrack?.id;
               return (
@@ -500,7 +500,7 @@ export const HomeView = memo(function HomeView({
             </button>
           </div>
 
-          <div className="flex gap-3 overflow-x-auto pb-1">
+          <div className="flex gap-3 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {randomArtists.map((artist) => {
               const isCurrArtist = Boolean(
                 currentTrack &&

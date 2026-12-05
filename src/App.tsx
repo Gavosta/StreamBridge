@@ -17,7 +17,6 @@ import { useStreamBridge } from './hooks/useStreamBridge';
 import {
   AudioBitrate,
   AudioQualityFormat,
-  AudioSourceType,
   NavSection,
   RadioStation,
   ServerProviderId,
@@ -57,19 +56,6 @@ const QueueDrawer = lazy(() =>
   import('./components/QueueDrawer').then((m) => ({ default: m.QueueDrawer }))
 );
 
-type SourceFilter = 'all' | 'offline' | AudioSourceType;
-
-const SOURCE_FILTERS: { id: SourceFilter; label: string }[] = [
-  { id: 'all', label: 'Tout' },
-  { id: 'offline', label: 'Hors ligne' },
-  { id: 'plex', label: 'Plex' },
-  { id: 'kodi', label: 'Kodi' },
-  { id: 'amazon', label: 'Amazon Music' },
-  { id: 'local', label: 'Appareil local' },
-  { id: 'library', label: 'Studio' },
-  { id: 'radio', label: 'Radio' },
-];
-
 function ViewFallback() {
   return (
     <div className="py-16 flex items-center justify-center">
@@ -83,7 +69,6 @@ export function App() {
 
   const [activeSection, setActiveSection] = useState<NavSection>('home');
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(null);
-  const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [pendingSearchGenre, setPendingSearchGenre] = useState<string | null>(null);
 
@@ -143,23 +128,16 @@ export function App() {
 
   const filteredLibraryTracks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return player.tracks.filter((track) => {
-      const matchesSource =
-        sourceFilter === 'all'
-          ? true
-          : sourceFilter === 'offline'
-          ? Boolean(track.isOffline)
-          : track.sourceType === sourceFilter;
-      const matchesQuery =
-        !q ||
+    if (!q) return player.tracks;
+    return player.tracks.filter(
+      (track) =>
         track.title.toLowerCase().includes(q) ||
         track.artist.toLowerCase().includes(q) ||
         track.album.toLowerCase().includes(q) ||
         (track.genre && track.genre.toLowerCase().includes(q)) ||
-        (track.year && String(track.year).includes(q));
-      return matchesSource && matchesQuery;
-    });
-  }, [player.tracks, sourceFilter, searchQuery]);
+        (track.year && String(track.year).includes(q))
+    );
+  }, [player.tracks, searchQuery]);
 
   const activePlaylist = useMemo(
     () => player.playlists.find((p) => p.id === selectedPlaylistId) ?? null,
@@ -386,8 +364,8 @@ export function App() {
           ref={mainScrollRef}
           className={
             activeSection === 'library'
-              ? 'flex-1 overflow-hidden flex flex-col px-4 sm:px-8 pt-4 sm:pt-5 pb-[calc(126px+var(--safe-bottom))] lg:pb-24'
-              : 'flex-1 overflow-y-auto px-4 sm:px-8 pt-4 sm:pt-6 pb-[calc(9.5rem+var(--safe-bottom))] lg:pb-28'
+              ? 'flex-1 overflow-hidden flex flex-col px-3.5 sm:px-8 pt-3.5 sm:pt-5 pb-[calc(114px+var(--safe-bottom))] lg:pb-24'
+              : 'flex-1 overflow-y-auto px-4 sm:px-8 pt-4 sm:pt-6 pb-[calc(8.5rem+var(--safe-bottom))] lg:pb-28'
           }
         >
           <div
@@ -449,69 +427,29 @@ export function App() {
             )}
 
             {activeSection === 'library' && (
-              <div className="flex-1 min-h-0 flex flex-col gap-3.5">
-                <div className="shrink-0 space-y-3">
-                  <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
-                    <div>
-                      <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
-                        Bibliothèque
-                      </h1>
-                      <p className="text-xs sm:text-sm text-zinc-400 mt-0.5">
-                        {player.tracks.length} titres · {player.offlineTracks.length} hors ligne
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <button
-                        onClick={handleOpenCreatePlaylist}
-                        className="px-3.5 py-2 rounded-xl bg-white/8 hover:bg-white/14 text-xs font-semibold text-white whitespace-nowrap"
-                      >
-                        + Nouvelle playlist
-                      </button>
-                      <button
-                        onClick={handleOpenAddProviderDefault}
-                        className="lg:hidden px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold whitespace-nowrap"
-                      >
-                        + Fournisseur
-                      </button>
-                    </div>
+              <div className="flex-1 min-h-0 flex flex-col gap-3">
+                <div className="shrink-0 flex flex-wrap items-center justify-between gap-2.5">
+                  <div>
+                    <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white leading-tight">
+                      Bibliothèque
+                    </h1>
+                    <p className="text-xs sm:text-sm text-zinc-400 mt-0.5">
+                      {player.tracks.length} titres · {player.offlineTracks.length} hors ligne
+                    </p>
                   </div>
-
-                  {/* Mobile playlist quick switcher */}
-                  <div className="flex lg:hidden items-center gap-2 overflow-x-auto pb-1">
+                  <div className="flex items-center gap-2 shrink-0">
                     <button
-                      onClick={() => handleSelectSection('playlists', 'favorites')}
-                      className="px-3.5 py-1.5 rounded-lg bg-indigo-500/20 text-indigo-200 text-xs font-medium whitespace-nowrap shrink-0"
+                      onClick={handleOpenCreatePlaylist}
+                      className="px-3 py-2 rounded-xl bg-white/8 hover:bg-white/14 text-xs font-semibold text-white whitespace-nowrap transition-colors"
                     >
-                      Titres likés ({player.favoriteIds.length})
+                      + Playlist
                     </button>
-                    {player.playlists.map((pl) => (
-                      <button
-                        key={pl.id}
-                        onClick={() => handleSelectSection('playlists', pl.id)}
-                        className="px-3.5 py-1.5 rounded-lg bg-white/[0.08] text-zinc-200 text-xs font-medium whitespace-nowrap shrink-0"
-                      >
-                        {pl.name} ({pl.trackIds.length})
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="inline-flex max-w-full items-center gap-1 p-1 rounded-xl bg-white/[0.04] border border-white/8 overflow-x-auto">
-                    {SOURCE_FILTERS.map((f) => {
-                      const active = sourceFilter === f.id;
-                      return (
-                        <button
-                          key={f.id}
-                          onClick={() => setSourceFilter(f.id)}
-                          className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                            active
-                              ? 'bg-amber-500 text-zinc-950 font-semibold shadow-sm'
-                              : 'text-zinc-300 hover:text-white hover:bg-white/[0.06]'
-                          }`}
-                        >
-                          {f.label}
-                        </button>
-                      );
-                    })}
+                    <button
+                      onClick={handleOpenAddProviderDefault}
+                      className="lg:hidden px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold whitespace-nowrap transition-colors"
+                    >
+                      + Fournisseur
+                    </button>
                   </div>
                 </div>
 
@@ -623,41 +561,6 @@ export function App() {
 
             {activeSection === 'playlists' && (
               <div className="space-y-6">
-                <div className="flex lg:hidden items-center gap-2 overflow-x-auto pb-1">
-                  <button
-                    onClick={() => setSelectedPlaylistId('favorites')}
-                    className={`px-3.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 ${
-                      selectedPlaylistId === 'favorites'
-                        ? 'bg-amber-500 text-zinc-950 font-semibold'
-                        : 'bg-white/[0.08] text-zinc-300'
-                    }`}
-                  >
-                    Titres likés ({player.favoriteIds.length})
-                  </button>
-                  <button
-                    onClick={() => setSelectedPlaylistId('offline')}
-                    className={`px-3.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 ${
-                      selectedPlaylistId === 'offline'
-                        ? 'bg-amber-500 text-zinc-950 font-semibold'
-                        : 'bg-white/[0.08] text-zinc-300'
-                    }`}
-                  >
-                    Hors ligne ({player.offlineTracks.length})
-                  </button>
-                  {player.playlists.map((pl) => (
-                    <button
-                      key={pl.id}
-                      onClick={() => setSelectedPlaylistId(pl.id)}
-                      className={`px-3.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 ${
-                        selectedPlaylistId === pl.id
-                          ? 'bg-amber-500 text-zinc-950 font-semibold'
-                          : 'bg-white/[0.08] text-zinc-300'
-                      }`}
-                    >
-                      {pl.name} ({pl.trackIds.length})
-                    </button>
-                  ))}
-                </div>
 
                 <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
                   <div>

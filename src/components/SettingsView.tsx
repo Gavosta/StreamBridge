@@ -8,7 +8,6 @@ import {
   Monitor,
   RefreshCw,
   SlidersHorizontal,
-  Smartphone,
   Trash2,
 } from 'lucide-react';
 import {
@@ -146,38 +145,26 @@ export const SettingsView = memo(function SettingsView({
               <Download className="w-4 h-4" />
             )}
             <span>
-              {githubUpdateInfo?.updateAvailable && githubUpdateInfo.latestRelease
+              {applyingOta
+                ? 'Installation en cours...'
+                : githubUpdateInfo?.updateAvailable && githubUpdateInfo.latestRelease
                 ? `Mettre à jour (${githubUpdateInfo.latestRelease.tagName})`
                 : 'Vérifier les mises à jour'}
             </span>
           </button>
         </div>
 
-        {(githubUpdateInfo?.latestRelease?.apkAsset ||
-          githubUpdateInfo?.latestRelease?.exeAsset) && (
-          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/6 text-xs">
-            {githubUpdateInfo.latestRelease.apkAsset && (
-              <a
-                href={githubUpdateInfo.latestRelease.apkAsset.url}
-                target="_blank"
-                rel="noreferrer"
-                className="px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 font-medium inline-flex items-center gap-1.5"
-              >
-                <Smartphone className="w-3.5 h-3.5" />
-                <span>Installer APK Android</span>
-              </a>
-            )}
-            {githubUpdateInfo.latestRelease.exeAsset && (
-              <a
-                href={githubUpdateInfo.latestRelease.exeAsset.url}
-                target="_blank"
-                rel="noreferrer"
-                className="px-3 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 font-medium inline-flex items-center gap-1.5"
-              >
-                <Monitor className="w-3.5 h-3.5" />
-                <span>Installer Windows (.exe)</span>
-              </a>
-            )}
+        {githubUpdateInfo?.latestRelease?.exeAsset && (
+          <div className="hidden lg:flex flex-wrap items-center gap-2 pt-2 border-t border-white/6 text-xs">
+            <a
+              href={githubUpdateInfo.latestRelease.exeAsset.url}
+              target="_blank"
+              rel="noreferrer"
+              className="px-3 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 font-medium inline-flex items-center gap-1.5"
+            >
+              <Monitor className="w-3.5 h-3.5" />
+              <span>Installer Windows (.exe)</span>
+            </a>
           </div>
         )}
       </section>

@@ -34,69 +34,91 @@ export const AlphabetIndexRail = memo(function AlphabetIndexRail({
 
   if (letters.length === 0) return null;
 
-  return (
+  const railPill = (
     <div
-      style={contained ? undefined : { top: 'calc(50% - 1.5rem)' }}
+      ref={railRef}
+      role="navigation"
+      aria-label="Index alphabétique"
+      onPointerDown={(e) => {
+        e.preventDefault();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        setScrubbing(true);
+        pickLetterFromPointer(e.clientY, false);
+      }}
+      onPointerMove={(e) => {
+        if (!scrubbing) return;
+        e.preventDefault();
+        pickLetterFromPointer(e.clientY, false);
+      }}
+      onPointerUp={(e) => {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+        setScrubbing(false);
+      }}
+      onPointerCancel={() => setScrubbing(false)}
       className={
         contained
-          ? 'absolute right-0 top-1/2 -translate-y-1/2 z-20 max-h-full flex items-center gap-2 pointer-events-none'
-          : 'fixed right-2 sm:right-5 -translate-y-1/2 z-20 flex items-center gap-2.5 pointer-events-none'
+          ? 'pointer-events-auto touch-none select-none w-full max-h-full overflow-hidden rounded-full px-0.5 py-1.5 bg-[#141820]/92 border border-white/10 shadow-[0_8px_24px_rgba(0,0,0,0.45)] backdrop-blur-md flex flex-col items-center cursor-ns-resize'
+          : 'pointer-events-auto touch-none select-none max-h-[calc(100vh-14rem)] overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden rounded-full px-1 py-2 bg-gradient-to-b from-[#2A2F36]/95 via-[#171A20]/95 to-[#101216]/95 border border-white/15 shadow-[0_14px_34px_rgba(0,0,0,0.72),inset_0_1px_0_rgba(255,255,255,0.18)] backdrop-blur-md flex flex-col items-center gap-0.5 cursor-ns-resize'
       }
+    >
+      {letters.map((letter) => {
+        const isActive = activeLetter === letter;
+        return (
+          <button
+            key={letter}
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onSelectLetter(letter, true);
+            }}
+            aria-label={`Aller à la lettre ${letter}`}
+            className={
+              contained
+                ? `flex-1 min-h-0 w-full max-h-[22px] min-w-[24px] rounded-full flex items-center justify-center font-display text-[9px] sm:text-[10px] leading-none transition-colors ${
+                    isActive
+                      ? 'bg-[#76c10e] text-[#0b0d10] font-bold shadow-[0_0_8px_rgba(146,216,19,0.55)]'
+                      : 'text-zinc-400 font-semibold hover:text-white'
+                  }`
+                : `min-w-[26px] h-[22px] sm:h-[24px] px-1.5 rounded-full flex items-center justify-center font-display text-[11px] sm:text-xs leading-none transition-all ${
+                    isActive
+                      ? 'text-white font-bold bg-[#6db10c]/30 ring-2 ring-[#92d813] shadow-[0_0_12px_rgba(146,216,19,0.9),inset_0_0_6px_rgba(146,216,19,0.45)] scale-105'
+                      : 'text-zinc-200/90 font-semibold hover:text-white'
+                  }`
+            }
+          >
+            {letter}
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  if (contained) {
+    return (
+      <div className="relative shrink-0 w-7 sm:w-8 h-full py-0.5 flex items-center justify-center pointer-events-none">
+        {scrubbing && activeLetter && (
+          <div className="absolute right-9 sm:right-10 top-1/2 -translate-y-1/2 z-30 w-10 h-10 rounded-xl bg-[#141820]/95 border border-[#92d813]/75 shadow-[0_0_20px_rgba(146,216,19,0.45)] flex items-center justify-center font-display text-base font-bold text-[#b5e55e]">
+            {activeLetter}
+          </div>
+        )}
+        {railPill}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      style={{ top: 'calc(50% - 1.5rem)' }}
+      className="fixed right-2 sm:right-5 -translate-y-1/2 z-20 flex items-center gap-2.5 pointer-events-none"
     >
       {scrubbing && activeLetter && (
         <div className="w-11 h-11 rounded-2xl bg-[#14181E]/95 border border-[#92d813]/75 shadow-[0_0_20px_rgba(146,216,19,0.45)] flex items-center justify-center font-display text-lg font-bold text-white">
           {activeLetter}
         </div>
       )}
-
-      <div
-        ref={railRef}
-        role="navigation"
-        aria-label="Index alphabétique"
-        onPointerDown={(e) => {
-          e.preventDefault();
-          e.currentTarget.setPointerCapture(e.pointerId);
-          setScrubbing(true);
-          pickLetterFromPointer(e.clientY, false);
-        }}
-        onPointerMove={(e) => {
-          if (!scrubbing) return;
-          e.preventDefault();
-          pickLetterFromPointer(e.clientY, false);
-        }}
-        onPointerUp={(e) => {
-          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-            e.currentTarget.releasePointerCapture(e.pointerId);
-          }
-          setScrubbing(false);
-        }}
-        onPointerCancel={() => setScrubbing(false)}
-        className={`pointer-events-auto touch-none select-none ${
-          contained ? 'max-h-full' : 'max-h-[calc(100vh-14rem)]'
-        } overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden rounded-full px-1 py-2 bg-gradient-to-b from-[#2A2F36]/95 via-[#171A20]/95 to-[#101216]/95 border border-white/15 shadow-[0_14px_34px_rgba(0,0,0,0.72),inset_0_1px_0_rgba(255,255,255,0.18)] backdrop-blur-md flex flex-col items-center gap-0.5 cursor-ns-resize`}
-      >
-        {letters.map((letter) => {
-          const isActive = activeLetter === letter;
-          return (
-            <button
-              key={letter}
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onSelectLetter(letter, true);
-              }}
-              aria-label={`Aller à la lettre ${letter}`}
-              className={`min-w-[26px] h-[22px] sm:h-[24px] px-1.5 rounded-full flex items-center justify-center font-display text-[11px] sm:text-xs leading-none transition-all ${
-                isActive
-                  ? 'text-white font-bold bg-[#6db10c]/30 ring-2 ring-[#92d813] shadow-[0_0_12px_rgba(146,216,19,0.9),inset_0_0_6px_rgba(146,216,19,0.45)] scale-105'
-                  : 'text-zinc-200/90 font-semibold hover:text-white'
-              }`}
-            >
-              {letter}
-            </button>
-          );
-        })}
-      </div>
+      {railPill}
     </div>
   );
 });

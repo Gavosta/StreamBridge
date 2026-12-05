@@ -14,6 +14,7 @@ import {
   getAllOfflineSnapshot,
   getOfflineArtworkUrl,
   getOfflineAudioBlob,
+  getOfflineAudioKeySet,
   lookupOnlineLyrics,
   lookupOnlineTrackMetadata,
   saveOfflineArtwork,
@@ -481,6 +482,7 @@ export function useStreamBridge() {
           ...t,
           streamUrl: t.sourceType === 'local' ? '' : t.streamUrl,
           artworkUrl: t.artworkUrl?.startsWith('blob:') ? undefined : t.artworkUrl,
+          lyrics: t.hasCachedLyrics ? undefined : t.lyrics,
         }));
         localStorage.setItem(STORAGE_KEYS.tracks, JSON.stringify(serializable));
       } catch {
@@ -623,8 +625,32 @@ export function useStreamBridge() {
     queueIds,
     shuffle,
     repeatMode,
+    cacheOptions,
+    preferredFormat,
   });
-  stateRef.current = { tracks, playlists, servers, currentTrackId, queueIds, shuffle, repeatMode };
+  stateRef.current = {
+    tracks,
+    playlists,
+    servers,
+    currentTrackId,
+    queueIds,
+    shuffle,
+    repeatMode,
+    cacheOptions,
+    preferredFormat,
+  };
+
+  const batchCacheQueueRef = useRef<{
+    running: boolean;
+    pendingIds: string[];
+    pendingSet: Set<string>;
+    activeId: string | null;
+  }>({
+    running: false,
+    pendingIds: [],
+    pendingSet: new Set(),
+    activeId: null,
+  });
 
   const playTrackInternal = useCallback((track: Track, pushToHistory = true) => {
     const prevId = stateRef.current.currentTrackId;
@@ -1104,105 +1130,164 @@ export function useStreamBridge() {
 
   const batchDownloadOffline = useCallback(
     async (trackIds: string[]) => {
-      const targetIdSet = new Set(trackIds);
-      const targets = stateRef.current.tracks.filter(
-        (t) => targetIdSet.has(t.id) && !t.isLive
-      );
-      if (targets.length === 0) {
+      const queue = batchCacheQueueRef.current;
+      const trackMap = new Map(stateRef.current.tracks.map((t) => [t.id, t]));
+      const uniqueTargets: Track[] = [];
+      const seen = new Set<string>();
+
+      for (const id of trackIds) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const tr = trackMap.get(id);
+        if (tr && !tr.isLive) uniqueTargets.push(tr);
+      }
+
+      if (uniqueTargets.length === 0) {
         pushToast('Aucun titre compatible sélectionné pour le cache hors ligne.', 'info');
         return;
       }
-      pushToast(`Mise en cache hors ligne (${targets.length} titre(s) · 320 kbps)...`, 'info');
+
+      let newlyQueued = 0;
+      for (const tr of uniqueTargets) {
+        if (queue.activeId === tr.id || queue.pendingSet.has(tr.id)) continue;
+        queue.pendingSet.add(tr.id);
+        queue.pendingIds.push(tr.id);
+        newlyQueued++;
+      }
+
+      if (queue.running) {
+        if (newlyQueued > 0) {
+          pushToast(`${newlyQueued} titre(s) ajouté(s) à la file de mise en cache.`, 'info');
+        }
+        return;
+      }
+
+      queue.running = true;
+      pushToast(
+        `Mise en cache hors ligne (${queue.pendingIds.length} titre(s) · 320 kbps)...`,
+        'info'
+      );
 
       let okCount = 0;
-      let cursor = 0;
-      const pendingUpdates = new Map<
-        string,
-        {
-          isOffline: boolean;
-          offlineSizeBytes?: number;
-          bitrate?: string;
-          artworkUrl?: string;
-          hasCachedArtwork?: boolean;
-          lyrics?: string;
-          hasCachedLyrics?: boolean;
-        }
-      >();
-      const finishedIds = new Set<string>();
+      let skippedCount = 0;
+      let failCount = 0;
+      let lastErrorMsg = '';
 
-      const flushBatch = () => {
-        if (pendingUpdates.size > 0) {
-          const snapshot = new Map(pendingUpdates);
-          pendingUpdates.clear();
-          setTracks((prev) =>
-            prev.map((t) => {
-              const upd = snapshot.get(t.id);
-              if (!upd) return t;
-              return {
-                ...t,
-                isOffline: upd.isOffline ? true : t.isOffline,
-                offlineSizeBytes: upd.offlineSizeBytes ?? t.offlineSizeBytes,
-                bitrate: upd.bitrate ?? t.bitrate,
-                artworkUrl: upd.artworkUrl || t.artworkUrl,
-                hasCachedArtwork: Boolean(upd.hasCachedArtwork) || t.hasCachedArtwork,
-                lyrics: upd.lyrics || t.lyrics,
-                hasCachedLyrics: Boolean(upd.hasCachedLyrics) || t.hasCachedLyrics,
-              };
-            })
-          );
-        }
-        if (finishedIds.size > 0) {
-          const doneIds = Array.from(finishedIds);
-          finishedIds.clear();
-          setDownloadingIds((prev) => {
-            const next = { ...prev };
-            for (const id of doneIds) delete next[id];
-            return next;
-          });
-        }
-      };
+      try {
+        const cachedAudioKeys = await getOfflineAudioKeySet();
 
-      const workerCount = Math.min(3, targets.length);
-      const workers = Array.from({ length: workerCount }, async () => {
-        while (cursor < targets.length) {
-          const tr = targets[cursor++];
-          if (!tr) break;
-          setDownloadingIds((prev) => ({ ...prev, [tr.id]: true }));
-          try {
-            const res = await cacheTrackForOffline(tr, preferredFormat, {
-              ...cacheOptions,
-              enforce320Kbps: true,
-            });
-            okCount++;
-            pendingUpdates.set(tr.id, {
-              isOffline: cacheOptions.cacheAudio,
-              offlineSizeBytes: cacheOptions.cacheAudio ? res.sizeBytes : undefined,
-              bitrate: cacheOptions.cacheAudio ? '320 kbps' : undefined,
-              artworkUrl: res.cachedArtworkUrl,
-              hasCachedArtwork: Boolean(res.cachedArtworkUrl),
-              lyrics: res.cachedLyrics,
-              hasCachedLyrics: Boolean(res.cachedLyrics),
-            });
-          } catch {
-            // Continue remaining
-          } finally {
-            finishedIds.add(tr.id);
-            if (pendingUpdates.size >= 8 || finishedIds.size >= 8) {
-              flushBatch();
+        while (queue.pendingIds.length > 0) {
+          const nextId = queue.pendingIds.shift()!;
+          queue.pendingSet.delete(nextId);
+
+          const tr = stateRef.current.tracks.find((t) => t.id === nextId);
+          if (!tr || tr.isLive) continue;
+
+          const curCacheOptions = stateRef.current.cacheOptions;
+          const curFormat = stateRef.current.preferredFormat;
+
+          if (
+            !curCacheOptions.cacheAudio &&
+            !curCacheOptions.cacheArtwork &&
+            !curCacheOptions.cacheLyrics
+          ) {
+            pushToast(
+              'Activez au moins un élément à mettre en cache (Audio, Paroles ou Image).',
+              'error'
+            );
+            queue.pendingIds.length = 0;
+            queue.pendingSet.clear();
+            break;
+          }
+
+          const hasAudioInDb = cachedAudioKeys.has(tr.id);
+          const needsAudio = curCacheOptions.cacheAudio && !hasAudioInDb;
+          const needsArtwork =
+            curCacheOptions.cacheArtwork && Boolean(tr.artworkUrl) && !tr.hasCachedArtwork;
+          const needsLyrics = curCacheOptions.cacheLyrics && !tr.hasCachedLyrics;
+
+          if (!needsAudio && !needsArtwork && !needsLyrics) {
+            if (hasAudioInDb && !tr.isOffline) {
+              setTracks((prev) =>
+                prev.map((t) =>
+                  t.id === tr.id ? { ...t, isOffline: true, needsRelink: false } : t
+                )
+              );
             }
+            skippedCount++;
+            continue;
+          }
+
+          queue.activeId = tr.id;
+          setDownloadingIds((prev) => ({ ...prev, [tr.id]: true }));
+
+          try {
+            const res = await cacheTrackForOffline(tr, curFormat, {
+              ...curCacheOptions,
+              cacheAudio: needsAudio,
+              cacheArtwork: needsArtwork,
+              cacheLyrics: needsLyrics,
+              enforce320Kbps: true,
+              skipObjectUrl: true,
+            });
+            if (needsAudio) cachedAudioKeys.add(tr.id);
+            okCount++;
+
+            setTracks((prev) =>
+              prev.map((t) =>
+                t.id === tr.id
+                  ? {
+                      ...t,
+                      isOffline: needsAudio || hasAudioInDb ? true : t.isOffline,
+                      offlineSizeBytes: needsAudio ? res.sizeBytes : t.offlineSizeBytes,
+                      bitrate: needsAudio ? '320 kbps' : t.bitrate,
+                      needsRelink: false,
+                      hasCachedArtwork: Boolean(res.hasSavedArtwork) || t.hasCachedArtwork,
+                      lyrics: res.cachedLyrics || t.lyrics,
+                      hasCachedLyrics: Boolean(res.cachedLyrics) || t.hasCachedLyrics,
+                    }
+                  : t
+              )
+            );
+          } catch (err) {
+            failCount++;
+            if (err instanceof Error && err.message) {
+              lastErrorMsg = err.message;
+            }
+          } finally {
+            queue.activeId = null;
+            setDownloadingIds((prev) => {
+              const next = { ...prev };
+              delete next[tr.id];
+              return next;
+            });
           }
         }
-      });
+      } finally {
+        queue.running = false;
+        queue.activeId = null;
+      }
 
-      await Promise.all(workers);
-      flushBatch();
-
-      pushToast(
-        `${okCount}/${targets.length} titre(s) mis en cache (320 kbps + paroles/images).`,
-        okCount > 0 ? 'success' : 'error'
-      );
+      if (failCount > 0) {
+        pushToast(
+          `${okCount} mis en cache, ${failCount} échec(s)${lastErrorMsg ? ` (${lastErrorMsg})` : ''}.`,
+          okCount > 0 ? 'info' : 'error'
+        );
+      } else if (okCount > 0) {
+        pushToast(
+          skippedCount > 0
+            ? `${okCount} titre(s) mis en cache (${skippedCount} déjà en cache).`
+            : `${okCount} titre(s) mis en cache hors ligne (320 kbps).`,
+          'success'
+        );
+      } else if (skippedCount > 0) {
+        pushToast(
+          `Tous les titres sélectionnés (${skippedCount}) sont déjà en cache.`,
+          'info'
+        );
+      }
     },
-    [cacheOptions, preferredFormat, pushToast]
+    [pushToast]
   );
 
   const batchRemoveOffline = useCallback(
@@ -1969,13 +2054,29 @@ export function useStreamBridge() {
         const info = await checkGitHubUpdates(true);
         if (!info) return;
 
-        // Only desktop Electron supports silent background hot-swap OTA
-        if (window.streamBridgeNative?.isDesktopExe && info.updateAvailable) {
+        const capOta = (
+          window as unknown as {
+            Capacitor?: {
+              isNativePlatform?: () => boolean;
+              Plugins?: { MediaVolume?: { applyGitHubOta?: unknown } };
+            };
+          }
+        ).Capacitor;
+        const canNativeInAppOta = Boolean(
+          (window.streamBridgeNative?.isDesktopExe && window.streamBridgeNative.applyGitHubOta) ||
+            (capOta?.isNativePlatform?.() && capOta.Plugins?.MediaVolume?.applyGitHubOta)
+        );
+
+        if (canNativeInAppOta && info.updateAvailable && info.latestRelease?.otaBundleAsset?.url) {
           try {
+            pushToast(
+              `Téléchargement et installation interne de ${info.latestRelease.tagName}...`,
+              'info'
+            );
             const result = await applyInAppOtaUpdate(info);
             setOtaState(result.nextState);
           } catch {
-            // Silent background sync retry next launch
+            // Silent background sync retry next launch or manual tap in Settings
           }
           return;
         }

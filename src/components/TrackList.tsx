@@ -66,11 +66,14 @@ interface TrackListProps {
   constrainedScroll?: boolean;
 }
 
+const VIRTUAL_ROW_HEIGHT = 61;
+
 interface TrackRowProps {
   track: Track;
   index: number;
   rowRef?: (el: HTMLDivElement | null) => void;
   menuAbove?: boolean;
+  fixedHeight?: boolean;
   isCurrent: boolean;
   isPlaying: boolean;
   isFav: boolean;
@@ -100,6 +103,7 @@ const TrackRow = memo(function TrackRow({
   index,
   rowRef,
   menuAbove = false,
+  fixedHeight = false,
   isCurrent,
   isPlaying,
   isFav,
@@ -126,7 +130,11 @@ const TrackRow = memo(function TrackRow({
   return (
     <div
       ref={rowRef}
-      className={`group grid grid-cols-[1fr_auto] sm:grid-cols-[40px_minmax(0,2.2fr)_minmax(0,1.2fr)_72px_136px] items-center gap-3 sm:gap-4 px-3 sm:px-4 py-2.5 transition-colors ${
+      className={`group grid grid-cols-[1fr_auto] sm:grid-cols-[40px_minmax(0,2.2fr)_minmax(0,1.2fr)_72px_136px] items-center gap-3 sm:gap-4 px-3 sm:px-4 transition-colors ${
+        fixedHeight
+          ? 'h-[61px] border-b border-white/5 box-border'
+          : 'py-2.5'
+      } ${
         isSelected
           ? 'bg-emerald-500/10'
           : isCurrent
@@ -527,6 +535,8 @@ export const TrackList = memo(function TrackList({
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [activeLetter, setActiveLetter] = useState<string | null>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(560);
   const letterAnchorRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const internalListScrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -538,6 +548,7 @@ export const TrackList = memo(function TrackList({
         sortedTracks: tracks,
         letters: [] as string[],
         firstLetterByTrackId: new Map<string, string>(),
+        firstIndexByLetter: new Map<string, number>(),
       };
     }
 
@@ -570,15 +581,23 @@ export const TrackList = memo(function TrackList({
     });
 
     const firstLetterByTrackId = new Map<string, string>();
+    const firstIndexByLetter = new Map<string, number>();
+    let idx = 0;
     for (const letter of letters) {
-      const firstTrack = bucketMap.get(letter)?.[0];
-      if (firstTrack) {
-        firstLetterByTrackId.set(firstTrack.id, letter);
+      const items = bucketMap.get(letter) || [];
+      if (items[0]) {
+        firstLetterByTrackId.set(items[0].id, letter);
+        firstIndexByLetter.set(letter, idx);
       }
+      idx += items.length;
     }
 
-    return { sortedTracks: sorted, letters, firstLetterByTrackId };
+    return { sortedTracks: sorted, letters, firstLetterByTrackId, firstIndexByLetter };
   }, [tracks, groupByAlphabet]);
+
+  const orderedTracks = groupByAlphabet ? alphaData.sortedTracks : tracks;
+  const totalOrdered = orderedTracks.length;
+  const isVirtualized = Boolean(constrainedScroll && totalOrdered > 80);
 
   const letterRefCallbacks = useMemo(() => {
     const callbacks: Record<string, (el: HTMLDivElement | null) => void> = {};
@@ -601,14 +620,58 @@ export const TrackList = memo(function TrackList({
   }, [groupByAlphabet, alphaData.letters]);
 
   useEffect(() => {
-    if (!groupByAlphabet || alphaData.letters.length === 0) return;
+    if (!constrainedScroll) return;
+    const el = internalListScrollRef.current;
+    if (!el) return;
+
+    const measure = () => {
+      if (el.clientHeight > 0) {
+        setViewportHeight(el.clientHeight);
+      }
+    };
+    measure();
+
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(measure);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', measure, { passive: true });
+    return () => window.removeEventListener('resize', measure);
+  }, [constrainedScroll, totalOrdered]);
+
+  useEffect(() => {
     const container = constrainedScroll
       ? internalListScrollRef.current
       : (scrollContainerRef?.current ?? null);
+    if (!constrainedScroll && (!groupByAlphabet || alphaData.letters.length === 0)) return;
     let rafId = 0;
 
     const updateFromScroll = () => {
       rafId = 0;
+      if (constrainedScroll && container) {
+        const nextTop = container.scrollTop;
+        if (isVirtualized) {
+          setScrollTop(nextTop);
+        }
+        if (groupByAlphabet && alphaData.letters.length > 0) {
+          if (isVirtualized) {
+            const topIdx = Math.min(
+              Math.max(0, totalOrdered - 1),
+              Math.floor((nextTop + 12) / VIRTUAL_ROW_HEIGHT)
+            );
+            const tr = orderedTracks[topIdx];
+            if (tr) {
+              const field =
+                (groupByAlphabet === 'artist' ? tr.artist : tr.title) || tr.title || '';
+              setActiveLetter(getAlphaBucket(field));
+            }
+            return;
+          }
+        }
+      }
+
+      if (!groupByAlphabet || alphaData.letters.length === 0) return;
       const topThreshold = container
         ? container.getBoundingClientRect().top + (constrainedScroll ? 28 : 96)
         : 96;
@@ -637,16 +700,38 @@ export const TrackList = memo(function TrackList({
       target.removeEventListener('scroll', onScroll);
       if (rafId) window.cancelAnimationFrame(rafId);
     };
-  }, [groupByAlphabet, alphaData.letters, scrollContainerRef, constrainedScroll]);
+  }, [
+    groupByAlphabet,
+    alphaData.letters,
+    scrollContainerRef,
+    constrainedScroll,
+    isVirtualized,
+    orderedTracks,
+    totalOrdered,
+  ]);
 
   const handleSelectLetter = useCallback(
     (letter: string, smooth = true) => {
       setActiveLetter(letter);
-      const el = letterAnchorRefs.current[letter];
-      if (!el) return;
       const container = constrainedScroll
         ? internalListScrollRef.current
         : (scrollContainerRef?.current ?? null);
+
+      if (isVirtualized && container) {
+        const idx = alphaData.firstIndexByLetter.get(letter);
+        if (typeof idx === 'number') {
+          const targetTop = idx * VIRTUAL_ROW_HEIGHT;
+          container.scrollTo({
+            top: targetTop,
+            behavior: smooth ? 'smooth' : 'auto',
+          });
+          setScrollTop(targetTop);
+        }
+        return;
+      }
+
+      const el = letterAnchorRefs.current[letter];
+      if (!el) return;
       if (container) {
         const containerRect = container.getBoundingClientRect();
         const elRect = el.getBoundingClientRect();
@@ -662,7 +747,7 @@ export const TrackList = memo(function TrackList({
         });
       }
     },
-    [constrainedScroll, scrollContainerRef]
+    [constrainedScroll, scrollContainerRef, isVirtualized, alphaData.firstIndexByLetter]
   );
 
   const selectableIds = useMemo(
@@ -720,14 +805,22 @@ export const TrackList = memo(function TrackList({
   }
 
   const showAlphabetRail = Boolean(groupByAlphabet && alphaData.letters.length > 0);
-  const orderedTracks = groupByAlphabet ? alphaData.sortedTracks : tracks;
-  const totalOrdered = orderedTracks.length;
+
+  const startIdx = isVirtualized
+    ? Math.max(0, Math.floor(scrollTop / VIRTUAL_ROW_HEIGHT) - 6)
+    : 0;
+  const endIdx = isVirtualized
+    ? Math.min(totalOrdered, Math.ceil((scrollTop + viewportHeight) / VIRTUAL_ROW_HEIGHT) + 8)
+    : totalOrdered;
+  const visibleSlice = isVirtualized
+    ? orderedTracks.slice(startIdx, endIdx)
+    : orderedTracks;
 
   const listCard = (
     <div
       className={
         constrainedScroll
-          ? 'flex-1 min-h-0 flex flex-col border border-white/8 bg-[#11141A] rounded-2xl overflow-hidden'
+          ? 'flex-1 min-w-0 min-h-0 flex flex-col border border-white/8 bg-[#11141A] rounded-2xl overflow-hidden'
           : 'border border-white/8 bg-[#11141A] rounded-2xl overflow-visible'
       }
     >
@@ -743,46 +836,89 @@ export const TrackList = memo(function TrackList({
         ref={constrainedScroll ? internalListScrollRef : undefined}
         className={
           constrainedScroll
-            ? 'flex-1 min-h-0 overflow-y-auto overscroll-contain divide-y divide-white/5'
+            ? `flex-1 min-h-0 overflow-y-auto overscroll-contain ${
+                isVirtualized ? '' : 'divide-y divide-white/5'
+              }`
             : 'divide-y divide-white/5'
         }
       >
-        {orderedTracks.map((track, idx) => {
-          const anchorLetter = groupByAlphabet
-            ? alphaData.firstLetterByTrackId.get(track.id)
-            : undefined;
-          return (
-            <TrackRow
-              key={track.id}
-              track={track}
-              index={idx}
-              rowRef={anchorLetter ? letterRefCallbacks[anchorLetter] : undefined}
-              menuAbove={totalOrdered > 4 && idx >= totalOrdered - 3}
-              isCurrent={track.id === currentTrackId}
-              isPlaying={isPlaying}
-              isFav={favoriteSet.has(track.id)}
-              isMenuOpen={openMenuId === track.id}
-              isDownloading={Boolean(downloadingIds[track.id])}
-              isSelected={selectedSet.has(track.id)}
-              selectionMode={selectionMode}
-              playlists={playlists}
-              activePlaylistId={activePlaylistId}
-              allTracks={orderedTracks}
-              onToggleSelect={toggleSelectTrack}
-              onSetOpenMenuId={setOpenMenuId}
-              onPlayTrack={onPlayTrack}
-              onTogglePlayPause={onTogglePlayPause}
-              onToggleFavorite={onToggleFavorite}
-              onAddToQueue={onAddToQueue}
-              onAddTrackToPlaylist={onAddTrackToPlaylist}
-              onRemoveFromPlaylist={onRemoveFromPlaylist}
-              onDeleteTrack={onDeleteTrack}
-              onDownloadOffline={onDownloadOffline}
-              onRemoveOffline={onRemoveOffline}
-              onRelinkFiles={onRelinkFiles}
-            />
-          );
-        })}
+        {isVirtualized ? (
+          <div style={{ height: totalOrdered * VIRTUAL_ROW_HEIGHT, position: 'relative' }}>
+            <div style={{ transform: `translateY(${startIdx * VIRTUAL_ROW_HEIGHT}px)` }}>
+              {visibleSlice.map((track, offset) => {
+                const idx = startIdx + offset;
+                return (
+                  <TrackRow
+                    key={track.id}
+                    track={track}
+                    index={idx}
+                    fixedHeight
+                    menuAbove={totalOrdered > 4 && (idx >= endIdx - 4 || idx >= totalOrdered - 3)}
+                    isCurrent={track.id === currentTrackId}
+                    isPlaying={isPlaying}
+                    isFav={favoriteSet.has(track.id)}
+                    isMenuOpen={openMenuId === track.id}
+                    isDownloading={Boolean(downloadingIds[track.id])}
+                    isSelected={selectedSet.has(track.id)}
+                    selectionMode={selectionMode}
+                    playlists={playlists}
+                    activePlaylistId={activePlaylistId}
+                    allTracks={orderedTracks}
+                    onToggleSelect={toggleSelectTrack}
+                    onSetOpenMenuId={setOpenMenuId}
+                    onPlayTrack={onPlayTrack}
+                    onTogglePlayPause={onTogglePlayPause}
+                    onToggleFavorite={onToggleFavorite}
+                    onAddToQueue={onAddToQueue}
+                    onAddTrackToPlaylist={onAddTrackToPlaylist}
+                    onRemoveFromPlaylist={onRemoveFromPlaylist}
+                    onDeleteTrack={onDeleteTrack}
+                    onDownloadOffline={onDownloadOffline}
+                    onRemoveOffline={onRemoveOffline}
+                    onRelinkFiles={onRelinkFiles}
+                  />
+                );
+              })}
+            </div>
+          </div>
+        ) : (
+          visibleSlice.map((track, idx) => {
+            const anchorLetter = groupByAlphabet
+              ? alphaData.firstLetterByTrackId.get(track.id)
+              : undefined;
+            return (
+              <TrackRow
+                key={track.id}
+                track={track}
+                index={idx}
+                rowRef={anchorLetter ? letterRefCallbacks[anchorLetter] : undefined}
+                menuAbove={totalOrdered > 4 && idx >= totalOrdered - 3}
+                isCurrent={track.id === currentTrackId}
+                isPlaying={isPlaying}
+                isFav={favoriteSet.has(track.id)}
+                isMenuOpen={openMenuId === track.id}
+                isDownloading={Boolean(downloadingIds[track.id])}
+                isSelected={selectedSet.has(track.id)}
+                selectionMode={selectionMode}
+                playlists={playlists}
+                activePlaylistId={activePlaylistId}
+                allTracks={orderedTracks}
+                onToggleSelect={toggleSelectTrack}
+                onSetOpenMenuId={setOpenMenuId}
+                onPlayTrack={onPlayTrack}
+                onTogglePlayPause={onTogglePlayPause}
+                onToggleFavorite={onToggleFavorite}
+                onAddToQueue={onAddToQueue}
+                onAddTrackToPlaylist={onAddTrackToPlaylist}
+                onRemoveFromPlaylist={onRemoveFromPlaylist}
+                onDeleteTrack={onDeleteTrack}
+                onDownloadOffline={onDownloadOffline}
+                onRemoveOffline={onRemoveOffline}
+                onRelinkFiles={onRelinkFiles}
+              />
+            );
+          })
+        )}
       </div>
     </div>
   );
@@ -795,45 +931,20 @@ export const TrackList = memo(function TrackList({
           : `space-y-2.5 relative ${showAlphabetRail ? 'pr-10 sm:pr-12' : ''}`
       }
     >
-      {/* Multi-Select, Alphabet Sort & Cache Toolbar */}
+      {/* Clean Single-Row Sort & Selection Toolbar */}
       {(onBatchDownloadOffline || onBatchRemoveOffline || (groupByAlphabet && onChangeAlphabetSort)) && (
         <div
-          className={`flex flex-wrap items-center justify-between gap-2 px-0.5 ${
+          className={`flex flex-col gap-2 ${
             constrainedScroll ? 'shrink-0' : ''
           }`}
         >
-          <div className="flex flex-wrap items-center gap-2">
-            {(onBatchDownloadOffline || onBatchRemoveOffline) && (
-              <button
-                onClick={() =>
-                  selectionMode ? exitSelectionMode() : setSelectionMode(true)
-                }
-                className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-                  selectionMode
-                    ? 'bg-amber-500 text-zinc-950 font-semibold'
-                    : 'bg-white/[0.06] hover:bg-white/[0.11] text-zinc-300'
-                }`}
-              >
-                <CheckSquare className="w-3.5 h-3.5" />
-                <span>{selectionMode ? 'Terminer' : 'Sélection multiple'}</span>
-              </button>
-            )}
-
-            {selectionMode && selectableIds.length > 0 && (
-              <button
-                onClick={toggleSelectAll}
-                className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] text-xs font-medium text-zinc-200 transition-colors whitespace-nowrap"
-              >
-                {allSelected ? 'Tout désélectionner' : `Tout (${selectableIds.length})`}
-              </button>
-            )}
-
-            {groupByAlphabet && onChangeAlphabetSort && (
+          <div className="flex items-center justify-between gap-2">
+            {groupByAlphabet && onChangeAlphabetSort ? (
               <div className="inline-flex items-center p-0.5 rounded-xl bg-white/[0.05] border border-white/8">
                 <button
                   type="button"
                   onClick={() => onChangeAlphabetSort('title')}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors ${
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
                     groupByAlphabet === 'title'
                       ? 'bg-amber-500 text-zinc-950 font-semibold'
                       : 'text-zinc-300 hover:text-white'
@@ -844,7 +955,7 @@ export const TrackList = memo(function TrackList({
                 <button
                   type="button"
                   onClick={() => onChangeAlphabetSort('artist')}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors ${
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
                     groupByAlphabet === 'artist'
                       ? 'bg-amber-500 text-zinc-950 font-semibold'
                       : 'text-zinc-300 hover:text-white'
@@ -853,59 +964,86 @@ export const TrackList = memo(function TrackList({
                   A–Z Artiste
                 </button>
               </div>
+            ) : (
+              <div />
             )}
+
+            <div className="flex items-center gap-2">
+              {selectionMode && selectableIds.length > 0 && (
+                <button
+                  onClick={toggleSelectAll}
+                  className="min-h-[34px] px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] text-xs font-medium text-zinc-200 transition-colors whitespace-nowrap"
+                >
+                  {allSelected ? 'Aucun' : `Tout (${selectableIds.length})`}
+                </button>
+              )}
+
+              {(onBatchDownloadOffline || onBatchRemoveOffline) && (
+                <button
+                  onClick={() =>
+                    selectionMode ? exitSelectionMode() : setSelectionMode(true)
+                  }
+                  className={`min-h-[34px] px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                    selectionMode
+                      ? 'bg-amber-500 text-zinc-950 font-semibold'
+                      : 'bg-white/[0.06] hover:bg-white/[0.11] text-zinc-300'
+                  }`}
+                >
+                  <CheckSquare className="w-3.5 h-3.5" />
+                  <span>{selectionMode ? 'Terminer' : 'Sélectionner'}</span>
+                </button>
+              )}
+            </div>
           </div>
 
           {selectionMode && visibleSelectedIds.length > 0 && (
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs text-zinc-400 font-mono-tabular">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white/[0.04] border border-white/8">
+              <span className="text-xs text-zinc-300 font-mono-tabular">
                 {visibleSelectedIds.length} sélectionné{visibleSelectedIds.length > 1 ? 's' : ''}
               </span>
 
-              {onBatchDownloadOffline && (
-                <button
-                  onClick={() => {
-                    onBatchDownloadOffline(visibleSelectedIds);
-                    exitSelectionMode();
-                  }}
-                  className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>Mettre en cache (320 kbps)</span>
-                </button>
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                {onBatchDownloadOffline && (
+                  <button
+                    onClick={() => {
+                      onBatchDownloadOffline(visibleSelectedIds);
+                      exitSelectionMode();
+                    }}
+                    className="min-h-[32px] px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Hors ligne (320k)</span>
+                  </button>
+                )}
 
-              {onBatchRemoveOffline && (
-                <button
-                  onClick={() => {
-                    onBatchRemoveOffline(visibleSelectedIds);
-                    exitSelectionMode();
-                  }}
-                  className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white/[0.08] hover:bg-red-500/20 text-zinc-200 hover:text-red-300 text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Retirer du cache</span>
-                </button>
-              )}
+                {onBatchRemoveOffline && (
+                  <button
+                    onClick={() => {
+                      onBatchRemoveOffline(visibleSelectedIds);
+                      exitSelectionMode();
+                    }}
+                    className="min-h-[32px] px-3 py-1 rounded-lg bg-white/[0.08] hover:bg-red-500/20 text-zinc-200 hover:text-red-300 text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Retirer cache</span>
+                  </button>
+                )}
 
-              <button
-                onClick={exitSelectionMode}
-                aria-label="Annuler la sélection"
-                className="min-h-[36px] min-w-[36px] rounded-xl bg-white/[0.05] text-zinc-400 hover:text-white flex items-center justify-center"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
+                <button
+                  onClick={exitSelectionMode}
+                  aria-label="Annuler la sélection"
+                  className="min-h-[32px] min-w-[32px] rounded-lg bg-white/[0.05] text-zinc-400 hover:text-white flex items-center justify-center"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
           )}
         </div>
       )}
 
       {constrainedScroll ? (
-        <div
-          className={`relative flex-1 min-h-0 flex ${
-            showAlphabetRail ? 'pr-9 sm:pr-12' : ''
-          }`}
-        >
+        <div className="flex-1 min-h-0 flex items-stretch gap-1.5 sm:gap-2">
           {listCard}
 
           {showAlphabetRail && (

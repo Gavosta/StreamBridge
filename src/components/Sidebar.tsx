@@ -188,8 +188,11 @@ export const Sidebar = memo(function Sidebar({
       {/* Mobile Bottom Navigation */}
       <nav
         aria-label="Navigation mobile"
-        style={{ paddingBottom: 'var(--safe-bottom)' }}
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 min-h-[54px] bg-[#090A0D]/95 backdrop-blur-lg border-t border-white/8 grid grid-cols-4 items-center px-1"
+        style={{
+          height: 'calc(54px + var(--safe-bottom))',
+          paddingBottom: 'var(--safe-bottom)',
+        }}
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#090A0D]/95 backdrop-blur-lg border-t border-white/8 grid grid-cols-4 items-center px-1"
       >
         {MOBILE_TABS.map((item) => {
           const Icon = item.icon;

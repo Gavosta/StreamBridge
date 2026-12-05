@@ -3,9 +3,12 @@ package com.gavosta.streambridge;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
 import android.database.ContentObserver;
 import android.media.AudioManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -15,28 +18,46 @@ import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import java.io.BufferedInputStream;
 import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 import org.json.JSONObject;
 
 @CapacitorPlugin(name = "MediaVolume")
 public class MediaVolumePlugin extends Plugin {
+  private static final String CAP_WEBVIEW_PREFS = "CapWebViewSettings";
+  private static final String CAP_SERVER_PATH_KEY = "serverBasePath";
+  private static final String OTA_PREFS = "StreamBridgeOtaPrefs";
+  private static final String OTA_DIR_NAME = "ota-dist";
+
   private AudioManager audioManager;
   private ContentObserver volumeObserver;
   private int lastObservedVolume = -1;
 
   private ScheduledExecutorService authScheduler;
   private ScheduledFuture<?> activePinTask;
+  private ExecutorService otaExecutor;
 
   @Override
   public void load() {
+    resetStaleOtaIfApkUpgraded();
+
     audioManager = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
     if (audioManager != null) {
       lastObservedVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
@@ -66,6 +87,10 @@ public class MediaVolumePlugin extends Plugin {
     if (authScheduler != null) {
       authScheduler.shutdownNow();
       authScheduler = null;
+    }
+    if (otaExecutor != null) {
+      otaExecutor.shutdownNow();
+      otaExecutor = null;
     }
     if (volumeObserver != null) {
       getContext().getContentResolver().unregisterContentObserver(volumeObserver);
@@ -244,5 +269,281 @@ public class MediaVolumePlugin extends Plugin {
     JSObject res = new JSObject();
     res.put("closed", true);
     call.resolve(res);
+  }
+
+  private long getApkVersionCode() {
+    try {
+      PackageInfo pInfo = getContext()
+        .getPackageManager()
+        .getPackageInfo(getContext().getPackageName(), 0);
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        return pInfo.getLongVersionCode();
+      }
+      @SuppressWarnings("deprecation")
+      long code = pInfo.versionCode;
+      return code;
+    } catch (Exception e) {
+      return -1L;
+    }
+  }
+
+  private void resetStaleOtaIfApkUpgraded() {
+    try {
+      SharedPreferences otaPrefs = getContext().getSharedPreferences(OTA_PREFS, Context.MODE_PRIVATE);
+      long savedApkCode = otaPrefs.getLong("apkVersionCode", -1L);
+      long currentApkCode = getApkVersionCode();
+      if (savedApkCode != -1L && currentApkCode != -1L && savedApkCode != currentApkCode) {
+        deleteRecursively(new File(getContext().getFilesDir(), OTA_DIR_NAME));
+        otaPrefs.edit().clear().apply();
+        SharedPreferences capPrefs = getContext().getSharedPreferences(CAP_WEBVIEW_PREFS, Context.MODE_PRIVATE);
+        capPrefs.edit().remove(CAP_SERVER_PATH_KEY).apply();
+        Activity activity = getActivity();
+        if (activity != null && getBridge() != null) {
+          activity.runOnUiThread(() -> {
+            try {
+              getBridge().setServerAssetPath("public");
+            } catch (Exception ignored) {
+            }
+          });
+        }
+      }
+    } catch (Exception ignored) {
+    }
+  }
+
+  private boolean isAllowedGitHubAssetUrl(String rawUrl) {
+    try {
+      URL u = new URL(rawUrl);
+      if (!"https".equalsIgnoreCase(u.getProtocol())) return false;
+      String host = u.getHost();
+      if (host == null) return false;
+      String h = host.toLowerCase(Locale.US);
+      return (
+        h.equals("github.com") ||
+        h.equals("objects.githubusercontent.com") ||
+        h.equals("release-assets.githubusercontent.com") ||
+        h.equals("codeload.github.com") ||
+        h.endsWith(".githubusercontent.com")
+      );
+    } catch (Exception e) {
+      return false;
+    }
+  }
+
+  private void downloadFileWithRedirects(String rawUrl, File targetFile) throws IOException {
+    String currentUrl = rawUrl;
+    for (int hop = 0; hop < 6; hop++) {
+      if (!isAllowedGitHubAssetUrl(currentUrl)) {
+        throw new IOException("URL de redirection OTA non autorisée.");
+      }
+      HttpURLConnection conn = (HttpURLConnection) new URL(currentUrl).openConnection();
+      conn.setInstanceFollowRedirects(false);
+      conn.setConnectTimeout(20000);
+      conn.setReadTimeout(60000);
+      conn.setRequestProperty("User-Agent", "StreamBridge-Android-OTA/1.2");
+      conn.setRequestProperty("Accept", "application/octet-stream, application/zip, */*");
+      try {
+        int code = conn.getResponseCode();
+        if (code == HttpURLConnection.HTTP_MOVED_PERM ||
+            code == HttpURLConnection.HTTP_MOVED_TEMP ||
+            code == HttpURLConnection.HTTP_SEE_OTHER ||
+            code == 307 ||
+            code == 308) {
+          String location = conn.getHeaderField("Location");
+          if (location == null || location.isEmpty()) {
+            throw new IOException("Redirection HTTP invalide lors du téléchargement OTA.");
+          }
+          URL resolved = new URL(new URL(currentUrl), location);
+          currentUrl = resolved.toString();
+          continue;
+        }
+        if (code < 200 || code >= 300) {
+          throw new IOException("Téléchargement OTA impossible (HTTP " + code + ")");
+        }
+        try (InputStream in = new BufferedInputStream(conn.getInputStream());
+             FileOutputStream out = new FileOutputStream(targetFile)) {
+          byte[] buf = new byte[16384];
+          int read;
+          while ((read = in.read(buf)) != -1) {
+            out.write(buf, 0, read);
+          }
+        }
+        if (targetFile.length() == 0) {
+          throw new IOException("Archive OTA vide reçue.");
+        }
+        return;
+      } finally {
+        conn.disconnect();
+      }
+    }
+    throw new IOException("Trop de redirections lors du téléchargement OTA.");
+  }
+
+  private void unzipDirectory(File zipFile, File destDir) throws IOException {
+    if (!destDir.exists() && !destDir.mkdirs()) {
+      throw new IOException("Impossible de créer le dossier OTA temporaire.");
+    }
+    String destCanonical = destDir.getCanonicalPath();
+    byte[] buf = new byte[16384];
+    try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(new FileInputStream(zipFile)))) {
+      ZipEntry entry;
+      while ((entry = zis.getNextEntry()) != null) {
+        String name = entry.getName();
+        if (name == null || name.isEmpty()) {
+          zis.closeEntry();
+          continue;
+        }
+        File outFile = new File(destDir, name);
+        String outCanonical = outFile.getCanonicalPath();
+        if (!outCanonical.equals(destCanonical) && !outCanonical.startsWith(destCanonical + File.separator)) {
+          throw new SecurityException("Entrée ZIP non autorisée: " + name);
+        }
+        if (entry.isDirectory()) {
+          if (!outFile.exists() && !outFile.mkdirs()) {
+            throw new IOException("Impossible de créer le dossier: " + outCanonical);
+          }
+        } else {
+          File parent = outFile.getParentFile();
+          if (parent != null && !parent.exists() && !parent.mkdirs()) {
+            throw new IOException("Impossible de créer le dossier parent: " + parent.getAbsolutePath());
+          }
+          try (FileOutputStream fos = new FileOutputStream(outFile)) {
+            int len;
+            while ((len = zis.read(buf)) != -1) {
+              fos.write(buf, 0, len);
+            }
+          }
+        }
+        zis.closeEntry();
+      }
+    }
+  }
+
+  private void deleteRecursively(File target) {
+    if (target == null || !target.exists()) return;
+    if (target.isDirectory()) {
+      File[] children = target.listFiles();
+      if (children != null) {
+        for (File child : children) {
+          deleteRecursively(child);
+        }
+      }
+    }
+    //noinspection ResultOfMethodCallIgnored
+    target.delete();
+  }
+
+  private void copyDirectory(File src, File dst) throws IOException {
+    if (src.isDirectory()) {
+      if (!dst.exists() && !dst.mkdirs()) {
+        throw new IOException("Impossible de créer " + dst.getAbsolutePath());
+      }
+      File[] children = src.listFiles();
+      if (children != null) {
+        for (File child : children) {
+          copyDirectory(child, new File(dst, child.getName()));
+        }
+      }
+    } else {
+      try (InputStream in = new BufferedInputStream(new FileInputStream(src));
+           FileOutputStream out = new FileOutputStream(dst)) {
+        byte[] buf = new byte[16384];
+        int len;
+        while ((len = in.read(buf)) != -1) {
+          out.write(buf, 0, len);
+        }
+      }
+    }
+  }
+
+  @PluginMethod
+  public void getOtaStatus(PluginCall call) {
+    SharedPreferences otaPrefs = getContext().getSharedPreferences(OTA_PREFS, Context.MODE_PRIVATE);
+    File activeDir = new File(getContext().getFilesDir(), OTA_DIR_NAME);
+    boolean hasBundle = new File(activeDir, "index.html").exists();
+    JSObject res = new JSObject();
+    res.put("hasOtaBundle", hasBundle);
+    res.put("activeOtaVersion", hasBundle ? otaPrefs.getString("activeOtaVersion", null) : null);
+    res.put("apkVersionCode", getApkVersionCode());
+    call.resolve(res);
+  }
+
+  @PluginMethod
+  public void applyGitHubOta(PluginCall call) {
+    String bundleUrl = call.getString("bundleUrl", "");
+    String rawVersion = call.getString("version", "");
+    final String version = rawVersion != null
+      ? rawVersion.substring(0, Math.min(rawVersion.length(), 48))
+      : "";
+
+    if (bundleUrl == null || !isAllowedGitHubAssetUrl(bundleUrl)) {
+      call.reject("URL de mise à jour interne GitHub invalide.");
+      return;
+    }
+
+    if (otaExecutor == null || otaExecutor.isShutdown()) {
+      otaExecutor = Executors.newSingleThreadExecutor();
+    }
+
+    otaExecutor.execute(() -> {
+      File tempZip = new File(getContext().getCacheDir(), "streambridge-ota-" + System.currentTimeMillis() + ".zip");
+      File stagingDir = new File(getContext().getFilesDir(), "ota-staging-" + System.currentTimeMillis());
+      try {
+        downloadFileWithRedirects(bundleUrl, tempZip);
+        unzipDirectory(tempZip, stagingDir);
+
+        File bundleSource = stagingDir;
+        if (!new File(bundleSource, "index.html").exists()) {
+          File nestedDist = new File(stagingDir, "dist");
+          if (new File(nestedDist, "index.html").exists()) {
+            bundleSource = nestedDist;
+          } else {
+            throw new IOException("Archive de mise à jour invalide (index.html introuvable).");
+          }
+        }
+
+        File activeDir = new File(getContext().getFilesDir(), OTA_DIR_NAME);
+        deleteRecursively(activeDir);
+        if (!bundleSource.renameTo(activeDir)) {
+          copyDirectory(bundleSource, activeDir);
+        }
+
+        SharedPreferences capPrefs = getContext().getSharedPreferences(CAP_WEBVIEW_PREFS, Context.MODE_PRIVATE);
+        capPrefs.edit().putString(CAP_SERVER_PATH_KEY, activeDir.getAbsolutePath()).apply();
+
+        SharedPreferences otaPrefs = getContext().getSharedPreferences(OTA_PREFS, Context.MODE_PRIVATE);
+        otaPrefs.edit()
+          .putString("activeOtaVersion", version)
+          .putLong("apkVersionCode", getApkVersionCode())
+          .putLong("updatedAt", System.currentTimeMillis())
+          .apply();
+
+        JSObject res = new JSObject();
+        res.put("ok", true);
+        res.put("version", version);
+        res.put("path", activeDir.getAbsolutePath());
+        call.resolve(res);
+
+        Activity activity = getActivity();
+        if (activity != null && getBridge() != null) {
+          final String nextPath = activeDir.getAbsolutePath();
+          new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            try {
+              getBridge().setServerBasePath(nextPath);
+            } catch (Exception ignored) {
+            }
+          }, 350);
+        }
+      } catch (Exception ex) {
+        String msg = ex.getMessage();
+        call.reject(msg != null && !msg.isEmpty() ? msg : "Échec de l’installation interne de la mise à jour.");
+      } finally {
+        if (tempZip.exists()) {
+          //noinspection ResultOfMethodCallIgnored
+          tempZip.delete();
+        }
+        deleteRecursively(stagingDir);
+      }
+    });
   }
 }

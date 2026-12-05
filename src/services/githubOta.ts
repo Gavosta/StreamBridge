@@ -7,9 +7,53 @@ interface NativeOtaBridge {
   applyGitHubOta?: (bundleUrl: string, version: string) => Promise<{ ok: boolean }>;
 }
 
+interface AndroidOtaPlugin {
+  getOtaStatus?: () => Promise<{
+    hasOtaBundle?: boolean;
+    activeOtaVersion?: string | null;
+  }>;
+  applyGitHubOta?: (options: {
+    bundleUrl: string;
+    version: string;
+  }) => Promise<{ ok: boolean; version?: string; path?: string }>;
+}
+
 declare global {
   interface Window {
     streamBridgeNative?: NativeOtaBridge;
+  }
+}
+
+function getAndroidOtaPlugin(): AndroidOtaPlugin | null {
+  if (typeof window === 'undefined') return null;
+  const cap = (
+    window as unknown as {
+      Capacitor?: {
+        isNativePlatform?: () => boolean;
+        Plugins?: { MediaVolume?: AndroidOtaPlugin };
+      };
+    }
+  ).Capacitor;
+  if (!cap?.isNativePlatform?.() || !cap.Plugins?.MediaVolume) return null;
+  return cap.Plugins.MediaVolume;
+}
+
+async function clearWebViewCachesAndSw(): Promise<void> {
+  if (typeof caches !== 'undefined') {
+    try {
+      const keys = await caches.keys();
+      await Promise.all(keys.map((k) => caches.delete(k)));
+    } catch {
+      // Ignore cache API errors
+    }
+  }
+  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+    try {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map((r) => r.unregister()));
+    } catch {
+      // Ignore SW errors
+    }
   }
 }
 
@@ -31,7 +75,7 @@ async function fetchDirectGitHubUpdates(cleanRepo: string): Promise<GitHubUpdate
   let currentBuildId = '2026.12.05-ota';
 
   try {
-    const manifestRes = await fetch('/ota-manifest.json', { cache: 'no-store' });
+    const manifestRes = await fetch(`/ota-manifest.json?ts=${Date.now()}`, { cache: 'no-store' });
     if (manifestRes.ok) {
       const m = await parseJsonSafe<{ version?: string; buildId?: string }>(manifestRes);
       if (m?.version) currentVersion = m.version;
@@ -39,6 +83,23 @@ async function fetchDirectGitHubUpdates(cleanRepo: string): Promise<GitHubUpdate
     }
   } catch {
     // Ignore local manifest errors
+  }
+
+  try {
+    const androidPlugin = getAndroidOtaPlugin();
+    if (androidPlugin?.getOtaStatus) {
+      const status = await androidPlugin.getOtaStatus();
+      if (status?.hasOtaBundle && status.activeOtaVersion) {
+        currentVersion = status.activeOtaVersion;
+      }
+    } else if (typeof window !== 'undefined' && window.streamBridgeNative?.getOtaStatus) {
+      const status = await window.streamBridgeNative.getOtaStatus();
+      if (status?.activeOtaVersion) {
+        currentVersion = status.activeOtaVersion;
+      }
+    }
+  } catch {
+    // Ignore native status probe failure
   }
 
   const ghHeaders: Record<string, string> = {
@@ -176,17 +237,6 @@ export async function fetchGitHubUpdates(repo = 'Gavosta/StreamBridge'): Promise
   return await fetchDirectGitHubUpdates(cleanRepo);
 }
 
-function triggerBrowserDownload(url: string): void {
-  if (typeof document === 'undefined') return;
-  const a = document.createElement('a');
-  a.href = url;
-  a.target = '_blank';
-  a.rel = 'noopener noreferrer';
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-}
-
 function isCapacitorNativeShell(): boolean {
   if (typeof window === 'undefined') return false;
   const cap = (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
@@ -209,7 +259,7 @@ export async function applyInAppOtaUpdate(info: GitHubUpdateInfo): Promise<{
     info.latestRelease?.tagName?.replace(/^v/i, '') || info.currentVersion;
   const nextSha = info.latestCommit?.sha || null;
 
-  // 1. Windows (.exe) Electron Native Shell: hot-swap web bundle only if an update is actually available
+  // 1. Windows (.exe) Electron Native Shell: hot-swap web bundle internally
   if (
     typeof window !== 'undefined' &&
     window.streamBridgeNative?.isDesktopExe &&
@@ -230,6 +280,7 @@ export async function applyInAppOtaUpdate(info: GitHubUpdateInfo): Promise<{
     }
 
     if (info.latestRelease?.otaBundleAsset?.url) {
+      await clearWebViewCachesAndSw();
       await window.streamBridgeNative.applyGitHubOta(
         info.latestRelease.otaBundleAsset.url,
         nextVersion
@@ -248,7 +299,7 @@ export async function applyInAppOtaUpdate(info: GitHubUpdateInfo): Promise<{
     }
   }
 
-  // 2. Android Capacitor APK Shell: an APK cannot self-overwrite via Service Worker; launch real APK download
+  // 2. Android Capacitor Native Shell: download & install OTA web bundle internally inside the app (no APK download)
   if (isCapacitorNativeShell()) {
     if (!info.updateAvailable) {
       return {
@@ -264,32 +315,37 @@ export async function applyInAppOtaUpdate(info: GitHubUpdateInfo): Promise<{
       };
     }
 
-    if (info.latestRelease?.apkAsset?.url) {
-      triggerBrowserDownload(info.latestRelease.apkAsset.url);
+    const androidPlugin = getAndroidOtaPlugin();
+    const bundleUrl = info.latestRelease?.otaBundleAsset?.url;
+
+    if (androidPlugin?.applyGitHubOta && bundleUrl) {
+      await clearWebViewCachesAndSw();
+      await androidPlugin.applyGitHubOta({
+        bundleUrl,
+        version: nextVersion,
+      });
       return {
         nextState: {
-          syncedVersion: info.currentVersion,
-          syncedSha: null,
+          syncedVersion: nextVersion,
+          syncedSha: nextSha,
           lastSyncedAt: Date.now(),
         },
-        reloaded: false,
-        updated: false,
-        tone: 'info',
-        message: `Téléchargement de l’APK v${nextVersion} lancé — ouvrez le fichier téléchargé pour installer.`,
+        reloaded: true,
+        updated: true,
+        tone: 'success',
+        message: `Mise à jour v${nextVersion} téléchargée et installée dans l’application...`,
       };
     }
 
-    return {
-      nextState: {
-        syncedVersion: info.currentVersion,
-        syncedSha: null,
-        lastSyncedAt: Date.now(),
-      },
-      reloaded: false,
-      updated: false,
-      tone: 'info',
-      message: `Version v${nextVersion} disponible sur GitHub (installée : v${info.currentVersion}).`,
-    };
+    if (!bundleUrl) {
+      throw new Error(
+        `Aucun paquet interne disponible pour la release v${nextVersion}.`
+      );
+    }
+
+    throw new Error(
+      `Module de mise à jour interne absent de cette base Android (v${info.currentVersion}).`
+    );
   }
 
   // 3. Web / PWA: only claim updated & reload if a genuinely new SW or manifest build is detected
@@ -383,6 +439,6 @@ export async function applyInAppOtaUpdate(info: GitHubUpdateInfo): Promise<{
     reloaded: false,
     updated: false,
     tone: 'info',
-    message: `Version v${nextVersion} disponible sur GitHub (installée : v${info.currentVersion}). Utilisez les boutons APK / EXE ci-dessous pour mettre à jour.`,
+    message: `Version v${nextVersion} publiée sur GitHub (version active : v${info.currentVersion}).`,
   };
 }

@@ -33,9 +33,14 @@ interface StoredLyricsRecord {
 const memoryBlobUrlCache = new Map<string, string>();
 const memoryArtworkUrlCache = new Map<string, string>();
 
+let dbPromise: Promise<IDBDatabase> | null = null;
+let lyricsBackendUnavailable = false;
+
 function openDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
+  if (dbPromise) return dbPromise;
+  dbPromise = new Promise((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
+      dbPromise = null;
       reject(new Error('IndexedDB non disponible dans ce navigateur.'));
       return;
     }
@@ -52,16 +57,48 @@ function openDb(): Promise<IDBDatabase> {
         db.createObjectStore(LYRICS_STORE, { keyPath: 'trackId' });
       }
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error || new Error('Erreur ouverture IndexedDB'));
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => {
+        db.close();
+        dbPromise = null;
+      };
+      db.onclose = () => {
+        dbPromise = null;
+      };
+      resolve(db);
+    };
+    req.onerror = () => {
+      dbPromise = null;
+      reject(req.error || new Error('Erreur ouverture IndexedDB'));
+    };
   });
+  return dbPromise;
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = 30000
+): Promise<Response> {
+  if (typeof AbortController === 'undefined') {
+    return fetch(url, init);
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function saveOfflineBlob(
   trackId: string,
   blob: Blob,
   format = 'MP3',
-  bitrate = 320
+  bitrate = 320,
+  createObjectUrl = true
 ): Promise<{ sizeBytes: number; objectUrl: string }> {
   const db = await openDb();
   const record: StoredAudioRecord = {
@@ -81,6 +118,10 @@ export async function saveOfflineBlob(
     tx.onerror = () => reject(tx.error || new Error('Erreur sauvegarde hors ligne'));
   });
 
+  if (!createObjectUrl) {
+    return { sizeBytes: blob.size, objectUrl: '' };
+  }
+
   const existing = memoryBlobUrlCache.get(trackId);
   if (existing) URL.revokeObjectURL(existing);
   const objectUrl = URL.createObjectURL(blob);
@@ -88,7 +129,11 @@ export async function saveOfflineBlob(
   return { sizeBytes: blob.size, objectUrl };
 }
 
-export async function saveOfflineArtwork(trackId: string, blob: Blob): Promise<string> {
+export async function saveOfflineArtwork(
+  trackId: string,
+  blob: Blob,
+  createObjectUrl = true
+): Promise<string> {
   const db = await openDb();
   const record: StoredArtworkRecord = {
     trackId,
@@ -102,11 +147,29 @@ export async function saveOfflineArtwork(trackId: string, blob: Blob): Promise<s
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
+  if (!createObjectUrl) {
+    return '';
+  }
   const existing = memoryArtworkUrlCache.get(trackId);
   if (existing) URL.revokeObjectURL(existing);
   const url = URL.createObjectURL(blob);
   memoryArtworkUrlCache.set(trackId, url);
   return url;
+}
+
+export async function getOfflineAudioKeySet(): Promise<Set<string>> {
+  try {
+    const db = await openDb();
+    const keys = await new Promise<IDBValidKey[]>((resolve) => {
+      const tx = db.transaction(AUDIO_STORE, 'readonly');
+      const req = tx.objectStore(AUDIO_STORE).getAllKeys();
+      req.onsuccess = () => resolve(req.result || []);
+      req.onerror = () => resolve([]);
+    });
+    return new Set(keys.map(String));
+  } catch {
+    return new Set();
+  }
 }
 
 export async function saveOfflineLyrics(trackId: string, lyrics: string): Promise<void> {
@@ -321,27 +384,33 @@ export async function clearAllOfflineTracks(): Promise<void> {
 }
 
 export async function lookupOnlineLyrics(title: string, artist: string): Promise<string | null> {
-  try {
-    const res = await fetch(
-      `/api/lyrics?title=${encodeURIComponent(title)}&artist=${encodeURIComponent(artist)}`
-    );
-    const ct = (res.headers.get('content-type') || '').toLowerCase();
-    if (res.ok && ct.includes('application/json')) {
-      const text = (await res.text()).trim();
-      if (text && !text.startsWith('<')) {
-        const data = JSON.parse(text) as { lyrics?: string | null };
-        return data.lyrics || null;
+  if (!lyricsBackendUnavailable) {
+    try {
+      const res = await fetchWithTimeout(
+        `/api/lyrics?title=${encodeURIComponent(title)}&artist=${encodeURIComponent(artist)}`,
+        {},
+        5000
+      );
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (res.ok && ct.includes('application/json')) {
+        const text = (await res.text()).trim();
+        if (text && !text.startsWith('<')) {
+          const data = JSON.parse(text) as { lyrics?: string | null };
+          return data.lyrics || null;
+        }
+      } else if (!ct.includes('application/json')) {
+        lyricsBackendUnavailable = true;
       }
+    } catch {
+      lyricsBackendUnavailable = true;
     }
-  } catch {
-    // Fall back to direct LRCLIB lookup (Android APK / static mode)
   }
 
   try {
     const url = new URL('https://lrclib.net/api/get');
     url.searchParams.set('track_name', title);
     if (artist) url.searchParams.set('artist_name', artist);
-    const directRes = await fetch(url.toString());
+    const directRes = await fetchWithTimeout(url.toString(), {}, 5000);
     if (!directRes.ok) return null;
     const text = (await directRes.text()).trim();
     if (!text || text.startsWith('<')) return null;
@@ -445,7 +514,7 @@ export async function lookupOnlineTrackMetadata(
 export async function cacheTrackForOffline(
   track: Track,
   preferredFormat: AudioQualityFormat = 'mp3',
-  options: CacheOptions = {
+  options: CacheOptions & { skipObjectUrl?: boolean } = {
     cacheAudio: true,
     cacheLyrics: true,
     cacheArtwork: true,
@@ -455,6 +524,7 @@ export async function cacheTrackForOffline(
   sizeBytes: number;
   objectUrl: string;
   cachedArtworkUrl?: string;
+  hasSavedArtwork?: boolean;
   cachedLyrics?: string;
 }> {
   if (track.isLive) {
@@ -462,6 +532,7 @@ export async function cacheTrackForOffline(
   }
 
   const targetBitrate = options.enforce320Kbps ? 320 : 320;
+  const createObjUrl = !options.skipObjectUrl;
   let sizeBytes = track.offlineSizeBytes || 0;
   let objectUrl = '';
 
@@ -474,24 +545,58 @@ export async function cacheTrackForOffline(
       throw new Error('Aucune URL source disponible pour le téléchargement hors ligne.');
     }
 
-    const response = await fetch(sourceUrl);
-    if (!response.ok) {
-      throw new Error(`Échec du téléchargement (${response.status})`);
+    let blob: Blob | null = null;
+    let lastError: unknown = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const response = await fetchWithTimeout(sourceUrl, {}, 45000);
+        if (!response.ok) {
+          throw new Error(`Échec du téléchargement (${response.status})`);
+        }
+        const fetched = await response.blob();
+        if (!fetched || fetched.size === 0) {
+          throw new Error('Fichier audio vide reçu.');
+        }
+        blob = fetched;
+        break;
+      } catch (err) {
+        lastError = err;
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 400));
+        }
+      }
     }
-    const blob = await response.blob();
+
+    if (!blob) {
+      throw lastError instanceof Error
+        ? lastError
+        : new Error('Échec du téléchargement hors ligne.');
+    }
+
     const formatLabel = (track.format || preferredFormat).toUpperCase();
-    const saved = await saveOfflineBlob(track.id, blob, formatLabel, targetBitrate);
+    const saved = await saveOfflineBlob(
+      track.id,
+      blob,
+      formatLabel,
+      targetBitrate,
+      createObjUrl
+    );
     sizeBytes = saved.sizeBytes;
     objectUrl = saved.objectUrl;
   }
 
   let cachedArtworkUrl: string | undefined;
-  if (options.cacheArtwork && track.artworkUrl) {
+  let hasSavedArtwork = Boolean(track.hasCachedArtwork);
+  if (options.cacheArtwork && track.artworkUrl && !track.hasCachedArtwork) {
     try {
-      const artRes = await fetch(track.artworkUrl);
+      const artRes = await fetchWithTimeout(track.artworkUrl, {}, 10000);
       if (artRes.ok) {
         const artBlob = await artRes.blob();
-        cachedArtworkUrl = await saveOfflineArtwork(track.id, artBlob);
+        if (artBlob && artBlob.size > 0) {
+          const savedUrl = await saveOfflineArtwork(track.id, artBlob, createObjUrl);
+          if (savedUrl) cachedArtworkUrl = savedUrl;
+          hasSavedArtwork = true;
+        }
       }
     } catch {
       // Artwork caching is best-effort
@@ -499,7 +604,7 @@ export async function cacheTrackForOffline(
   }
 
   let cachedLyrics: string | undefined;
-  if (options.cacheLyrics) {
+  if (options.cacheLyrics && !track.hasCachedLyrics) {
     let text = track.lyrics || (await getOfflineLyrics(track.id));
     if (!text) {
       text = await lookupOnlineLyrics(track.title, track.artist);
@@ -510,5 +615,5 @@ export async function cacheTrackForOffline(
     }
   }
 
-  return { sizeBytes, objectUrl, cachedArtworkUrl, cachedLyrics };
+  return { sizeBytes, objectUrl, cachedArtworkUrl, hasSavedArtwork, cachedLyrics };
 }
