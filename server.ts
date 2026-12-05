@@ -142,6 +142,35 @@ async function fetchJsonWithTimeout(url: string, init: RequestInit = {}, timeout
   }
 }
 
+async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs = 12000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function dedupePlexPlaylists<T extends { ratingKey?: string; title?: string; leafCount?: number }>(
+  items: T[]
+): T[] {
+  const result: T[] = [];
+  const seenKeys = new Set<string>();
+  const seenTitleCount = new Set<string>();
+  for (const pl of items) {
+    const key = String(pl.ratingKey || '');
+    const sig = `${String(pl.title || '').trim().toLowerCase()}::${
+      typeof pl.leafCount === 'number' ? pl.leafCount : ''
+    }`;
+    if ((key && seenKeys.has(key)) || seenTitleCount.has(sig)) continue;
+    if (key) seenKeys.add(key);
+    seenTitleCount.add(sig);
+    result.push(pl);
+  }
+  return result;
+}
+
 async function createApp() {
   const app = express();
   app.set('trust proxy', true);
@@ -478,7 +507,7 @@ async function createApp() {
           locations: (d.Location || []).map((loc) => loc.path),
         }));
 
-      const rawPlaylists = playlistsRes.MediaContainer?.Metadata || [];
+      const rawPlaylists = dedupePlexPlaylists(playlistsRes.MediaContainer?.Metadata || []);
       res.json({
         serverName:
           sectionsRes.MediaContainer?.friendlyName ||
@@ -561,7 +590,7 @@ async function createApp() {
         };
       };
 
-      const rawPlaylists = playlistsRes.MediaContainer?.Metadata || [];
+      const rawPlaylists = dedupePlexPlaylists(playlistsRes.MediaContainer?.Metadata || []);
       const tracksMap = new Map<string, Record<string, unknown>>();
       const syncedPlaylists: Array<{
         id: string;
@@ -1401,17 +1430,100 @@ async function createApp() {
           });
         }
 
-        const plexUri = `server://${machineId}/com.plexapp.plugins.library/library/metadata/${ratingKeys.join(',')}`;
+        const normalizedName = playlistName.trim().toLowerCase();
+        let existingMatches: Array<{ ratingKey: string; title?: string; smart?: boolean | number }> = [];
+        try {
+          const existingJson = (await fetchJsonWithTimeout(
+            `${conn.baseUrl}/playlists?playlistType=audio`,
+            { headers }
+          )) as {
+            MediaContainer?: {
+              Metadata?: Array<{ ratingKey?: string; title?: string; smart?: boolean | number }>;
+            };
+          };
+          existingMatches = (existingJson.MediaContainer?.Metadata || []).filter(
+            (pl): pl is { ratingKey: string; title?: string; smart?: boolean | number } =>
+              Boolean(pl.ratingKey) &&
+              !pl.smart &&
+              String(pl.title || '').trim().toLowerCase() === normalizedName
+          );
+        } catch {
+          // Fallback to creating if listing fails
+        }
+
+        const addChunksToPlaylist = async (targetRatingKey: string, startIndex: number) => {
+          for (let i = startIndex; i < ratingKeys.length; i += 80) {
+            const chunk = ratingKeys.slice(i, i + 80);
+            const chunkUri = `server://${machineId}/com.plexapp.plugins.library/library/metadata/${chunk.join(',')}`;
+            const itemsRes = await fetchWithTimeout(
+              `${conn.baseUrl}/playlists/${encodeURIComponent(targetRatingKey)}/items?uri=${encodeURIComponent(chunkUri)}`,
+              { method: 'PUT', headers }
+            );
+            if (!itemsRes.ok) {
+              const fallbackRes = await fetchWithTimeout(
+                `${conn.baseUrl}/playlists/${encodeURIComponent(targetRatingKey)}?uri=${encodeURIComponent(chunkUri)}`,
+                { method: 'PUT', headers }
+              );
+              if (!fallbackRes.ok) {
+                throw new Error(`Mise à jour de playlist Plex refusée (HTTP ${fallbackRes.status}).`);
+              }
+            }
+          }
+        };
+
+        if (existingMatches.length > 0) {
+          const primaryKey = String(existingMatches[0].ratingKey);
+          const clearRes = await fetchWithTimeout(
+            `${conn.baseUrl}/playlists/${encodeURIComponent(primaryKey)}/items`,
+            { method: 'DELETE', headers }
+          );
+          if (!clearRes.ok && clearRes.status !== 404) {
+            throw new Error(`Vidage de la playlist Plex refusé (HTTP ${clearRes.status}).`);
+          }
+          await addChunksToPlaylist(primaryKey, 0);
+
+          for (const dup of existingMatches.slice(1)) {
+            await fetchWithTimeout(
+              `${conn.baseUrl}/playlists/${encodeURIComponent(String(dup.ratingKey))}`,
+              { method: 'DELETE', headers }
+            ).catch(() => null);
+          }
+
+          return res.json({
+            ok: true,
+            provider: 'plex',
+            pushedCount: ratingKeys.length,
+            message: `Playlist "${playlistName}" mise à jour sur Plex (${ratingKeys.length} titre(s)).`,
+          });
+        }
+
+        const firstChunk = ratingKeys.slice(0, 80);
+        const firstUri = `server://${machineId}/com.plexapp.plugins.library/library/metadata/${firstChunk.join(',')}`;
         const createUrl = `${conn.baseUrl}/playlists?type=audio&title=${encodeURIComponent(
           playlistName
-        )}&smart=0&uri=${encodeURIComponent(plexUri)}`;
+        )}&smart=0&uri=${encodeURIComponent(firstUri)}`;
 
-        await fetchJsonWithTimeout(createUrl, { method: 'POST', headers });
+        const createRes = await fetchWithTimeout(createUrl, { method: 'POST', headers });
+        if (!createRes.ok) {
+          const txt = await createRes.text().catch(() => '');
+          throw new Error(
+            `HTTP ${createRes.status} ${createRes.statusText}${txt ? ` — ${txt.slice(0, 140)}` : ''}`
+          );
+        }
+        if (ratingKeys.length > 80) {
+          const createdJson = (await createRes.json().catch(() => null)) as {
+            MediaContainer?: { Metadata?: Array<{ ratingKey?: string }> };
+          } | null;
+          const createdKey = createdJson?.MediaContainer?.Metadata?.[0]?.ratingKey;
+          if (createdKey) {
+            await addChunksToPlaylist(String(createdKey), 80);
+          }
+        }
         return res.json({
           ok: true,
           provider: 'plex',
           pushedCount: ratingKeys.length,
-          message: `Playlist "${playlistName}" synchronisée vers Plex (${ratingKeys.length} titre(s)).`,
+          message: `Playlist "${playlistName}" créée sur Plex (${ratingKeys.length} titre(s)).`,
         });
       }
 
