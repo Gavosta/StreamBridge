@@ -555,13 +555,14 @@ export function App() {
                   offlineTotalBytes={player.offlineTotalBytes}
                   preferredFormat={player.preferredFormat}
                   preferredBitrate={player.preferredBitrate}
+                  syncingServerIds={player.syncingServerIds}
                   onChangeQuality={handleChangeQuality}
                   onOpenAddProvider={openProviderSheet}
                   onOpenPlaylistTransfer={openTransferModal}
+                  onResyncServer={player.resyncServer}
                   onRemoveServer={player.removeServer}
                   onDownloadPlaylistOffline={handleDownloadPlaylistOffline}
                   onClearOfflineCache={handleClearOfflineCache}
-                  onImportFiles={player.importLocalFiles}
                 />
               </Suspense>
             )}
@@ -772,8 +773,6 @@ export function App() {
         isBuffering={player.isBuffering}
         currentTime={player.currentTime}
         duration={player.duration}
-        volume={player.volume}
-        isMuted={player.isMuted}
         shuffle={player.shuffle}
         repeatMode={player.repeatMode}
         isFavorite={isCurrentFavorite}
@@ -785,8 +784,6 @@ export function App() {
         onNext={player.playNext}
         onPrevious={player.playPrevious}
         onSeek={player.seekTo}
-        onVolumeChange={player.setVolume}
-        onToggleMute={player.toggleMute}
         onToggleShuffle={handleToggleShuffle}
         onCycleRepeat={player.cycleRepeat}
         onToggleFavorite={handleToggleFavoriteCurrent}
@@ -802,8 +799,6 @@ export function App() {
             isBuffering={player.isBuffering}
             currentTime={player.currentTime}
             duration={player.duration}
-            volume={player.volume}
-            isMuted={player.isMuted}
             shuffle={player.shuffle}
             repeatMode={player.repeatMode}
             isFavorite={isCurrentFavorite}
@@ -824,8 +819,6 @@ export function App() {
             onNext={player.playNext}
             onPrevious={player.playPrevious}
             onSeek={player.seekTo}
-            onVolumeChange={player.setVolume}
-            onToggleMute={player.toggleMute}
             onToggleShuffle={handleToggleShuffle}
             onCycleRepeat={player.cycleRepeat}
             onToggleFavorite={handleToggleFavoriteCurrent}

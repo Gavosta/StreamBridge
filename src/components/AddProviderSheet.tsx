@@ -37,6 +37,7 @@ import {
   PlexFolderEntry,
   PlexResource,
   pollPlexPin,
+  probeBestPlexConnection,
   ServerSyncResult,
   signInPlexWithCredentials,
   syncAmazonBridgeServer,
@@ -201,7 +202,9 @@ export function AddProviderSheet({
   const [selectedPlexFolders, setSelectedPlexFolders] = useState<
     Array<{ key: string; title: string }>
   >([]);
+  const [selectedPlexPlaylists, setSelectedPlexPlaylists] = useState<string[]>([]);
   const [importPlexPlaylists, setImportPlexPlaylists] = useState(true);
+  const [plexActiveSectionKey, setPlexActiveSectionKey] = useState<string | null>(null);
   const [plexFolderTrail, setPlexFolderTrail] = useState<Array<{ key: string; title: string }>>([]);
   const [plexFolderEntries, setPlexFolderEntries] = useState<PlexFolderEntry[]>([]);
   const plexPollRef = useRef<number | null>(null);
@@ -245,6 +248,15 @@ export function AddProviderSheet({
     setPlexWaitingAuth(false);
   }, []);
 
+  const applyPlexOverview = useCallback((overview: PlexBrowseOverview) => {
+    setPlexOverview(overview);
+    setSelectedPlexSections(overview.sections.slice(0, 1).map((s) => s.key));
+    setSelectedPlexFolders([]);
+    const plKeys = overview.playlists.items.map((p) => p.ratingKey);
+    setSelectedPlexPlaylists(plKeys);
+    setImportPlexPlaylists(plKeys.length > 0);
+  }, []);
+
   const loadPlexOverviewForServer = useCallback(
     async (
       targetUrl: string,
@@ -256,6 +268,7 @@ export function AddProviderSheet({
       setPlexLoadingFolders(true);
       setPlexFolderTrail([]);
       setPlexFolderEntries([]);
+      setPlexActiveSectionKey(null);
       try {
         const overview = await browsePlexOverview({
           serverUrl: targetUrl.trim(),
@@ -263,9 +276,7 @@ export function AddProviderSheet({
           clientId: targetClientId || 'streambridge-web',
           connectionMode: targetMode,
         });
-        setPlexOverview(overview);
-        setSelectedPlexSections(overview.sections.slice(0, 1).map((s) => s.key));
-        setSelectedPlexFolders([]);
+        applyPlexOverview(overview);
       } catch (err) {
         setErrorMsg(
           err instanceof Error
@@ -276,13 +287,19 @@ export function AddProviderSheet({
         setPlexLoadingFolders(false);
       }
     },
-    []
+    [applyPlexOverview]
   );
 
-  const openPlexSubfolder = async (key: string, title: string, resetTrail = false) => {
+  const openPlexSubfolder = async (
+    key: string,
+    title: string,
+    resetTrail = false,
+    sectionKey?: string
+  ) => {
     if (!plexUrl.trim() || !plexToken.trim()) return;
     setPlexLoadingFolders(true);
     setErrorMsg('');
+    if (sectionKey) setPlexActiveSectionKey(sectionKey);
     try {
       const entries = await browsePlexFolder({
         serverUrl: plexUrl.trim(),
@@ -304,6 +321,23 @@ export function AddProviderSheet({
     }
   };
 
+  const togglePlexFolderPick = (folder: { key: string; title: string }, forceSelect?: boolean) => {
+    setSelectedPlexFolders((prev) => {
+      const exists = prev.some((f) => f.key === folder.key);
+      const shouldAdd = forceSelect !== undefined ? forceSelect : !exists;
+      if (shouldAdd && !exists) {
+        if (plexActiveSectionKey) {
+          setSelectedPlexSections((secs) => secs.filter((k) => k !== plexActiveSectionKey));
+        }
+        return [...prev, folder];
+      }
+      if (!shouldAdd && exists) {
+        return prev.filter((f) => f.key !== folder.key);
+      }
+      return prev;
+    });
+  };
+
   const hydratePlexAfterToken = useCallback(
     async (authToken: string, clientId: string) => {
       setPlexToken(authToken);
@@ -313,25 +347,43 @@ export function AddProviderSheet({
       setStatusMsg('Connecté à Plex ! Recherche de vos serveurs...');
       const resources = await fetchPlexResources(authToken, clientId);
       setPlexServers(resources);
-      const firstBest =
-        resources[0]?.connections.find((c) => !c.local && c.protocol === 'https') ||
-        resources[0]?.connections.find((c) => c.protocol === 'https') ||
-        resources[0]?.connections[0];
-      if (firstBest) {
-        const mode = firstBest.local ? 'browser' : 'proxy';
-        setPlexUrl(firstBest.uri);
-        setConnectionMode(mode);
-        const srvToken = resources[0]?.accessToken || authToken;
+
+      const primary = resources[0];
+      if (primary) {
+        const srvToken = primary.accessToken || authToken;
         setPlexToken(srvToken);
-        void loadPlexOverviewForServer(firstBest.uri, srvToken, clientId, mode);
+        setPlexLoadingFolders(true);
+        const probed = await probeBestPlexConnection({
+          connections: primary.connections,
+          authToken: srvToken,
+          clientId,
+        });
+        setPlexLoadingFolders(false);
+
+        if (probed) {
+          setPlexUrl(probed.uri);
+          setConnectionMode(probed.mode);
+          applyPlexOverview(probed.overview);
+        } else {
+          const firstBest =
+            primary.connections.find((c) => !c.local && c.protocol === 'https') ||
+            primary.connections.find((c) => c.protocol === 'https') ||
+            primary.connections[0];
+          if (firstBest) {
+            const mode = firstBest.local ? 'browser' : 'proxy';
+            setPlexUrl(firstBest.uri);
+            setConnectionMode(mode);
+            void loadPlexOverviewForServer(firstBest.uri, srvToken, clientId, mode);
+          }
+        }
       }
       setStatusMsg(
         resources.length > 0
-          ? `${resources.length} serveur(s) Plex détecté(s). Sélectionnez vos dossiers de musique et playlists ci-dessous.`
+          ? `${resources.length} serveur(s) Plex détecté(s). Choisissez vos dossiers exacts et vos playlists ci-dessous.`
           : 'Compte Plex connecté. Saisissez l’URL de votre serveur Plex ci-dessous.'
       );
     },
-    [loadPlexOverviewForServer]
+    [applyPlexOverview, loadPlexOverviewForServer]
   );
 
   const checkPlexPinNow = useCallback(async () => {
@@ -545,6 +597,14 @@ export function AddProviderSheet({
     setErrorMsg('');
     setBusy(true);
     try {
+      const effectivePlaylistKeys = importPlexPlaylists
+        ? plexOverview?.playlists.items.length
+          ? selectedPlexPlaylists
+          : undefined
+        : [];
+      const explicitNoMusicLibrary =
+        Boolean(plexOverview) && selectedPlexSections.length === 0;
+
       const result = await syncPlexServer({
         serverUrl: plexUrl,
         authToken: plexToken,
@@ -554,10 +614,13 @@ export function AddProviderSheet({
         connectionMode,
         selectedSectionKeys: selectedPlexSections,
         selectedFolders: selectedPlexFolders,
+        selectedPlaylistKeys: effectivePlaylistKeys,
         importPlaylists: importPlexPlaylists,
+        explicitNoMusicLibrary,
       });
       const conn: ServerConnection = {
         id: result.connectionId || `plex-${Date.now()}`,
+        connectionId: result.connectionId,
         provider: 'plex',
         name: result.serverName,
         serverUrl: plexUrl.trim(),
@@ -569,6 +632,15 @@ export function AddProviderSheet({
         connectionMode,
         preferredFormat: format,
         preferredBitrate: bitrate,
+        syncConfig: {
+          authToken: plexToken.trim(),
+          clientId: plexClientId || 'streambridge-web',
+          selectedSectionKeys: selectedPlexSections,
+          selectedFolders: selectedPlexFolders,
+          selectedPlaylistKeys: effectivePlaylistKeys,
+          importPlaylists: importPlexPlaylists,
+          explicitNoMusicLibrary,
+        },
       };
       onServerSynced(conn, result);
       handleClose();
@@ -595,6 +667,7 @@ export function AddProviderSheet({
       });
       const conn: ServerConnection = {
         id: result.connectionId || `kodi-${Date.now()}`,
+        connectionId: result.connectionId,
         provider: 'kodi',
         name: result.serverName,
         serverUrl: kodiUrl.trim(),
@@ -606,6 +679,10 @@ export function AddProviderSheet({
         connectionMode,
         preferredFormat: format,
         preferredBitrate: bitrate,
+        syncConfig: {
+          username: kodiUser,
+          password: kodiPass,
+        },
       };
       onServerSynced(conn, result);
       handleClose();
@@ -631,6 +708,7 @@ export function AddProviderSheet({
       });
       const conn: ServerConnection = {
         id: result.connectionId || `sub-${Date.now()}`,
+        connectionId: result.connectionId,
         provider: 'subsonic',
         name: result.serverName,
         serverUrl: subUrl.trim(),
@@ -642,6 +720,10 @@ export function AddProviderSheet({
         connectionMode: 'proxy',
         preferredFormat: format,
         preferredBitrate: bitrate,
+        syncConfig: {
+          username: subUser,
+          password: subPass,
+        },
       };
       onServerSynced(conn, result);
       handleClose();
@@ -694,6 +776,7 @@ export function AddProviderSheet({
       });
       const conn: ServerConnection = {
         id: result.connectionId || `amz-${Date.now()}`,
+        connectionId: result.connectionId,
         provider: 'amazon',
         name: result.serverName,
         serverUrl: amazonBridgeUrl.trim(),
@@ -705,6 +788,9 @@ export function AddProviderSheet({
         connectionMode: 'proxy',
         preferredFormat: format,
         preferredBitrate: bitrate,
+        syncConfig: {
+          token: amazonBridgeToken,
+        },
       };
       onServerSynced(conn, result);
       handleClose();
@@ -1089,7 +1175,7 @@ export function AddProviderSheet({
                   </label>
                   <div className="space-y-1.5">
                     {plexServers.map((srv) =>
-                      srv.connections.slice(0, 2).map((c) => (
+                      srv.connections.map((c) => (
                         <button
                           key={c.uri}
                           type="button"
@@ -1186,34 +1272,101 @@ export function AddProviderSheet({
                     </span>
                   </div>
 
-                  {/* Playlists simultaneous import toggle */}
-                  <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-white/[0.04] border border-white/8 cursor-pointer">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <ListMusic className="w-4 h-4 text-amber-400 shrink-0" />
-                      <div className="min-w-0">
-                        <div className="text-xs font-medium text-zinc-100">
-                          Importer les playlists Plex ({plexOverview.playlists.count})
-                        </div>
-                        {plexOverview.playlists.names.length > 0 && (
-                          <div className="text-[11px] text-zinc-400 truncate">
-                            {plexOverview.playlists.names.join(', ')}
+                  {/* Playlists simultaneous + individual selection */}
+                  <div className="rounded-xl bg-white/[0.04] border border-white/8 p-2.5 space-y-2">
+                    <label className="flex items-center justify-between gap-2 cursor-pointer">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <ListMusic className="w-4 h-4 text-amber-400 shrink-0" />
+                        <div className="min-w-0">
+                          <div className="text-xs font-medium text-zinc-100">
+                            Importer les playlists Plex ({plexOverview.playlists.count})
                           </div>
-                        )}
+                          {plexOverview.playlists.items.length > 0 && (
+                            <div className="text-[11px] text-zinc-400">
+                              {importPlexPlaylists
+                                ? `${selectedPlexPlaylists.length} sélectionnée(s) sur ${plexOverview.playlists.items.length}`
+                                : 'Playlists ignorées'}
+                            </div>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                    <input
-                      type="checkbox"
-                      checked={importPlexPlaylists}
-                      onChange={(e) => setImportPlexPlaylists(e.target.checked)}
-                      className="rounded border-white/25 bg-black/40 text-amber-500 shrink-0"
-                    />
-                  </label>
+                      <input
+                        type="checkbox"
+                        checked={importPlexPlaylists}
+                        onChange={(e) => setImportPlexPlaylists(e.target.checked)}
+                        className="rounded border-white/25 bg-black/40 text-amber-500 shrink-0"
+                      />
+                    </label>
+
+                    {importPlexPlaylists && plexOverview.playlists.items.length > 0 && (
+                      <div className="space-y-1.5 pt-1.5 border-t border-white/8">
+                        <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                          <span>Choisir les playlists exactes :</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const allKeys = plexOverview.playlists.items.map((p) => p.ratingKey);
+                              setSelectedPlexPlaylists((prev) =>
+                                prev.length === allKeys.length ? [] : allKeys
+                              );
+                            }}
+                            className="text-amber-300 hover:text-amber-200 font-medium"
+                          >
+                            {selectedPlexPlaylists.length === plexOverview.playlists.items.length
+                              ? 'Tout décocher'
+                              : 'Tout cocher'}
+                          </button>
+                        </div>
+                        <div className="max-h-36 overflow-y-auto space-y-1 pr-0.5">
+                          {plexOverview.playlists.items.map((pl) => {
+                            const checked = selectedPlexPlaylists.includes(pl.ratingKey);
+                            return (
+                              <label
+                                key={pl.ratingKey}
+                                className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs cursor-pointer transition-colors ${
+                                  checked
+                                    ? 'bg-amber-500/15 text-white'
+                                    : 'bg-black/25 text-zinc-400 hover:text-zinc-200'
+                                }`}
+                              >
+                                <span className="flex items-center gap-2 min-w-0">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={(e) => {
+                                      setSelectedPlexPlaylists((prev) =>
+                                        e.target.checked
+                                          ? [...prev, pl.ratingKey]
+                                          : prev.filter((id) => id !== pl.ratingKey)
+                                      );
+                                    }}
+                                    className="rounded border-white/25 bg-black/40 text-amber-500 shrink-0"
+                                  />
+                                  <span className="truncate">{pl.title}</span>
+                                </span>
+                                {pl.leafCount !== undefined && (
+                                  <span className="font-mono-tabular text-[11px] text-zinc-400 shrink-0">
+                                    {pl.leafCount}
+                                  </span>
+                                )}
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
 
                   {/* Music library sections */}
                   {plexOverview.sections.length > 0 ? (
                     <div className="space-y-1.5">
-                      <div className="text-[11px] font-medium text-zinc-400">
-                        Bibliothèques & dossiers de musique à importer :
+                      <div className="flex items-center justify-between text-[11px] font-medium text-zinc-400">
+                        <span>Bibliothèques & dossiers exacts :</span>
+                        {selectedPlexFolders.length > 0 && (
+                          <span className="text-amber-300">
+                            {selectedPlexFolders.length} dossier(s) ciblé(s)
+                          </span>
+                        )}
                       </div>
                       {plexOverview.sections.map((sec) => {
                         const checked = selectedPlexSections.includes(sec.key);
@@ -1242,7 +1395,7 @@ export function AddProviderSheet({
                                 />
                                 <div className="min-w-0">
                                   <div className="font-semibold text-zinc-100 truncate">
-                                    {sec.title}
+                                    {sec.title} (tout)
                                   </div>
                                   {sec.locations.length > 0 && (
                                     <div className="text-[11px] text-zinc-400 truncate">
@@ -1257,12 +1410,13 @@ export function AddProviderSheet({
                                   void openPlexSubfolder(
                                     `/library/sections/${encodeURIComponent(sec.key)}/folder`,
                                     sec.title,
-                                    true
+                                    true,
+                                    sec.key
                                   )
                                 }
-                                className="px-2.5 py-1 rounded-lg bg-white/8 hover:bg-white/14 text-[11px] font-medium text-amber-300 flex items-center gap-1 shrink-0"
+                                className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/18 text-[11px] font-medium text-amber-300 flex items-center gap-1 shrink-0"
                               >
-                                <Folder className="w-3 h-3" />
+                                <Folder className="w-3.5 h-3.5" />
                                 <span>Dossiers</span>
                               </button>
                             </div>
@@ -1298,22 +1452,58 @@ export function AddProviderSheet({
                             </span>
                           ))}
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPlexFolderTrail([]);
-                            setPlexFolderEntries([]);
-                          }}
-                          className="text-[11px] text-zinc-400 hover:text-white shrink-0"
-                        >
-                          Fermer
-                        </button>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {plexFolderTrail.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const current = plexFolderTrail[plexFolderTrail.length - 1];
+                                togglePlexFolderPick(current, true);
+                              }}
+                              className="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 text-[11px] font-semibold text-amber-200"
+                            >
+                              + Choisir ce dossier
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPlexFolderTrail([]);
+                              setPlexFolderEntries([]);
+                              setPlexActiveSectionKey(null);
+                            }}
+                            className="text-[11px] text-zinc-400 hover:text-white"
+                          >
+                            Fermer
+                          </button>
+                        </div>
                       </div>
 
-                      <div className="max-h-40 overflow-y-auto space-y-1">
-                        {plexFolderEntries.filter((e) => e.isFolder).length === 0 ? (
-                          <div className="text-[11px] text-zinc-400 py-1">
-                            Aucun sous-dossier ici ({plexFolderEntries.length} élément(s)).
+                      <div className="max-h-48 overflow-y-auto space-y-1">
+                        {plexLoadingFolders ? (
+                          <div className="flex items-center gap-2 py-2 text-[11px] text-zinc-400">
+                            <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
+                            <span>Chargement des sous-dossiers...</span>
+                          </div>
+                        ) : plexFolderEntries.filter((e) => e.isFolder).length === 0 ? (
+                          <div className="text-[11px] text-zinc-400 py-1 flex items-center justify-between gap-2">
+                            <span>
+                              {plexFolderEntries.length > 0
+                                ? `${plexFolderEntries.length} piste(s) audio dans ce dossier.`
+                                : 'Aucun sous-dossier trouvé ici.'}
+                            </span>
+                            {plexFolderTrail.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const current = plexFolderTrail[plexFolderTrail.length - 1];
+                                  togglePlexFolderPick(current, true);
+                                }}
+                                className="px-2 py-1 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 font-semibold shrink-0"
+                              >
+                                Sélectionner « {plexFolderTrail[plexFolderTrail.length - 1].title} »
+                              </button>
+                            )}
                           </div>
                         ) : (
                           plexFolderEntries
@@ -1323,23 +1513,31 @@ export function AddProviderSheet({
                               return (
                                 <div
                                   key={entry.key}
-                                  className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] text-xs"
+                                  className={`flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-xs transition-colors ${
+                                    picked
+                                      ? 'bg-amber-500/15 border border-amber-500/35'
+                                      : 'bg-white/[0.04] hover:bg-white/[0.08]'
+                                  }`}
                                 >
                                   <label className="flex items-center gap-2 flex-1 min-w-0 cursor-pointer">
                                     <input
                                       type="checkbox"
                                       checked={picked}
-                                      onChange={(e) => {
-                                        setSelectedPlexFolders((prev) =>
+                                      onChange={(e) =>
+                                        togglePlexFolderPick(
+                                          { key: entry.key, title: entry.title },
                                           e.target.checked
-                                            ? [...prev, { key: entry.key, title: entry.title }]
-                                            : prev.filter((f) => f.key !== entry.key)
-                                        );
-                                      }}
+                                        )
+                                      }
                                       className="rounded border-white/25 bg-black/40 text-amber-500 shrink-0"
                                     />
                                     <Folder className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                                     <span className="truncate text-zinc-200">{entry.title}</span>
+                                    {entry.leafCount !== undefined && (
+                                      <span className="text-[10px] text-zinc-500 font-mono-tabular shrink-0">
+                                        ({entry.leafCount})
+                                      </span>
+                                    )}
                                   </label>
                                   <button
                                     type="button"
@@ -1357,20 +1555,27 @@ export function AddProviderSheet({
                   )}
 
                   {selectedPlexFolders.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5">
-                      {selectedPlexFolders.map((f) => (
-                        <button
-                          key={f.key}
-                          type="button"
-                          onClick={() =>
-                            setSelectedPlexFolders((prev) => prev.filter((item) => item.key !== f.key))
-                          }
-                          className="px-2 py-1 rounded-lg bg-amber-500/20 border border-amber-500/35 text-[11px] text-amber-200 flex items-center gap-1"
-                        >
-                          <span>{f.title}</span>
-                          <X className="w-3 h-3" />
-                        </button>
-                      ))}
+                    <div className="space-y-1">
+                      <div className="text-[11px] text-amber-300/90">
+                        Dossiers exacts sélectionnés :
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {selectedPlexFolders.map((f) => (
+                          <button
+                            key={f.key}
+                            type="button"
+                            onClick={() =>
+                              setSelectedPlexFolders((prev) =>
+                                prev.filter((item) => item.key !== f.key)
+                              )
+                            }
+                            className="px-2 py-1 rounded-lg bg-amber-500/20 border border-amber-500/35 text-[11px] text-amber-200 flex items-center gap-1"
+                          >
+                            <span>{f.title}</span>
+                            <X className="w-3 h-3" />
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   )}
                 </div>

@@ -377,32 +377,74 @@ async function createApp() {
         'X-Plex-Product': 'StreamBridge',
       };
 
+      const resolvePlexKey = (rawKey: string, parentKey: string) => {
+        if (!rawKey) return '';
+        if (rawKey.startsWith('/library/')) return rawKey;
+        if (rawKey.startsWith('/')) return rawKey;
+        const cleanParent = parentKey.split('?')[0].replace(/\/$/, '');
+        return `${cleanParent}/${rawKey}`;
+      };
+
       if (folderKey) {
         if (!folderKey.startsWith('/library/')) {
           return res.status(400).json({ error: 'Chemin de dossier Plex invalide.' });
         }
         const folderRes = (await fetchJsonWithTimeout(`${baseUrl}${folderKey}`, { headers })) as {
           MediaContainer?: {
+            Directory?: Array<{
+              key?: string;
+              ratingKey?: string;
+              title?: string;
+              type?: string;
+              leafCount?: number;
+            }>;
             Metadata?: Array<{
               key?: string;
               ratingKey?: string;
               title?: string;
               type?: string;
+              leafCount?: number;
               Media?: unknown[];
             }>;
           };
         };
-        const items = (folderRes.MediaContainer?.Metadata || [])
-          .filter((item) => Boolean(item.key))
-          .map((item) => {
-            const isFolder =
-              !item.Media && (item.type === 'folder' || String(item.key).includes('/folder') || !item.ratingKey);
-            return {
-              key: String(item.key),
-              title: item.title || 'Dossier',
-              isFolder,
-            };
+
+        const rawDirs = (folderRes.MediaContainer?.Directory || []).map((d) => ({
+          ...d,
+          _fromDirectory: true,
+        }));
+        const rawMeta = (folderRes.MediaContainer?.Metadata || []).map((m) => ({
+          ...m,
+          _fromDirectory: false,
+        }));
+
+        const seenKeys = new Set<string>();
+        const items: Array<{ key: string; title: string; isFolder: boolean; leafCount?: number }> = [];
+
+        for (const item of [...rawDirs, ...rawMeta]) {
+          const resolvedKey = resolvePlexKey(String(item.key || ''), folderKey);
+          if (!resolvedKey || seenKeys.has(resolvedKey)) continue;
+          seenKeys.add(resolvedKey);
+
+          const hasMedia = 'Media' in item && Array.isArray(item.Media) && item.Media.length > 0;
+          const isFolder =
+            !hasMedia &&
+            (item._fromDirectory ||
+              item.type === 'folder' ||
+              item.type === 'artist' ||
+              item.type === 'album' ||
+              item.type === 'collection' ||
+              resolvedKey.includes('/folder') ||
+              resolvedKey.endsWith('/children') ||
+              !item.ratingKey);
+
+          items.push({
+            key: resolvedKey,
+            title: item.title || 'Dossier',
+            isFolder,
+            leafCount: typeof item.leafCount === 'number' ? item.leafCount : undefined,
           });
+        }
         return res.json({ items });
       }
 
@@ -423,7 +465,7 @@ async function createApp() {
         })) as Promise<{
           MediaContainer?: {
             friendlyName?: string;
-            Metadata?: Array<{ ratingKey: string; title: string }>;
+            Metadata?: Array<{ ratingKey: string; title: string; leafCount?: number }>;
           };
         }>,
       ]);
@@ -446,6 +488,11 @@ async function createApp() {
         playlists: {
           count: rawPlaylists.length,
           names: rawPlaylists.slice(0, 8).map((p) => p.title),
+          items: rawPlaylists.map((p) => ({
+            ratingKey: String(p.ratingKey),
+            title: p.title,
+            leafCount: typeof p.leafCount === 'number' ? p.leafCount : undefined,
+          })),
         },
       });
     } catch (err) {
@@ -471,6 +518,9 @@ async function createApp() {
             .filter((f) => typeof f?.key === 'string' && f.key.startsWith('/library/'))
             .map((f) => ({ key: String(f.key), title: String(f.title || 'Dossier') }))
         : [];
+      const selectedPlaylistKeys = Array.isArray(req.body?.selectedPlaylistKeys)
+        ? (req.body.selectedPlaylistKeys as string[]).map((k) => String(k).trim()).filter(Boolean)
+        : null;
 
       if (!serverUrl || !authToken) {
         return res.status(400).json({ error: 'URL du serveur Plex et jeton requis.' });
@@ -538,7 +588,7 @@ async function createApp() {
       }) => {
         const part = item.Media?.[0]?.Part?.[0];
         if (!part?.key || !item.ratingKey) return null;
-        const id = `plex-${connId.slice(0, 6)}-${item.ratingKey}`;
+        const id = `plex-${item.ratingKey}`;
         const streamUrl = buildStreamProxyUrl(connId, part.key);
         const artworkUrl = item.thumb ? buildStreamProxyUrl(connId, item.thumb) : undefined;
         const rawFormat = (item.Media?.[0]?.audioCodec || part.container || preferredFormat).toUpperCase();
@@ -561,14 +611,19 @@ async function createApp() {
           genre: 'Plex Server',
           year: item.parentYear || item.year,
           addedAt: Date.now(),
-          serverName: 'Plex',
+          serverName: playlistsRes.MediaContainer?.friendlyName || 'Plex',
         };
         tracksMap.set(id, trackObj);
         return id;
       };
 
       if (importPlaylists) {
-        for (const pl of rawPlaylists.slice(0, 20)) {
+        const targetPlaylists =
+          selectedPlaylistKeys !== null
+            ? rawPlaylists.filter((pl) => selectedPlaylistKeys.includes(String(pl.ratingKey)))
+            : rawPlaylists.slice(0, 50);
+
+        for (const pl of targetPlaylists) {
           try {
             const itemsRes = (await fetchJsonWithTimeout(
               `${baseUrl}/playlists/${encodeURIComponent(pl.ratingKey)}/items`,
@@ -593,6 +648,14 @@ async function createApp() {
         }
       }
 
+      const resolvePlexKey = (rawKey: string, parentKey: string) => {
+        if (!rawKey) return '';
+        if (rawKey.startsWith('/library/')) return rawKey;
+        if (rawKey.startsWith('/')) return rawKey;
+        const cleanParent = parentKey.split('?')[0].replace(/\/$/, '');
+        return `${cleanParent}/${rawKey}`;
+      };
+
       // Import explicitly selected Plex subfolders
       for (const folder of selectedFolders) {
         const queue: string[] = [folder.key];
@@ -600,7 +663,7 @@ async function createApp() {
         const folderTrackIds: string[] = [];
         let folderVisits = 0;
 
-        while (queue.length > 0 && folderVisits < 25 && folderTrackIds.length < 250) {
+        while (queue.length > 0 && folderVisits < 150 && folderTrackIds.length < 2500) {
           const currentKey = queue.shift()!;
           if (visited.has(currentKey)) continue;
           visited.add(currentKey);
@@ -609,6 +672,7 @@ async function createApp() {
           try {
             const folderRes = (await fetchJsonWithTimeout(`${baseUrl}${currentKey}`, { headers })) as {
               MediaContainer?: {
+                Directory?: Array<{ key?: string }>;
                 Metadata?: Array<
                   Parameters<typeof mapPlexTrack>[0] & {
                     key?: string;
@@ -617,16 +681,21 @@ async function createApp() {
                 >;
               };
             };
+            for (const dir of folderRes.MediaContainer?.Directory || []) {
+              const resolved = resolvePlexKey(String(dir.key || ''), currentKey);
+              if (resolved && resolved.startsWith('/library/') && !visited.has(resolved)) {
+                queue.push(resolved);
+              }
+            }
             for (const item of folderRes.MediaContainer?.Metadata || []) {
               if (item.Media?.[0]?.Part?.[0]?.key) {
                 const id = mapPlexTrack(item);
                 if (id && !folderTrackIds.includes(id)) folderTrackIds.push(id);
-              } else if (
-                item.key &&
-                item.key.startsWith('/library/') &&
-                !visited.has(item.key)
-              ) {
-                queue.push(item.key);
+              } else if (item.key) {
+                const resolved = resolvePlexKey(String(item.key), currentKey);
+                if (resolved.startsWith('/library/') && !visited.has(resolved)) {
+                  queue.push(resolved);
+                }
               }
             }
           } catch {
@@ -635,8 +704,13 @@ async function createApp() {
         }
 
         if (folderTrackIds.length > 0) {
+          const folderHash = crypto
+            .createHash('sha1')
+            .update(folder.key)
+            .digest('hex')
+            .slice(0, 10);
           syncedPlaylists.push({
-            id: `pl-plex-dir-${connId.slice(0, 6)}-${folderTrackIds[0]}`,
+            id: `pl-plex-dir-${folderHash}`,
             name: `Plex · ${folder.title}`,
             description: `Dossier musical synchronisé (${folderTrackIds.length} titres)`,
             trackIds: folderTrackIds,

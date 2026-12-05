@@ -4,8 +4,9 @@ import {
   CheckCircle2,
   Download,
   HardDrive,
+  Loader2,
   Plus,
-  Server,
+  RefreshCw,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -29,13 +30,14 @@ interface ServersViewProps {
   offlineTotalBytes: number;
   preferredFormat: AudioQualityFormat;
   preferredBitrate: AudioBitrate;
+  syncingServerIds: Record<string, boolean>;
   onChangeQuality: (format: AudioQualityFormat, bitrate: AudioBitrate) => void;
   onOpenAddProvider: (provider?: ServerProviderId) => void;
   onOpenPlaylistTransfer: (tab?: 'push' | 'export' | 'import') => void;
+  onResyncServer: (serverId: string) => Promise<{ ok: boolean; needsReconnect?: boolean }>;
   onRemoveServer: (serverId: string, mode?: ServerRemoveMode) => void;
   onDownloadPlaylistOffline: (playlistId: string) => void;
   onClearOfflineCache: () => void;
-  onImportFiles: (files: FileList | File[]) => Promise<void>;
 }
 
 export const ServersView = memo(function ServersView({
@@ -46,22 +48,16 @@ export const ServersView = memo(function ServersView({
   offlineTotalBytes,
   preferredFormat,
   preferredBitrate,
+  syncingServerIds,
   onChangeQuality,
   onOpenAddProvider,
   onOpenPlaylistTransfer,
+  onResyncServer,
   onRemoveServer,
   onDownloadPlaylistOffline,
   onClearOfflineCache,
 }: ServersViewProps) {
   const [confirmServerId, setConfirmServerId] = useState<string | null>(null);
-
-  const countsBySource = useMemo(() => {
-    const counts: Record<string, number> = {};
-    for (const t of tracks) {
-      counts[t.sourceType] = (counts[t.sourceType] || 0) + 1;
-    }
-    return counts;
-  }, [tracks]);
 
   const serverStatsMap = useMemo(() => {
     const map: Record<
@@ -77,12 +73,20 @@ export const ServersView = memo(function ServersView({
     > = {};
 
     for (const srv of servers) {
-      const srvPlaylists = playlists.filter((p) => p.serverId === srv.id);
+      const otherSameProvider = servers.some(
+        (other) => other.id !== srv.id && other.provider === srv.provider
+      );
+      const srvPlaylists = playlists.filter(
+        (p) =>
+          p.serverId === srv.id ||
+          (!otherSameProvider && !p.serverId && p.sourceProvider === srv.provider)
+      );
       const srvPlaylistTrackIds = new Set(srvPlaylists.flatMap((p) => p.trackIds));
       const srvTracks = tracks.filter(
         (t) =>
           t.serverId === srv.id ||
-          (!t.serverId && t.sourceType === srv.provider && srvPlaylistTrackIds.has(t.id))
+          srvPlaylistTrackIds.has(t.id) ||
+          (!otherSameProvider && !t.serverId && t.sourceType === srv.provider)
       );
 
       let cachedAudio = 0;
@@ -110,37 +114,6 @@ export const ServersView = memo(function ServersView({
 
     return map;
   }, [servers, playlists, tracks]);
-  const quickConnectors: {
-    id: ServerProviderId;
-    title: string;
-    desc: string;
-    accent: string;
-  }[] = [
-    {
-      id: 'plex',
-      title: 'Plex Media Server',
-      desc: 'Connexion navigateur app.plex.tv · synchro playlists & lecture 320k',
-      accent: 'text-[#E5A00D]',
-    },
-    {
-      id: 'kodi',
-      title: 'Kodi (19+)',
-      desc: 'Serveur JSON-RPC · bibliothèque audio & mise hors ligne',
-      accent: 'text-[#17B2E7]',
-    },
-    {
-      id: 'amazon',
-      title: 'Amazon Music',
-      desc: 'Connexion navigateur Amazon · import playlist & serveur Bridge',
-      accent: 'text-[#00A8E1]',
-    },
-    {
-      id: 'local',
-      title: 'Appareil local',
-      desc: 'Importer MP3, WAV, MP4, M4A, FLAC directement hors ligne',
-      accent: 'text-amber-400',
-    },
-  ];
 
   return (
     <div className="space-y-6">
@@ -256,43 +229,6 @@ export const ServersView = memo(function ServersView({
         </div>
       </div>
 
-      {/* Quick Connect Cards */}
-      <section className="space-y-3">
-        <h2 className="font-display text-base font-bold text-white">
-          Fournisseurs principaux
-        </h2>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          {quickConnectors.map((item) => {
-            const count = countsBySource[item.id] || 0;
-            return (
-              <button
-                key={item.id}
-                onClick={() => onOpenAddProvider(item.id)}
-                className="rounded-2xl border border-white/8 bg-[#12151C] hover:bg-[#181C26] p-4 text-left transition-colors flex flex-col justify-between gap-4"
-              >
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className={`text-sm font-bold ${item.accent}`}>{item.title}</span>
-                    {item.id === 'local' ? (
-                      <Upload className="w-4 h-4 text-zinc-400" />
-                    ) : (
-                      <Server className="w-4 h-4 text-zinc-400" />
-                    )}
-                  </div>
-                  <p className="text-xs text-zinc-400 leading-relaxed">{item.desc}</p>
-                </div>
-                <div className="text-xs font-medium text-zinc-200 flex items-center justify-between pt-2 border-t border-white/6">
-                  <span className="font-mono-tabular text-zinc-400">
-                    {count} titre{count > 1 ? 's' : ''}
-                  </span>
-                  <span className="text-amber-400">Connecter →</span>
-                </div>
-              </button>
-            );
-          })}
-        </div>
-      </section>
-
       {/* Active Connected Servers */}
       <section className="space-y-3">
         <h2 className="font-display text-base font-bold text-white">
@@ -309,11 +245,12 @@ export const ServersView = memo(function ServersView({
             </p>
           </div>
         ) : (
-          <div className="space-y-2.5">
+          <div className="space-y-3">
             {servers.map((srv) => {
               const srvPlaylists = playlists.filter((p) => p.serverId === srv.id);
               const stats = serverStatsMap[srv.id];
               const isConfirming = confirmServerId === srv.id;
+              const isSyncing = Boolean(syncingServerIds[srv.id]);
               const liveTracks = stats?.trackCount ?? srv.trackCount;
               const livePlaylists = stats?.playlistCount ?? srv.playlistCount;
               const hasAnyCache = Boolean(
@@ -326,30 +263,60 @@ export const ServersView = memo(function ServersView({
                   className="rounded-2xl border border-white/8 bg-[#12151C] p-4 space-y-3"
                 >
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                    <div className="space-y-1 min-w-0">
-                      <div className="flex items-center gap-2">
-                        <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <div className="space-y-1.5 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <CheckCircle2
+                          className={`w-4 h-4 shrink-0 ${
+                            srv.status === 'error' ? 'text-red-400' : 'text-emerald-400'
+                          }`}
+                        />
                         <span className="font-semibold text-sm text-white truncate">
                           {srv.name}
                         </span>
                         <span className="text-xs text-zinc-400">
                           · {formatSourceLabel(srv.provider)}
                         </span>
+                        <span className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/25 font-mono-tabular text-[11px] font-semibold text-amber-300">
+                          {liveTracks} média{liveTracks > 1 ? 's' : ''}
+                        </span>
                       </div>
                       <div className="text-xs text-zinc-400 truncate">
-                        {srv.serverUrl} · {livePlaylists} playlist(s) · {liveTracks} titre(s) ·{' '}
+                        {srv.serverUrl} · {livePlaylists} playlist{livePlaylists > 1 ? 's' : ''} ·{' '}
                         {srv.preferredFormat.toUpperCase()} {srv.preferredBitrate} kbps
                       </div>
-                      {hasAnyCache && stats && (
+                      {hasAnyCache && stats ? (
                         <div className="text-[11px] text-emerald-400/90">
-                          Cache local : {stats.cachedAudio} audio
+                          Cache local : {stats.cachedAudio}/{liveTracks} audio
                           {stats.cachedBytes > 0 ? ` (${formatFileSize(stats.cachedBytes)})` : ''} ·{' '}
                           {stats.cachedLyrics} paroles · {stats.cachedArtwork} pochettes
+                        </div>
+                      ) : (
+                        <div className="text-[11px] text-zinc-500">
+                          Cache local : 0 média en hors ligne
                         </div>
                       )}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        onClick={() => {
+                          void onResyncServer(srv.id).then((res) => {
+                            if (res?.needsReconnect) {
+                              onOpenAddProvider(srv.provider);
+                            }
+                          });
+                        }}
+                        disabled={isSyncing}
+                        className="px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold flex items-center gap-1.5 transition-colors disabled:opacity-60"
+                      >
+                        {isSyncing ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <RefreshCw className="w-3.5 h-3.5" />
+                        )}
+                        <span>{isSyncing ? 'Mise à jour...' : 'Mettre à jour'}</span>
+                      </button>
+
                       {srvPlaylists[0] && (
                         <button
                           onClick={() => void onDownloadPlaylistOffline(srvPlaylists[0].id)}
@@ -359,6 +326,7 @@ export const ServersView = memo(function ServersView({
                           <span>Mettre hors ligne</span>
                         </button>
                       )}
+
                       <button
                         onClick={() =>
                           setConfirmServerId((prev) => (prev === srv.id ? null : srv.id))
@@ -385,7 +353,7 @@ export const ServersView = memo(function ServersView({
                             Effacer les médias et le cache pour « {srv.name} »
                           </div>
                           <p className="text-zinc-400 mt-0.5">
-                            Choisissez si vous souhaitez supprimer le serveur et tous ses titres/caches (audio, paroles et pochettes) ou conserver vos titres hors ligne.
+                            Effacer le cache ou les médias supprime également les playlists et écoutes de ce serveur sur l’Accueil et ses titres dans la Bibliothèque.
                           </p>
                         </div>
                       </div>
@@ -398,7 +366,7 @@ export const ServersView = memo(function ServersView({
                           }}
                           className="px-3 py-2 rounded-xl bg-red-500 hover:bg-red-400 text-white text-xs font-semibold transition-colors"
                         >
-                          Tout effacer (serveur + médias + cache)
+                          Tout effacer (serveur + Accueil + Biblio + cache)
                         </button>
                         <button
                           onClick={() => {
@@ -407,7 +375,7 @@ export const ServersView = memo(function ServersView({
                           }}
                           className="px-3 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/30 text-amber-200 text-xs font-semibold transition-colors"
                         >
-                          Effacer médias & cache uniquement
+                          Effacer cache & médias (Accueil + Biblio)
                         </button>
                         <button
                           onClick={() => {
@@ -436,3 +404,4 @@ export const ServersView = memo(function ServersView({
     </div>
   );
 });
+
