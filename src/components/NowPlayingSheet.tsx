@@ -20,8 +20,6 @@ import {
   SkipForward,
   SlidersHorizontal,
   Star,
-  Volume2,
-  VolumeX,
 } from 'lucide-react';
 import { EqBand, NavSection, Playlist, RepeatMode, Track } from '../types/audio';
 import { formatDuration, formatSourceLabel } from '../utils/formatters';
@@ -73,8 +71,6 @@ interface NowPlayingSheetProps {
   isBuffering: boolean;
   currentTime: number;
   duration: number;
-  volume: number;
-  isMuted: boolean;
   shuffle: boolean;
   repeatMode: RepeatMode;
   isFavorite: boolean;
@@ -93,8 +89,6 @@ interface NowPlayingSheetProps {
   onNext: () => void;
   onPrevious: () => void;
   onSeek: (sec: number) => void;
-  onVolumeChange: (val: number) => void;
-  onToggleMute: () => void;
   onToggleShuffle: () => void;
   onCycleRepeat: () => void;
   onToggleFavorite: () => void;
@@ -122,8 +116,6 @@ export function NowPlayingSheet({
   isBuffering,
   currentTime,
   duration,
-  volume,
-  isMuted,
   shuffle,
   repeatMode,
   isFavorite,
@@ -142,8 +134,6 @@ export function NowPlayingSheet({
   onNext,
   onPrevious,
   onSeek,
-  onVolumeChange,
-  onToggleMute,
   onToggleShuffle,
   onCycleRepeat,
   onToggleFavorite,
@@ -254,7 +244,6 @@ export function NowPlayingSheet({
     effectiveDuration > 0
       ? Math.min(100, Math.max(0, (currentTime / effectiveDuration) * 100))
       : 0;
-  const volumePct = isMuted ? 0 : Math.round(volume * 100);
 
   const handleFetchLyrics = async () => {
     setFetchingLyrics(true);
@@ -736,34 +725,6 @@ export function NowPlayingSheet({
                 <Repeat className="w-5 h-5" />
               )}
             </button>
-          </div>
-
-          {/* Volume Slider */}
-          <div className="flex items-center gap-3">
-            <button
-              onClick={onToggleMute}
-              aria-label={isMuted ? 'Activer le son' : 'Couper le son'}
-              className="min-w-[36px] min-h-[36px] flex items-center justify-center text-white/70 hover:text-white"
-            >
-              {isMuted || volume === 0 ? (
-                <VolumeX className="w-4 h-4" />
-              ) : (
-                <Volume2 className="w-4 h-4" />
-              )}
-            </button>
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.01}
-              value={isMuted ? 0 : volume}
-              onChange={(e) => onVolumeChange(Number(e.target.value))}
-              aria-label="Volume"
-              style={{
-                background: `linear-gradient(to right, #ffffff ${volumePct}%, rgba(255,255,255,0.22) ${volumePct}%)`,
-              }}
-              className="studio-slider flex-1 h-1 rounded-full"
-            />
           </div>
 
           {/* Bottom Utility Dock */}

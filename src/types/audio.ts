@@ -20,7 +20,6 @@ export type NavSection =
   | 'library'
   | 'servers'
   | 'playlists'
-  | 'radio'
   | 'equalizer'
   | 'settings';
 
@@ -32,8 +31,18 @@ export type ServerProviderId =
   | 'subsonic'
   | 'jellyfin'
   | 'emby'
-  | 'url'
-  | 'radio';
+  | 'url';
+
+export interface ServerSyncConfig {
+  authToken?: string;
+  clientId?: string;
+  username?: string;
+  password?: string;
+  token?: string;
+  selectedSectionKeys?: string[];
+  selectedFolders?: Array<{ key: string; title: string }>;
+  importPlaylists?: boolean;
+}
 
 export interface ServerConnection {
   id: string;
@@ -49,6 +58,7 @@ export interface ServerConnection {
   connectionMode: 'proxy' | 'browser';
   preferredFormat: AudioQualityFormat;
   preferredBitrate: AudioBitrate;
+  syncConfig?: ServerSyncConfig;
 }
 
 export interface CacheOptions {

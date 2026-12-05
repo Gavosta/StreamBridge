@@ -26,7 +26,7 @@ class StreamBridgeAudioEngine {
   private currentTrack: Track | null = null;
   private eqBands: EqBand[] = DEFAULT_EQ_BANDS.map((b) => ({ ...b }));
   private eqEnabled = true;
-  private volume = 0.8;
+  private volume = 1.0;
   private muted = false;
   private playbackRate = 1;
   private webAudioActive = false;

@@ -6,7 +6,6 @@ import {
   Library,
   ListMusic,
   Plus,
-  Radio,
   Search,
   Server,
   Settings,
@@ -31,7 +30,6 @@ const DESKTOP_NAV: { id: NavSection; label: string; icon: typeof Home }[] = [
   { id: 'search', label: 'Rechercher', icon: Search },
   { id: 'library', label: 'Bibliothèque', icon: Library },
   { id: 'servers', label: 'Serveurs', icon: Server },
-  { id: 'radio', label: 'Radio Live', icon: Radio },
   { id: 'equalizer', label: 'Égaliseur', icon: SlidersHorizontal },
   { id: 'settings', label: 'Paramètres', icon: Settings },
 ];
@@ -40,7 +38,6 @@ const MOBILE_TABS: { id: NavSection; label: string; icon: typeof Home }[] = [
   { id: 'home', label: 'Accueil', icon: Home },
   { id: 'search', label: 'Chercher', icon: Search },
   { id: 'library', label: 'Biblio', icon: Library },
-  { id: 'radio', label: 'Radio', icon: Radio },
   { id: 'servers', label: 'Serveurs', icon: Server },
 ];
 
@@ -192,7 +189,7 @@ export const Sidebar = memo(function Sidebar({
       <nav
         aria-label="Navigation mobile"
         style={{ paddingBottom: 'var(--safe-bottom)' }}
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 min-h-[54px] bg-[#090A0D]/95 backdrop-blur-lg border-t border-white/8 grid grid-cols-5 items-center px-1"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 min-h-[54px] bg-[#090A0D]/95 backdrop-blur-lg border-t border-white/8 grid grid-cols-4 items-center px-1"
       >
         {MOBILE_TABS.map((item) => {
           const Icon = item.icon;

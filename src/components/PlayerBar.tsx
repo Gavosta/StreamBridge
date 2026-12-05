@@ -12,8 +12,6 @@ import {
   Shuffle,
   SkipBack,
   SkipForward,
-  Volume2,
-  VolumeX,
 } from 'lucide-react';
 import { RepeatMode, Track } from '../types/audio';
 import { formatDuration, formatSourceLabel } from '../utils/formatters';
@@ -25,8 +23,6 @@ interface PlayerBarProps {
   isBuffering: boolean;
   currentTime: number;
   duration: number;
-  volume: number;
-  isMuted: boolean;
   shuffle: boolean;
   repeatMode: RepeatMode;
   isFavorite: boolean;
@@ -38,8 +34,6 @@ interface PlayerBarProps {
   onNext: () => void;
   onPrevious: () => void;
   onSeek: (seconds: number) => void;
-  onVolumeChange: (val: number) => void;
-  onToggleMute: () => void;
   onToggleShuffle: () => void;
   onCycleRepeat: () => void;
   onToggleFavorite: () => void;
@@ -52,8 +46,6 @@ export const PlayerBar = memo(function PlayerBar({
   isBuffering,
   currentTime,
   duration,
-  volume,
-  isMuted,
   shuffle,
   repeatMode,
   isFavorite,
@@ -65,8 +57,6 @@ export const PlayerBar = memo(function PlayerBar({
   onNext,
   onPrevious,
   onSeek,
-  onVolumeChange,
-  onToggleMute,
   onToggleShuffle,
   onCycleRepeat,
   onToggleFavorite,
@@ -77,7 +67,6 @@ export const PlayerBar = memo(function PlayerBar({
     effectiveDuration > 0
       ? Math.min(100, Math.max(0, (currentTime / effectiveDuration) * 100))
       : 0;
-  const volumePct = isMuted ? 0 : Math.round(volume * 100);
 
   return (
     <>
@@ -315,33 +304,6 @@ export const PlayerBar = memo(function PlayerBar({
                 {formatDuration(sleepRemainingSec)}
               </span>
             )}
-
-            <div className="flex items-center gap-2 w-32 shrink-0 min-w-0">
-              <button
-                onClick={onToggleMute}
-                aria-label={isMuted ? 'Activer le son' : 'Couper le son'}
-                className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 transition-colors shrink-0"
-              >
-                {isMuted || volume === 0 ? (
-                  <VolumeX className="w-4 h-4" />
-                ) : (
-                  <Volume2 className="w-4 h-4" />
-                )}
-              </button>
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.01}
-                value={isMuted ? 0 : volume}
-                onChange={(e) => onVolumeChange(Number(e.target.value))}
-                aria-label="Volume principal"
-                style={{
-                  background: `linear-gradient(to right, #f59e0b ${volumePct}%, rgba(255,255,255,0.14) ${volumePct}%)`,
-                }}
-                className="studio-slider flex-1 min-w-0 w-full h-1 rounded-full"
-              />
-            </div>
 
             <button
               onClick={onToggleQueue}

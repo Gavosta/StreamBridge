@@ -288,6 +288,46 @@ export interface PlexBrowseOverview {
   };
 }
 
+export async function probeBestPlexConnection(params: {
+  connections: PlexResource['connections'];
+  authToken: string;
+  clientId: string;
+}): Promise<{ uri: string; mode: 'proxy' | 'browser'; overview: PlexBrowseOverview } | null> {
+  const sorted = [...params.connections].sort((a, b) => {
+    const score = (c: PlexResource['connections'][number]) =>
+      (c.protocol === 'https' ? 4 : 0) + (!c.relay ? 2 : 0) + (!c.local ? 1 : 0);
+    return score(b) - score(a);
+  });
+
+  for (const conn of sorted) {
+    const mode: 'proxy' | 'browser' = conn.local ? 'browser' : 'proxy';
+    try {
+      const overview = await browsePlexOverview({
+        serverUrl: conn.uri,
+        authToken: params.authToken,
+        clientId: params.clientId,
+        connectionMode: mode,
+      });
+      return { uri: conn.uri, mode, overview };
+    } catch {
+      if (mode === 'proxy') {
+        try {
+          const overview = await browsePlexOverview({
+            serverUrl: conn.uri,
+            authToken: params.authToken,
+            clientId: params.clientId,
+            connectionMode: 'browser',
+          });
+          return { uri: conn.uri, mode: 'browser', overview };
+        } catch {
+          // Try next connection URI
+        }
+      }
+    }
+  }
+  return null;
+}
+
 export async function browsePlexOverview(params: {
   serverUrl: string;
   authToken: string;
@@ -433,6 +473,7 @@ async function syncPlexDirect(params: {
   selectedSectionKeys?: string[];
   selectedFolders?: Array<{ key: string; title: string }>;
   importPlaylists?: boolean;
+  explicitNoMusicLibrary?: boolean;
 }): Promise<ServerSyncResult> {
   const cleanBase = params.serverUrl.trim().replace(/\/$/, '');
   const headers = {
@@ -444,11 +485,10 @@ async function syncPlexDirect(params: {
   const selectedSectionKeys = params.selectedSectionKeys || [];
   const selectedFolders = params.selectedFolders || [];
 
-  const plRes = await fetch(`${cleanBase}/playlists?playlistType=audio`, { headers });
-  if (!plRes.ok && selectedSectionKeys.length === 0 && selectedFolders.length === 0) {
-    throw new Error(`Plex HTTP ${plRes.status}`);
-  }
-  const plJson = plRes.ok ? await plRes.json() : { MediaContainer: { Metadata: [] } };
+  const plRes = await fetch(`${cleanBase}/playlists?playlistType=audio`, { headers }).catch(
+    () => null
+  );
+  const plJson = plRes?.ok ? await plRes.json() : { MediaContainer: { Metadata: [] } };
   const rawPl = plJson.MediaContainer?.Metadata || [];
   const trackMap = new Map<string, Track>();
   const playlists: Playlist[] = [];
@@ -492,7 +532,7 @@ async function syncPlexDirect(params: {
   };
 
   if (importPlaylists) {
-    for (const pl of rawPl.slice(0, 20)) {
+    for (const pl of rawPl.slice(0, 30)) {
       try {
         const itemsRes = await fetch(`${cleanBase}/playlists/${pl.ratingKey}/items`, { headers });
         if (!itemsRes.ok) continue;
@@ -525,7 +565,7 @@ async function syncPlexDirect(params: {
     const folderIds: string[] = [];
     let visits = 0;
 
-    while (queue.length > 0 && visits < 25 && folderIds.length < 250) {
+    while (queue.length > 0 && visits < 60 && folderIds.length < 1500) {
       const currentKey = queue.shift()!;
       if (visited.has(currentKey)) continue;
       visited.add(currentKey);
@@ -561,13 +601,22 @@ async function syncPlexDirect(params: {
     }
   }
 
-  // Import selected music library sections (or fallback first section if nothing else imported)
-  const needsFallback =
-    selectedSectionKeys.length === 0 && selectedFolders.length === 0 && trackMap.size === 0;
-  if (selectedSectionKeys.length > 0 || needsFallback) {
+  // Import selected music library sections (or ALL music sections alongside playlists when none specifically chosen)
+  const shouldImportSections =
+    selectedSectionKeys.length > 0 ||
+    (selectedFolders.length === 0 && !params.explicitNoMusicLibrary);
+  let resolvedServerName = plJson.MediaContainer?.friendlyName || '';
+
+  if (shouldImportSections) {
     const sectionsRes = await fetch(`${cleanBase}/library/sections`, { headers });
+    if (!sectionsRes.ok && !plRes?.ok) {
+      throw new Error(`Plex HTTP ${sectionsRes.status}`);
+    }
     if (sectionsRes.ok) {
       const sectionsJson = await sectionsRes.json();
+      if (!resolvedServerName) {
+        resolvedServerName = sectionsJson.MediaContainer?.friendlyName || '';
+      }
       const musicSections = (sectionsJson.MediaContainer?.Directory || []).filter(
         (d: { type?: string }) => d.type === 'artist'
       );
@@ -576,19 +625,27 @@ async function syncPlexDirect(params: {
           ? musicSections.filter((s: { key: string }) =>
               selectedSectionKeys.includes(String(s.key))
             )
-          : musicSections.slice(0, 1);
+          : musicSections;
 
       for (const sec of targets) {
-        const tracksRes = await fetch(
-          `${cleanBase}/library/sections/${encodeURIComponent(sec.key)}/all?type=10&X-Plex-Container-Start=0&X-Plex-Container-Size=250`,
-          { headers }
-        );
-        if (!tracksRes.ok) continue;
-        const tracksJson = await tracksRes.json();
         const ids: string[] = [];
-        for (const item of tracksJson.MediaContainer?.Metadata || []) {
-          const tid = mapItem(item);
-          if (tid) ids.push(tid);
+        const pageSize = 250;
+        for (let start = 0; start < 5000; start += pageSize) {
+          const tracksRes = await fetch(
+            `${cleanBase}/library/sections/${encodeURIComponent(sec.key)}/all?type=10&X-Plex-Container-Start=${start}&X-Plex-Container-Size=${pageSize}`,
+            { headers }
+          );
+          if (!tracksRes.ok) break;
+          const tracksJson = await tracksRes.json();
+          const items = tracksJson.MediaContainer?.Metadata || [];
+          for (const item of items) {
+            const tid = mapItem(item);
+            if (tid) ids.push(tid);
+          }
+          const totalSize = Number(tracksJson.MediaContainer?.totalSize || 0);
+          if (items.length < pageSize || (totalSize > 0 && start + items.length >= totalSize)) {
+            break;
+          }
         }
         if (ids.length > 0) {
           playlists.push({
@@ -608,7 +665,7 @@ async function syncPlexDirect(params: {
 
   return {
     connectionId: serverId,
-    serverName: plJson.MediaContainer?.friendlyName || 'Plex Direct',
+    serverName: resolvedServerName || 'Plex Direct',
     playlists,
     tracks: Array.from(trackMap.values()),
   };
@@ -624,6 +681,7 @@ export async function syncPlexServer(params: {
   selectedSectionKeys?: string[];
   selectedFolders?: Array<{ key: string; title: string }>;
   importPlaylists?: boolean;
+  explicitNoMusicLibrary?: boolean;
 }): Promise<ServerSyncResult> {
   if (params.connectionMode === 'browser') {
     return await syncPlexDirect(params);

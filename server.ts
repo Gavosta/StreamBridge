@@ -644,10 +644,11 @@ async function createApp() {
         }
       }
 
-      // Import selected music library sections (or fallback first section if nothing else imported)
-      const needsFallbackSection =
-        selectedSectionKeys.length === 0 && selectedFolders.length === 0 && tracksMap.size === 0;
-      if (selectedSectionKeys.length > 0 || needsFallbackSection) {
+      // Import selected music library sections (or ALL music sections alongside playlists when none specifically chosen)
+      const explicitEmptySelection = req.body?.explicitNoMusicLibrary === true;
+      const shouldImportSections =
+        selectedSectionKeys.length > 0 || (selectedFolders.length === 0 && !explicitEmptySelection);
+      if (shouldImportSections) {
         const sectionsRes = (await fetchJsonWithTimeout(`${baseUrl}/library/sections`, {
           headers,
         })) as {
@@ -662,19 +663,31 @@ async function createApp() {
         const targetSections =
           selectedSectionKeys.length > 0
             ? musicSections.filter((s) => selectedSectionKeys.includes(String(s.key)))
-            : musicSections.slice(0, 1);
+            : musicSections;
 
         for (const sec of targetSections) {
-          const tracksRes = (await fetchJsonWithTimeout(
-            `${baseUrl}/library/sections/${encodeURIComponent(sec.key)}/all?type=10&X-Plex-Container-Start=0&X-Plex-Container-Size=250`,
-            { headers }
-          )) as {
-            MediaContainer?: { Metadata?: Array<Parameters<typeof mapPlexTrack>[0]> };
-          };
           const trackIds: string[] = [];
-          for (const item of tracksRes.MediaContainer?.Metadata || []) {
-            const id = mapPlexTrack(item);
-            if (id) trackIds.push(id);
+          const pageSize = 250;
+          for (let start = 0; start < 5000; start += pageSize) {
+            const tracksRes = (await fetchJsonWithTimeout(
+              `${baseUrl}/library/sections/${encodeURIComponent(sec.key)}/all?type=10&X-Plex-Container-Start=${start}&X-Plex-Container-Size=${pageSize}`,
+              { headers }
+            )) as {
+              MediaContainer?: {
+                totalSize?: number;
+                size?: number;
+                Metadata?: Array<Parameters<typeof mapPlexTrack>[0]>;
+              };
+            };
+            const items = tracksRes.MediaContainer?.Metadata || [];
+            for (const item of items) {
+              const id = mapPlexTrack(item);
+              if (id) trackIds.push(id);
+            }
+            const totalSize = Number(tracksRes.MediaContainer?.totalSize || 0);
+            if (items.length < pageSize || (totalSize > 0 && start + items.length >= totalSize)) {
+              break;
+            }
           }
           if (trackIds.length > 0) {
             syncedPlaylists.push({

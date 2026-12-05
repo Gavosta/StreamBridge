@@ -7,7 +7,6 @@ import {
   Heart,
   Play,
   Plus,
-  Radio,
   Server,
   Settings,
   SlidersHorizontal,
@@ -27,7 +26,7 @@ import { PWAInstallButton } from './PWAControls';
 import { TrackArtwork } from './TrackArtwork';
 import { TrackList } from './TrackList';
 
-type HomeFilter = 'all' | 'music' | 'offline' | 'servers' | 'radio';
+type HomeFilter = 'all' | 'music' | 'offline' | 'servers';
 
 interface HomeViewProps {
   tracks: Track[];
@@ -66,7 +65,6 @@ const HOME_FILTERS: { id: HomeFilter; label: string }[] = [
   { id: 'music', label: 'Musique' },
   { id: 'offline', label: 'Hors ligne' },
   { id: 'servers', label: 'Serveurs' },
-  { id: 'radio', label: 'Radio' },
 ];
 
 const GENRE_GRADIENTS = [
@@ -124,7 +122,6 @@ export const HomeView = memo(function HomeView({
         if (filter === 'offline') return Boolean(t.isOffline);
         if (filter === 'servers')
           return ['plex', 'kodi', 'amazon', 'subsonic'].includes(t.sourceType);
-        if (filter === 'radio') return t.sourceType === 'radio';
         return true;
       }),
     [tracks, filter]
@@ -335,18 +332,18 @@ export const HomeView = memo(function HomeView({
           </button>
 
           <button
-            onClick={() => onSelectSection('radio')}
+            onClick={() => onSelectSection('servers')}
             className="h-14 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/6 overflow-hidden flex items-center gap-3 text-left transition-colors"
           >
             <div className="w-14 h-14 shrink-0 bg-gradient-to-br from-amber-500 to-orange-600 flex items-center justify-center">
-              <Radio className="w-5 h-5 text-zinc-950" />
+              <Server className="w-5 h-5 text-zinc-950" />
             </div>
             <div className="min-w-0 pr-2.5">
               <div className="text-xs sm:text-sm font-semibold text-white truncate">
-                Radio Live
+                Serveurs
               </div>
-              <div className="text-[11px] text-zinc-400 truncate">
-                Flux en direct
+              <div className="text-[11px] text-zinc-400 font-mono-tabular truncate">
+                {servers.length} connecté{servers.length > 1 ? 's' : ''}
               </div>
             </div>
           </button>
@@ -580,8 +577,6 @@ export const HomeView = memo(function HomeView({
               <span>
                 {filter === 'offline'
                   ? 'Titres enregistrés hors ligne'
-                  : filter === 'radio'
-                  ? 'Stations Radio Live'
                   : filter === 'servers'
                   ? 'Titres synchronisés (Plex / Kodi / Amazon)'
                   : 'Bibliothèque unifiée'}
@@ -590,15 +585,6 @@ export const HomeView = memo(function HomeView({
                 · {filteredTracks.length}
               </span>
             </h2>
-            {filter === 'radio' && (
-              <button
-                onClick={() => onSelectSection('radio')}
-                className="text-xs font-medium text-amber-400 hover:text-amber-300 flex items-center gap-1"
-              >
-                <Radio className="w-3.5 h-3.5" />
-                <span>Annuaire Radio</span>
-              </button>
-            )}
           </div>
 
           <TrackList
