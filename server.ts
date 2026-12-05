@@ -1744,8 +1744,14 @@ async function createApp() {
       }
 
       const [releaseRes, commitRes] = await Promise.all([
-        fetch(`https://api.github.com/repos/${repoParam}/releases/latest`, { headers: ghHeaders }),
-        fetch(`https://api.github.com/repos/${repoParam}/commits/main`, { headers: ghHeaders }),
+        fetch(`https://api.github.com/repos/${repoParam}/releases/latest`, {
+          headers: ghHeaders,
+          cache: 'no-store',
+        }),
+        fetch(`https://api.github.com/repos/${repoParam}/commits/main`, {
+          headers: ghHeaders,
+          cache: 'no-store',
+        }),
       ]);
 
       type GitHubReleasePayload = {
@@ -1763,6 +1769,7 @@ async function createApp() {
       } else {
         const listRes = await fetch(`https://api.github.com/repos/${repoParam}/releases?per_page=1`, {
           headers: ghHeaders,
+          cache: 'no-store',
         });
         if (listRes.ok) {
           const list = (await listRes.json()) as GitHubReleasePayload[];

@@ -11,6 +11,7 @@ interface AndroidOtaPlugin {
   getOtaStatus?: () => Promise<{
     hasOtaBundle?: boolean;
     activeOtaVersion?: string | null;
+    apkVersionCode?: number;
   }>;
   applyGitHubOta?: (options: {
     bundleUrl: string;
@@ -144,6 +145,7 @@ async function parseJsonSafe<T>(res: Response): Promise<T | null> {
 async function fetchDirectGitHubUpdates(cleanRepo: string): Promise<GitHubUpdateInfo> {
   let currentVersion = '1.2.0';
   let currentBuildId = '2026.12.05-ota';
+  let apkVersionCode: number | null = null;
 
   try {
     const manifestRes = await fetch(`/ota-manifest.json?ts=${Date.now()}`, { cache: 'no-store' });
@@ -160,6 +162,9 @@ async function fetchDirectGitHubUpdates(cleanRepo: string): Promise<GitHubUpdate
     const androidPlugin = getAndroidOtaPlugin();
     if (androidPlugin?.getOtaStatus) {
       const status = await androidPlugin.getOtaStatus();
+      if (typeof status?.apkVersionCode === 'number' && status.apkVersionCode > 0) {
+        apkVersionCode = status.apkVersionCode;
+      }
       if (status?.hasOtaBundle && status.activeOtaVersion) {
         currentVersion = status.activeOtaVersion;
       }
@@ -177,9 +182,19 @@ async function fetchDirectGitHubUpdates(cleanRepo: string): Promise<GitHubUpdate
     Accept: 'application/vnd.github+json',
   };
 
-  const [releaseRes, commitRes] = await Promise.all([
-    fetch(`https://api.github.com/repos/${cleanRepo}/releases/latest`, { headers: ghHeaders }),
-    fetch(`https://api.github.com/repos/${cleanRepo}/commits/main`, { headers: ghHeaders }),
+  const [releaseRes, listRes, commitRes] = await Promise.all([
+    fetch(`https://api.github.com/repos/${cleanRepo}/releases/latest`, {
+      headers: ghHeaders,
+      cache: 'no-store',
+    }),
+    fetch(`https://api.github.com/repos/${cleanRepo}/releases?per_page=1`, {
+      headers: ghHeaders,
+      cache: 'no-store',
+    }),
+    fetch(`https://api.github.com/repos/${cleanRepo}/commits/main`, {
+      headers: ghHeaders,
+      cache: 'no-store',
+    }),
   ]);
 
   type GitHubReleasePayload = {
@@ -188,20 +203,25 @@ async function fetchDirectGitHubUpdates(cleanRepo: string): Promise<GitHubUpdate
     published_at?: string;
     body?: string;
     html_url: string;
+    draft?: boolean;
+    prerelease?: boolean;
     assets?: Array<{ name: string; browser_download_url: string; size: number }>;
   };
 
-  let rel: GitHubReleasePayload | null = null;
+  let relLatest: GitHubReleasePayload | null = null;
   if (releaseRes.ok) {
-    rel = await parseJsonSafe<GitHubReleasePayload>(releaseRes);
+    relLatest = await parseJsonSafe<GitHubReleasePayload>(releaseRes);
   }
-  if (!rel) {
-    const listRes = await fetch(`https://api.github.com/repos/${cleanRepo}/releases?per_page=1`, {
-      headers: ghHeaders,
-    });
-    if (listRes.ok) {
-      const list = await parseJsonSafe<GitHubReleasePayload[]>(listRes);
-      rel = list?.[0] || null;
+  let relNewest: GitHubReleasePayload | null = null;
+  if (listRes.ok) {
+    const list = await parseJsonSafe<GitHubReleasePayload[]>(listRes);
+    relNewest = (list || []).find((r) => !r.draft && !r.prerelease) || list?.[0] || null;
+  }
+
+  let rel: GitHubReleasePayload | null = relLatest || relNewest;
+  if (relLatest && relNewest && relNewest.tag_name && relLatest.tag_name) {
+    if (isRemoteVersionNewer(relNewest.tag_name, relLatest.tag_name)) {
+      rel = relNewest;
     }
   }
 
@@ -241,6 +261,7 @@ async function fetchDirectGitHubUpdates(cleanRepo: string): Promise<GitHubUpdate
   if (!effectiveCommitRes.ok) {
     effectiveCommitRes = await fetch(`https://api.github.com/repos/${cleanRepo}/commits/master`, {
       headers: ghHeaders,
+      cache: 'no-store',
     });
   }
 
@@ -266,6 +287,15 @@ async function fetchDirectGitHubUpdates(cleanRepo: string): Promise<GitHubUpdate
   const updateAvailable = Boolean(
     normalizedRemoteTag && isRemoteVersionNewer(normalizedRemoteTag, currentVersion)
   );
+  const remoteParts = normalizedRemoteTag ? parseVersionParts(normalizedRemoteTag) : null;
+  const remoteBuildNumber = remoteParts && remoteParts[3] > 0 ? remoteParts[3] : null;
+  const apkUpdateAvailable = Boolean(
+    isCapacitorNativeShell() &&
+      apkVersionCode &&
+      remoteBuildNumber &&
+      remoteBuildNumber > apkVersionCode &&
+      latestRelease?.apkAsset?.url
+  );
 
   return {
     repo: cleanRepo,
@@ -273,6 +303,9 @@ async function fetchDirectGitHubUpdates(cleanRepo: string): Promise<GitHubUpdate
     currentBuildId,
     checkedAt: Date.now(),
     updateAvailable,
+    apkVersionCode,
+    remoteBuildNumber,
+    apkUpdateAvailable,
     latestRelease,
     latestCommit,
     repoUrl: `https://github.com/${cleanRepo}`,
@@ -382,6 +415,19 @@ export async function applyInAppOtaUpdate(info: GitHubUpdateInfo): Promise<{
   // 2. Android Capacitor Native Shell: download & install OTA web bundle internally inside the app (no APK download)
   if (isCapacitorNativeShell()) {
     if (!info.updateAvailable) {
+      if (info.apkUpdateAvailable && info.remoteBuildNumber && info.apkVersionCode) {
+        return {
+          nextState: {
+            syncedVersion: info.currentVersion,
+            syncedSha: nextSha,
+            lastSyncedAt: Date.now(),
+          },
+          reloaded: false,
+          updated: false,
+          tone: 'info',
+          message: `Interface en v${info.currentVersion}, mais l’APK natif installé (b${info.apkVersionCode}) est plus ancien que b${info.remoteBuildNumber}. Téléchargez le nouvel APK ci-dessous.`,
+        };
+      }
       return {
         nextState: {
           syncedVersion: info.currentVersion,

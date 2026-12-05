@@ -8,6 +8,7 @@ import {
   Monitor,
   RefreshCw,
   SlidersHorizontal,
+  Smartphone,
   Trash2,
 } from 'lucide-react';
 import {
@@ -125,11 +126,14 @@ export const SettingsView = memo(function SettingsView({
               <span>Mises à jour de l’application</span>
               <span className="font-mono-tabular text-xs font-medium text-amber-300">
                 · v{githubUpdateInfo?.currentVersion || otaState.syncedVersion || '1.2.0'}
+                {githubUpdateInfo?.apkVersionCode ? ` (APK b${githubUpdateInfo.apkVersionCode})` : ''}
               </span>
             </div>
             <p className="text-xs text-zinc-400">
               {githubUpdateInfo?.updateAvailable && githubUpdateInfo.latestRelease
                 ? `Nouvelle version disponible sur GitHub : ${githubUpdateInfo.latestRelease.tagName}.`
+                : githubUpdateInfo?.apkUpdateAvailable && githubUpdateInfo.latestRelease
+                ? `Nouvel APK Android disponible (${githubUpdateInfo.latestRelease.tagName}) — installé : b${githubUpdateInfo.apkVersionCode}.`
                 : 'Les mises à jour sont vérifiées automatiquement sur GitHub.'}
             </p>
           </div>
@@ -154,19 +158,35 @@ export const SettingsView = memo(function SettingsView({
           </button>
         </div>
 
-        {githubUpdateInfo?.latestRelease?.exeAsset && (
-          <div className="hidden lg:flex flex-wrap items-center gap-2 pt-2 border-t border-white/6 text-xs">
-            <a
-              href={githubUpdateInfo.latestRelease.exeAsset.url}
-              target="_blank"
-              rel="noreferrer"
-              className="px-3 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 font-medium inline-flex items-center gap-1.5"
-            >
-              <Monitor className="w-3.5 h-3.5" />
-              <span>Installer Windows (.exe)</span>
-            </a>
+        {(githubUpdateInfo?.apkUpdateAvailable && githubUpdateInfo.latestRelease?.apkAsset) ||
+        githubUpdateInfo?.latestRelease?.exeAsset ? (
+          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/6 text-xs">
+            {githubUpdateInfo?.apkUpdateAvailable && githubUpdateInfo.latestRelease?.apkAsset && (
+              <a
+                href={githubUpdateInfo.latestRelease.apkAsset.url}
+                target="_blank"
+                rel="noreferrer"
+                className="px-3.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 font-semibold inline-flex items-center gap-1.5"
+              >
+                <Smartphone className="w-3.5 h-3.5" />
+                <span>
+                  Télécharger l’APK Android ({githubUpdateInfo.latestRelease.tagName})
+                </span>
+              </a>
+            )}
+            {githubUpdateInfo?.latestRelease?.exeAsset && (
+              <a
+                href={githubUpdateInfo.latestRelease.exeAsset.url}
+                target="_blank"
+                rel="noreferrer"
+                className="hidden lg:inline-flex px-3 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 font-medium items-center gap-1.5"
+              >
+                <Monitor className="w-3.5 h-3.5" />
+                <span>Installer Windows (.exe)</span>
+              </a>
+            )}
           </div>
-        )}
+        ) : null}
       </section>
 
       {/* Section 1: Home Display Customization */}

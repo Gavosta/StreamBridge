@@ -164,6 +164,9 @@ export interface GitHubUpdateInfo {
   currentBuildId: string;
   checkedAt: number;
   updateAvailable: boolean;
+  apkVersionCode?: number | null;
+  remoteBuildNumber?: number | null;
+  apkUpdateAvailable?: boolean;
   repoUrl: string;
   releasesUrl: string;
   latestRelease: {
