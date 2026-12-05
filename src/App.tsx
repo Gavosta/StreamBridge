@@ -1,7 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { TouchEvent as ReactTouchEvent } from 'react';
 import {
-  ChevronLeft,
   Download,
   Play,
   Plus,
@@ -84,24 +82,13 @@ export function App() {
   const [windowDragActive, setWindowDragActive] = useState(false);
   const [libraryAlphabetSort, setLibraryAlphabetSort] = useState<'title' | 'artist'>('title');
   const [playingPlaylistId, setPlayingPlaylistId] = useState<string | null>(null);
-  const [edgeBackOffset, setEdgeBackOffset] = useState(0);
 
   const mainScrollRef = useRef<HTMLElement | null>(null);
   const relinkInputRef = useRef<HTMLInputElement | null>(null);
   const navHistoryRef = useRef<Array<{ section: NavSection; playlistId: string | null }>>([]);
   const navStateRef = useRef({ activeSection, selectedPlaylistId });
   navStateRef.current = { activeSection, selectedPlaylistId };
-  const lateralSwipeRef = useRef<{
-    active: boolean;
-    fromEdge: boolean;
-    startX: number;
-    startY: number;
-  }>({
-    active: false,
-    fromEdge: false,
-    startX: 0,
-    startY: 0,
-  });
+  const ignorePopStateCountRef = useRef(0);
   const playerRef = useRef(player);
   playerRef.current = player;
 
@@ -175,6 +162,15 @@ export function App() {
       .filter((t): t is Track => Boolean(t));
   }, [selectedPlaylistId, activePlaylist, player.tracks, favoriteIdSet, player.offlineTracks, tracksById]);
 
+  const syncPopHistoryIfState = useCallback((stateKey: 'sbNav' | 'sbOverlay') => {
+    if (typeof window === 'undefined' || !window.history) return;
+    const st = window.history.state as Record<string, unknown> | null;
+    if (st && st[stateKey]) {
+      ignorePopStateCountRef.current += 1;
+      window.history.back();
+    }
+  }, []);
+
   const handleSelectSection = useCallback(
     (section: NavSection, playlistId?: string | null) => {
       const nextPlaylistId = playlistId ?? null;
@@ -184,6 +180,9 @@ export function App() {
           ...navHistoryRef.current.slice(-24),
           { section: cur.activeSection, playlistId: cur.selectedPlaylistId },
         ];
+        if (typeof window !== 'undefined' && window.history?.pushState) {
+          window.history.pushState({ sbNav: true }, '');
+        }
       }
       setActiveSection(section);
       setSelectedPlaylistId(nextPlaylistId);
@@ -191,168 +190,147 @@ export function App() {
     []
   );
 
-  const handleGoBack = useCallback(() => {
-    if (isPlaylistModalOpen) {
-      setIsPlaylistModalOpen(false);
-      return true;
-    }
-    if (transferModalOpen) {
-      setTransferModalOpen(false);
-      return true;
-    }
-    if (isProviderSheetOpen) {
-      setIsProviderSheetOpen(false);
-      return true;
-    }
-    if (isQueueOpen) {
-      setIsQueueOpen(false);
-      return true;
-    }
-    if (isNowPlayingOpen) {
-      setIsNowPlayingOpen(false);
-      return true;
-    }
-    const prev = navHistoryRef.current.pop();
-    if (prev) {
-      setActiveSection(prev.section);
-      setSelectedPlaylistId(prev.playlistId);
-      return true;
-    }
-    if (navStateRef.current.activeSection !== 'home' || navStateRef.current.selectedPlaylistId !== null) {
-      setActiveSection('home');
-      setSelectedPlaylistId(null);
-      return true;
-    }
-    return false;
-  }, [isPlaylistModalOpen, transferModalOpen, isProviderSheetOpen, isQueueOpen, isNowPlayingOpen]);
-
-  const canGoBack =
-    isPlaylistModalOpen ||
-    transferModalOpen ||
-    isProviderSheetOpen ||
-    isQueueOpen ||
-    isNowPlayingOpen ||
-    navHistoryRef.current.length > 0 ||
-    activeSection !== 'home' ||
-    selectedPlaylistId !== null;
-
-  const isInsideHorizontalScroller = (target: HTMLElement | null): boolean => {
-    let node: HTMLElement | null = target;
-    while (node && node !== document.body) {
+  const handleGoBack = useCallback(
+    (fromPopState = false) => {
+      if (isPlaylistModalOpen) {
+        setIsPlaylistModalOpen(false);
+        if (!fromPopState) syncPopHistoryIfState('sbOverlay');
+        return true;
+      }
+      if (transferModalOpen) {
+        setTransferModalOpen(false);
+        if (!fromPopState) syncPopHistoryIfState('sbOverlay');
+        return true;
+      }
+      if (isProviderSheetOpen) {
+        setIsProviderSheetOpen(false);
+        if (!fromPopState) syncPopHistoryIfState('sbOverlay');
+        return true;
+      }
+      if (isQueueOpen) {
+        setIsQueueOpen(false);
+        if (!fromPopState) syncPopHistoryIfState('sbOverlay');
+        return true;
+      }
+      if (isNowPlayingOpen) {
+        setIsNowPlayingOpen(false);
+        if (!fromPopState) syncPopHistoryIfState('sbOverlay');
+        return true;
+      }
+      const prev = navHistoryRef.current.pop();
+      if (prev) {
+        setActiveSection(prev.section);
+        setSelectedPlaylistId(prev.playlistId);
+        if (!fromPopState) syncPopHistoryIfState('sbNav');
+        return true;
+      }
       if (
-        node.tagName === 'INPUT' ||
-        node.tagName === 'TEXTAREA' ||
-        node.tagName === 'SELECT'
+        navStateRef.current.activeSection !== 'home' ||
+        navStateRef.current.selectedPlaylistId !== null
       ) {
+        setActiveSection('home');
+        setSelectedPlaylistId(null);
         return true;
       }
-      if (node.getAttribute('role') === 'navigation') {
-        return true;
-      }
-      const style = window.getComputedStyle(node);
-      if (
-        (style.overflowX === 'auto' || style.overflowX === 'scroll') &&
-        node.scrollWidth > node.clientWidth + 4
-      ) {
-        return true;
-      }
-      node = node.parentElement;
-    }
-    return false;
-  };
-
-  const handleRootTouchStart = useCallback(
-    (e: ReactTouchEvent<HTMLDivElement>) => {
-      if (e.touches.length !== 1 || !canGoBack) {
-        lateralSwipeRef.current.active = false;
-        return;
-      }
-      const t = e.touches[0];
-      const fromEdge = t.clientX <= 64;
-      const target = e.target as HTMLElement | null;
-      if (!fromEdge && isInsideHorizontalScroller(target)) {
-        lateralSwipeRef.current.active = false;
-        return;
-      }
-      if (fromEdge && target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) {
-        lateralSwipeRef.current.active = false;
-        return;
-      }
-      lateralSwipeRef.current = {
-        active: true,
-        fromEdge,
-        startX: t.clientX,
-        startY: t.clientY,
-      };
+      return false;
     },
-    [canGoBack]
+    [
+      isPlaylistModalOpen,
+      transferModalOpen,
+      isProviderSheetOpen,
+      isQueueOpen,
+      isNowPlayingOpen,
+      syncPopHistoryIfState,
+    ]
   );
 
-  const handleRootTouchMove = useCallback((e: ReactTouchEvent<HTMLDivElement>) => {
-    const sw = lateralSwipeRef.current;
-    if (!sw.active || e.touches.length !== 1) return;
-    const t = e.touches[0];
-    const dx = t.clientX - sw.startX;
-    const dy = t.clientY - sw.startY;
-    if (Math.abs(dy) > 36 && Math.abs(dy) > Math.abs(dx)) {
-      sw.active = false;
-      setEdgeBackOffset(0);
-      return;
-    }
-    if (sw.fromEdge && dx > 12 && dx > Math.abs(dy) * 1.2) {
-      setEdgeBackOffset(Math.min(72, dx * 0.7));
-    }
-  }, []);
+  const handleGoBackRef = useRef(handleGoBack);
+  handleGoBackRef.current = handleGoBack;
 
-  const handleRootTouchEnd = useCallback(
-    (e: ReactTouchEvent<HTMLDivElement>) => {
-      const sw = lateralSwipeRef.current;
-      if (!sw.active || e.changedTouches.length === 0) {
-        setEdgeBackOffset(0);
+  useEffect(() => {
+    const win = window as unknown as {
+      __streamBridgeHandleBack?: () => boolean;
+    };
+    win.__streamBridgeHandleBack = () => handleGoBackRef.current(false);
+
+    const onPopState = () => {
+      if (ignorePopStateCountRef.current > 0) {
+        ignorePopStateCountRef.current -= 1;
         return;
       }
-      const t = e.changedTouches[0];
-      const dx = t.clientX - sw.startX;
-      const dy = t.clientY - sw.startY;
-      sw.active = false;
-      setEdgeBackOffset(0);
-      const minDx = sw.fromEdge ? 60 : 95;
-      const ratio = sw.fromEdge ? 1.25 : 1.6;
-      if (dx > minDx && dx > Math.abs(dy) * ratio) {
-        handleGoBack();
+      handleGoBackRef.current(true);
+    };
+
+    window.addEventListener('popstate', onPopState);
+    return () => {
+      if (win.__streamBridgeHandleBack) {
+        delete win.__streamBridgeHandleBack;
       }
+      window.removeEventListener('popstate', onPopState);
+    };
+  }, []);
+
+  const pushOverlayHistory = useCallback(() => {
+    if (typeof window !== 'undefined' && window.history?.pushState) {
+      window.history.pushState({ sbOverlay: true }, '');
+    }
+  }, []);
+
+  const openProviderSheet = useCallback(
+    (provider?: ServerProviderId) => {
+      setInitialProvider(provider ?? null);
+      if (!isProviderSheetOpen) pushOverlayHistory();
+      setIsProviderSheetOpen(true);
     },
-    [handleGoBack]
+    [isProviderSheetOpen, pushOverlayHistory]
   );
 
-  const handleRootTouchCancel = useCallback(() => {
-    lateralSwipeRef.current.active = false;
-    setEdgeBackOffset(0);
-  }, []);
-
-  const openProviderSheet = useCallback((provider?: ServerProviderId) => {
-    setInitialProvider(provider ?? null);
-    setIsProviderSheetOpen(true);
-  }, []);
-
-  const openTransferModal = useCallback((tab: 'push' | 'export' | 'import' = 'push') => {
-    setTransferModalTab(tab);
-    setTransferModalOpen(true);
-  }, []);
+  const openTransferModal = useCallback(
+    (tab: 'push' | 'export' | 'import' = 'push') => {
+      setTransferModalTab(tab);
+      if (!transferModalOpen) pushOverlayHistory();
+      setTransferModalOpen(true);
+    },
+    [transferModalOpen, pushOverlayHistory]
+  );
 
   const handleOpenAddProviderDefault = useCallback(
     () => openProviderSheet(),
     [openProviderSheet]
   );
 
-  const handleOpenCreatePlaylist = useCallback(() => setIsPlaylistModalOpen(true), []);
+  const handleOpenCreatePlaylist = useCallback(() => {
+    if (!isPlaylistModalOpen) pushOverlayHistory();
+    setIsPlaylistModalOpen(true);
+  }, [isPlaylistModalOpen, pushOverlayHistory]);
   const handleRelinkFiles = useCallback(() => relinkInputRef.current?.click(), []);
   const handleConsumeInitialGenre = useCallback(() => setPendingSearchGenre(null), []);
-  const handleOpenNowPlaying = useCallback(() => setIsNowPlayingOpen(true), []);
-  const handleCloseNowPlaying = useCallback(() => setIsNowPlayingOpen(false), []);
-  const handleOpenQueue = useCallback(() => setIsQueueOpen(true), []);
-  const handleCloseQueue = useCallback(() => setIsQueueOpen(false), []);
-  const handleToggleQueue = useCallback(() => setIsQueueOpen((o) => !o), []);
+  const handleOpenNowPlaying = useCallback(() => {
+    if (!isNowPlayingOpen) pushOverlayHistory();
+    setIsNowPlayingOpen(true);
+  }, [isNowPlayingOpen, pushOverlayHistory]);
+  const handleCloseNowPlaying = useCallback(() => {
+    setIsNowPlayingOpen(false);
+    syncPopHistoryIfState('sbOverlay');
+  }, [syncPopHistoryIfState]);
+  const handleOpenQueue = useCallback(() => {
+    if (!isQueueOpen) pushOverlayHistory();
+    setIsQueueOpen(true);
+  }, [isQueueOpen, pushOverlayHistory]);
+  const handleCloseQueue = useCallback(() => {
+    setIsQueueOpen(false);
+    syncPopHistoryIfState('sbOverlay');
+  }, [syncPopHistoryIfState]);
+  const handleToggleQueue = useCallback(() => {
+    setIsQueueOpen((o) => {
+      if (!o) {
+        pushOverlayHistory();
+        return true;
+      }
+      syncPopHistoryIfState('sbOverlay');
+      return false;
+    });
+  }, [pushOverlayHistory, syncPopHistoryIfState]);
   const handleOpenEqualizer = useCallback(() => handleSelectSection('equalizer'), [handleSelectSection]);
 
   const handleChangeQuality = useCallback(
@@ -465,10 +443,6 @@ export function App() {
 
   return (
     <div
-      onTouchStart={handleRootTouchStart}
-      onTouchMove={handleRootTouchMove}
-      onTouchEnd={handleRootTouchEnd}
-      onTouchCancel={handleRootTouchCancel}
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes('Files')) {
           e.preventDefault();
@@ -489,14 +463,6 @@ export function App() {
       }}
       className="min-h-screen h-screen flex flex-col lg:flex-row bg-[#090A0D] text-zinc-100 overflow-hidden"
     >
-      {edgeBackOffset > 10 && (
-        <div
-          style={{ transform: `translate3d(${edgeBackOffset - 44}px, -50%, 0)` }}
-          className="fixed left-0 top-1/2 z-[60] pointer-events-none w-11 h-11 rounded-full bg-[#62ba00] text-[#090A0D] shadow-[0_6px_20px_rgba(98,186,0,0.5)] flex items-center justify-center"
-        >
-          <ChevronLeft className="w-6 h-6" />
-        </div>
-      )}
       <input
         ref={relinkInputRef}
         type="file"
@@ -552,8 +518,7 @@ export function App() {
               onChange={(e) => {
                 setSearchQuery(e.target.value);
                 if (activeSection !== 'library') {
-                  setActiveSection('library');
-                  setSelectedPlaylistId(null);
+                  handleSelectSection('library', null);
                 }
               }}
               placeholder="Rechercher titres, artistes, genres, année..."
@@ -614,7 +579,6 @@ export function App() {
                 onPlayTrack={handlePlayFromNonPlaylist}
                 onTogglePlayPause={handleTogglePlayPause}
                 onDownloadPlaylistOffline={handleDownloadPlaylistOffline}
-                onOpenAddProvider={handleOpenAddProviderDefault}
               />
             )}
 
@@ -770,6 +734,7 @@ export function App() {
                   githubUpdateInfo={player.githubUpdateInfo}
                   checkingOta={player.checkingOta}
                   applyingOta={player.applyingOta}
+                  otaFeedback={player.otaFeedback}
                   onChangeHomeSettings={player.setHomeSettings}
                   onChangeCacheOptions={player.setCacheOptions}
                   onChangeQuality={handleChangeQuality}
@@ -977,7 +942,10 @@ export function App() {
             initialProvider={initialProvider}
             preferredFormat={player.preferredFormat}
             preferredBitrate={player.preferredBitrate}
-            onClose={() => setIsProviderSheetOpen(false)}
+            onClose={() => {
+              setIsProviderSheetOpen(false);
+              syncPopHistoryIfState('sbOverlay');
+            }}
             onImportFiles={player.importLocalFiles}
             onAddRemoteUrl={player.addRemoteUrlTrack}
             onServerSynced={player.registerSyncedServer}
@@ -990,7 +958,10 @@ export function App() {
         <Suspense fallback={null}>
           <PlaylistModal
             isOpen={isPlaylistModalOpen}
-            onClose={() => setIsPlaylistModalOpen(false)}
+            onClose={() => {
+              setIsPlaylistModalOpen(false);
+              syncPopHistoryIfState('sbOverlay');
+            }}
             onCreate={(name, desc) => {
               const created = player.createPlaylist(name, desc);
               if (created) {
@@ -1011,7 +982,10 @@ export function App() {
             tracks={player.tracks}
             favoriteIds={player.favoriteIds}
             servers={player.servers}
-            onClose={() => setTransferModalOpen(false)}
+            onClose={() => {
+              setTransferModalOpen(false);
+              syncPopHistoryIfState('sbOverlay');
+            }}
             onPushToServer={player.pushPlaylistToConnectedServer}
             onDownloadExport={player.exportPlaylistAsFile}
             onImportPlaylistFile={player.importPlaylistFile}
@@ -1034,35 +1008,6 @@ export function App() {
             onClearQueue={player.clearQueue}
           />
         </Suspense>
-      )}
-
-      {player.toasts.length > 0 && (
-        <div
-          style={{ top: 'calc(var(--safe-top) + 0.75rem)' }}
-          className="fixed right-4 left-4 sm:left-auto z-50 flex flex-col gap-2 sm:max-w-sm"
-        >
-          {player.toasts.map((toast) => (
-            <div
-              key={toast.id}
-              className={`px-4 py-3 rounded-xl border shadow-xl text-xs font-medium flex items-center justify-between gap-3 ${
-                toast.tone === 'error'
-                  ? 'bg-red-950/95 border-red-500/40 text-red-100'
-                  : toast.tone === 'success'
-                  ? 'bg-[#151A22]/95 border-amber-500/40 text-zinc-100'
-                  : 'bg-[#151A22]/95 border-white/15 text-zinc-200'
-              }`}
-            >
-              <span>{toast.text}</span>
-              <button
-                onClick={() => player.dismissToast(toast.id)}
-                aria-label="Fermer la notification"
-                className="text-zinc-400 hover:text-white shrink-0"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          ))}
-        </div>
       )}
     </div>
   );

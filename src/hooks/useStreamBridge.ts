@@ -586,6 +586,10 @@ export function useStreamBridge() {
   const [githubUpdateInfo, setGithubUpdateInfo] = useState<GitHubUpdateInfo | null>(null);
   const [checkingOta, setCheckingOta] = useState(false);
   const [applyingOta, setApplyingOta] = useState(false);
+  const [otaFeedback, setOtaFeedback] = useState<{
+    text: string;
+    tone: 'info' | 'success' | 'error';
+  } | null>(null);
 
   // Hydrate offline IndexedDB status (audio, artwork, lyrics) on mount
   useEffect(() => {
@@ -770,12 +774,8 @@ export function useStreamBridge() {
     [tracksById, currentTrackId]
   );
 
-  const pushToast = useCallback((text: string, tone: ToastMessage['tone'] = 'info') => {
-    const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    setToasts((prev) => [...prev.slice(-2), { id, text, tone }]);
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((item) => item.id !== id));
-    }, 3800);
+  const pushToast = useCallback((_text: string, _tone: ToastMessage['tone'] = 'info') => {
+    // Floating toast popups disabled globally
   }, []);
 
   const dismissToast = useCallback((id: string) => {
@@ -2782,71 +2782,73 @@ export function useStreamBridge() {
         const info = await fetchGitHubUpdates(githubRepo);
         setGithubUpdateInfo(info);
         if (!silent) {
-          pushToast(
-            info.updateAvailable
+          setOtaFeedback({
+            text: info.updateAvailable
               ? `Mise à jour GitHub disponible (${info.latestRelease?.tagName}).`
               : info.apkUpdateAvailable
               ? `Nouvel APK Android disponible (${info.latestRelease?.tagName}).`
               : `Application à jour (${info.latestRelease?.tagName || `v${info.currentVersion}`}).`,
-            info.updateAvailable || info.apkUpdateAvailable ? 'success' : 'info'
-          );
+            tone: info.updateAvailable || info.apkUpdateAvailable ? 'success' : 'info',
+          });
         }
         return info;
       } catch (err) {
         if (!silent) {
-          pushToast(
-            err instanceof Error ? err.message : 'Erreur vérification GitHub.',
-            'error'
-          );
+          setOtaFeedback({
+            text: err instanceof Error ? err.message : 'Erreur vérification GitHub.',
+            tone: 'error',
+          });
         }
         return null;
       } finally {
         setCheckingOta(false);
       }
     },
-    [githubRepo, pushToast]
+    [githubRepo]
   );
 
   const applyGitHubOta = useCallback(async () => {
     if (applyingOtaRef.current) return;
     applyingOtaRef.current = true;
     setApplyingOta(true);
+    setOtaFeedback(null);
     try {
       const info = await fetchGitHubUpdates(githubRepo);
       setGithubUpdateInfo(info);
       const result = await applyInAppOtaUpdate(info);
       setOtaState(result.nextState);
-      pushToast(result.message, result.tone);
+      setOtaFeedback({ text: result.message, tone: result.tone });
     } catch (err) {
-      pushToast(
-        err instanceof Error ? err.message : 'Échec de mise à jour de l’application.',
-        'error'
-      );
+      setOtaFeedback({
+        text: err instanceof Error ? err.message : 'Échec de mise à jour de l’application.',
+        tone: 'error',
+      });
     } finally {
       applyingOtaRef.current = false;
       setApplyingOta(false);
     }
-  }, [githubRepo, pushToast]);
+  }, [githubRepo]);
 
   const installAndroidApk = useCallback(async () => {
     if (applyingOtaRef.current) return;
     applyingOtaRef.current = true;
     setApplyingOta(true);
+    setOtaFeedback(null);
     try {
       const info = await fetchGitHubUpdates(githubRepo);
       setGithubUpdateInfo(info);
       const res = await triggerAndroidApkInstall(info);
-      pushToast(res.message, 'success');
+      setOtaFeedback({ text: res.message, tone: 'success' });
     } catch (err) {
-      pushToast(
-        err instanceof Error ? err.message : 'Impossible de télécharger ou installer l’APK.',
-        'error'
-      );
+      setOtaFeedback({
+        text: err instanceof Error ? err.message : 'Impossible de télécharger ou installer l’APK.',
+        tone: 'error',
+      });
     } finally {
       applyingOtaRef.current = false;
       setApplyingOta(false);
     }
-  }, [githubRepo, pushToast]);
+  }, [githubRepo]);
 
   useEffect(() => {
     if (!otaAutoCheck) return;
@@ -3270,6 +3272,7 @@ export function useStreamBridge() {
     githubUpdateInfo,
     checkingOta,
     applyingOta,
+    otaFeedback,
     setPreferredFormat,
     setPreferredBitrate,
     setCacheOptions,

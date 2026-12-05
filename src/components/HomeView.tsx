@@ -5,7 +5,6 @@ import {
   Download,
   Heart,
   Play,
-  Plus,
   Server,
   Settings,
   Shuffle,
@@ -48,7 +47,6 @@ interface HomeViewProps {
   ) => void;
   onTogglePlayPause: () => void;
   onDownloadPlaylistOffline: (playlistId: string) => void;
-  onOpenAddProvider: () => void;
 }
 
 function isSourceCollectionPlaylist(pl: Playlist): boolean {
@@ -79,7 +77,6 @@ export const HomeView = memo(function HomeView({
   onPlayTrack,
   onTogglePlayPause,
   onDownloadPlaylistOffline,
-  onOpenAddProvider,
 }: HomeViewProps) {
   const [showQualityMenu, setShowQualityMenu] = useState(false);
   const [artistShuffleSeed, setArtistShuffleSeed] = useState(() => Date.now());
@@ -280,30 +277,12 @@ export const HomeView = memo(function HomeView({
 
           {/* Mobile-only quick controls */}
           <button
-            onClick={() => onSelectSection('equalizer')}
-            aria-label="Ouvrir l'égaliseur"
-            title="Égaliseur"
-            className="lg:hidden min-h-[38px] min-w-[38px] rounded-xl bg-white/[0.07] hover:bg-white/[0.12] text-zinc-200 flex items-center justify-center transition-colors"
-          >
-            <SlidersHorizontal className="w-4 h-4 text-amber-400" />
-          </button>
-
-          <button
             onClick={() => onSelectSection('settings')}
             aria-label="Paramètres"
             title="Paramètres"
             className="lg:hidden min-h-[38px] min-w-[38px] rounded-xl bg-white/[0.07] hover:bg-white/[0.12] text-zinc-200 flex items-center justify-center transition-colors"
           >
             <Settings className="w-4 h-4" />
-          </button>
-
-          <button
-            onClick={onOpenAddProvider}
-            aria-label="Ajouter un fournisseur"
-            className="lg:hidden min-h-[38px] min-w-[38px] sm:px-3.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
-          >
-            <Plus className="w-4 h-4 stroke-[2.5]" />
-            <span className="hidden sm:inline">Connecter</span>
           </button>
 
           {showQualityMenu && (

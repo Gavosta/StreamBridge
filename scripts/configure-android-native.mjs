@@ -44,6 +44,7 @@ import android.content.pm.PackageInfo;
 import android.os.Build;
 import android.os.Bundle;
 import android.webkit.WebView;
+import androidx.activity.OnBackPressedCallback;
 import com.getcapacitor.BridgeActivity;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -248,6 +249,32 @@ public class MainActivity extends BridgeActivity {
     ensureValidOtaBundleBeforeBridgeInit();
     registerPlugin(MediaVolumePlugin.class);
     super.onCreate(savedInstanceState);
+
+    getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+      @Override
+      public void handleOnBackPressed() {
+        if (getBridge() != null && getBridge().getWebView() != null) {
+          final WebView wv = getBridge().getWebView();
+          wv.evaluateJavascript(
+            "(function(){try{return window.__streamBridgeHandleBack ? Boolean(window.__streamBridgeHandleBack()) : false;}catch(e){return false;}})()",
+            value -> {
+              if ("true".equals(value)) {
+                return;
+              }
+              runOnUiThread(() -> {
+                setEnabled(false);
+                getOnBackPressedDispatcher().onBackPressed();
+                setEnabled(true);
+              });
+            }
+          );
+        } else {
+          setEnabled(false);
+          getOnBackPressedDispatcher().onBackPressed();
+          setEnabled(true);
+        }
+      }
+    });
   }
 
   private void keepWebViewAliveIfNeeded() {

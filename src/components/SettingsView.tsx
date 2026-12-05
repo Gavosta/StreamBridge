@@ -32,6 +32,7 @@ interface SettingsViewProps {
   githubUpdateInfo: GitHubUpdateInfo | null;
   checkingOta?: boolean;
   applyingOta: boolean;
+  otaFeedback?: { text: string; tone: 'info' | 'success' | 'error' } | null;
   onChangeHomeSettings: (next: HomeDisplaySettings) => void;
   onChangeCacheOptions: (next: CacheOptions) => void;
   onChangeQuality: (format: AudioQualityFormat, bitrate: AudioBitrate) => void;
@@ -89,6 +90,7 @@ export const SettingsView = memo(function SettingsView({
   githubUpdateInfo,
   checkingOta = false,
   applyingOta,
+  otaFeedback = null,
   onChangeHomeSettings,
   onChangeCacheOptions,
   onChangeQuality,
@@ -148,6 +150,19 @@ export const SettingsView = memo(function SettingsView({
                 ? `Dernière version GitHub : ${githubUpdateInfo.latestRelease.tagName}.`
                 : 'Les mises à jour sont vérifiées automatiquement sur GitHub.'}
             </p>
+            {otaFeedback && (
+              <p
+                className={`text-xs font-medium ${
+                  otaFeedback.tone === 'error'
+                    ? 'text-red-400'
+                    : otaFeedback.tone === 'success'
+                    ? 'text-emerald-400'
+                    : 'text-amber-300'
+                }`}
+              >
+                {otaFeedback.text}
+              </p>
+            )}
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
