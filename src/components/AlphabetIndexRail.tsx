@@ -3,12 +3,14 @@ import { memo, useCallback, useRef, useState } from 'react';
 interface AlphabetIndexRailProps {
   letters: string[];
   activeLetter: string | null;
+  contained?: boolean;
   onSelectLetter: (letter: string, smooth?: boolean) => void;
 }
 
 export const AlphabetIndexRail = memo(function AlphabetIndexRail({
   letters,
   activeLetter,
+  contained = false,
   onSelectLetter,
 }: AlphabetIndexRailProps) {
   const railRef = useRef<HTMLDivElement | null>(null);
@@ -34,10 +36,12 @@ export const AlphabetIndexRail = memo(function AlphabetIndexRail({
 
   return (
     <div
-      style={{
-        top: 'calc(50% - 1.5rem)',
-      }}
-      className="fixed right-2 sm:right-5 -translate-y-1/2 z-20 flex items-center gap-2.5 pointer-events-none"
+      style={contained ? undefined : { top: 'calc(50% - 1.5rem)' }}
+      className={
+        contained
+          ? 'absolute right-0 top-1/2 -translate-y-1/2 z-20 max-h-full flex items-center gap-2 pointer-events-none'
+          : 'fixed right-2 sm:right-5 -translate-y-1/2 z-20 flex items-center gap-2.5 pointer-events-none'
+      }
     >
       {scrubbing && activeLetter && (
         <div className="w-11 h-11 rounded-2xl bg-[#14181E]/95 border border-[#92d813]/75 shadow-[0_0_20px_rgba(146,216,19,0.45)] flex items-center justify-center font-display text-lg font-bold text-white">
@@ -67,7 +71,9 @@ export const AlphabetIndexRail = memo(function AlphabetIndexRail({
           setScrubbing(false);
         }}
         onPointerCancel={() => setScrubbing(false)}
-        className="pointer-events-auto touch-none select-none max-h-[calc(100vh-14rem)] overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden rounded-full px-1.5 py-2.5 bg-gradient-to-b from-[#2A2F36]/95 via-[#171A20]/95 to-[#101216]/95 border border-white/15 shadow-[0_14px_34px_rgba(0,0,0,0.72),inset_0_1px_0_rgba(255,255,255,0.18)] backdrop-blur-md flex flex-col items-center gap-0.5 cursor-ns-resize"
+        className={`pointer-events-auto touch-none select-none ${
+          contained ? 'max-h-full' : 'max-h-[calc(100vh-14rem)]'
+        } overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden rounded-full px-1 py-2 bg-gradient-to-b from-[#2A2F36]/95 via-[#171A20]/95 to-[#101216]/95 border border-white/15 shadow-[0_14px_34px_rgba(0,0,0,0.72),inset_0_1px_0_rgba(255,255,255,0.18)] backdrop-blur-md flex flex-col items-center gap-0.5 cursor-ns-resize`}
       >
         {letters.map((letter) => {
           const isActive = activeLetter === letter;

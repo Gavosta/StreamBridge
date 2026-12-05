@@ -37,6 +37,7 @@ interface ServersViewProps {
   onResyncServer: (serverId: string) => Promise<{ ok: boolean; needsReconnect?: boolean }>;
   onRemoveServer: (serverId: string, mode?: ServerRemoveMode) => void;
   onDownloadPlaylistOffline: (playlistId: string) => void;
+  onDownloadServerOffline: (serverId: string) => void;
   onClearOfflineCache: () => void;
 }
 
@@ -55,6 +56,7 @@ export const ServersView = memo(function ServersView({
   onResyncServer,
   onRemoveServer,
   onDownloadPlaylistOffline,
+  onDownloadServerOffline,
   onClearOfflineCache,
 }: ServersViewProps) {
   const [confirmServerId, setConfirmServerId] = useState<string | null>(null);
@@ -247,12 +249,12 @@ export const ServersView = memo(function ServersView({
         ) : (
           <div className="space-y-3">
             {servers.map((srv) => {
-              const srvPlaylists = playlists.filter((p) => p.serverId === srv.id);
               const stats = serverStatsMap[srv.id];
               const isConfirming = confirmServerId === srv.id;
               const isSyncing = Boolean(syncingServerIds[srv.id]);
               const liveTracks = stats?.trackCount ?? srv.trackCount;
               const livePlaylists = stats?.playlistCount ?? srv.playlistCount;
+              const allCached = Boolean(liveTracks > 0 && stats && stats.cachedAudio >= liveTracks);
               const hasAnyCache = Boolean(
                 stats && (stats.cachedAudio > 0 || stats.cachedLyrics > 0 || stats.cachedArtwork > 0)
               );
@@ -317,13 +319,21 @@ export const ServersView = memo(function ServersView({
                         <span>{isSyncing ? 'Mise à jour...' : 'Mettre à jour'}</span>
                       </button>
 
-                      {srvPlaylists[0] && (
+                      {liveTracks > 0 && (
                         <button
-                          onClick={() => void onDownloadPlaylistOffline(srvPlaylists[0].id)}
-                          className="px-3 py-2 rounded-xl bg-white/8 hover:bg-white/14 text-xs font-medium text-zinc-100 flex items-center gap-1.5"
+                          onClick={() => void onDownloadServerOffline(srv.id)}
+                          className={`px-3 py-2 rounded-xl text-xs font-medium flex items-center gap-1.5 transition-colors ${
+                            allCached
+                              ? 'bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/20'
+                              : 'bg-white/8 hover:bg-white/14 text-zinc-100'
+                          }`}
                         >
-                          <Download className="w-3.5 h-3.5 text-amber-400" />
-                          <span>Mettre hors ligne</span>
+                          <Download
+                            className={`w-3.5 h-3.5 ${
+                              allCached ? 'text-emerald-400' : 'text-amber-400'
+                            }`}
+                          />
+                          <span>{allCached ? 'Tout hors ligne' : 'Mettre hors ligne'}</span>
                         </button>
                       )}
 

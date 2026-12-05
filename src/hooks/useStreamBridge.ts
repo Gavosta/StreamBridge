@@ -1104,53 +1104,105 @@ export function useStreamBridge() {
 
   const batchDownloadOffline = useCallback(
     async (trackIds: string[]) => {
-      const targets = tracks.filter((t) => trackIds.includes(t.id) && !t.isLive);
+      const targetIdSet = new Set(trackIds);
+      const targets = stateRef.current.tracks.filter(
+        (t) => targetIdSet.has(t.id) && !t.isLive
+      );
       if (targets.length === 0) {
         pushToast('Aucun titre compatible sélectionné pour le cache hors ligne.', 'info');
         return;
       }
       pushToast(`Mise en cache hors ligne (${targets.length} titre(s) · 320 kbps)...`, 'info');
+
       let okCount = 0;
-      for (const tr of targets) {
-        setDownloadingIds((prev) => ({ ...prev, [tr.id]: true }));
-        try {
-          const res = await cacheTrackForOffline(tr, preferredFormat, {
-            ...cacheOptions,
-            enforce320Kbps: true,
-          });
-          okCount++;
+      let cursor = 0;
+      const pendingUpdates = new Map<
+        string,
+        {
+          isOffline: boolean;
+          offlineSizeBytes?: number;
+          bitrate?: string;
+          artworkUrl?: string;
+          hasCachedArtwork?: boolean;
+          lyrics?: string;
+          hasCachedLyrics?: boolean;
+        }
+      >();
+      const finishedIds = new Set<string>();
+
+      const flushBatch = () => {
+        if (pendingUpdates.size > 0) {
+          const snapshot = new Map(pendingUpdates);
+          pendingUpdates.clear();
           setTracks((prev) =>
-            prev.map((t) =>
-              t.id === tr.id
-                ? {
-                    ...t,
-                    isOffline: cacheOptions.cacheAudio ? true : t.isOffline,
-                    offlineSizeBytes: cacheOptions.cacheAudio ? res.sizeBytes : t.offlineSizeBytes,
-                    bitrate: cacheOptions.cacheAudio ? '320 kbps' : t.bitrate,
-                    artworkUrl: res.cachedArtworkUrl || t.artworkUrl,
-                    hasCachedArtwork: Boolean(res.cachedArtworkUrl) || t.hasCachedArtwork,
-                    lyrics: res.cachedLyrics || t.lyrics,
-                    hasCachedLyrics: Boolean(res.cachedLyrics) || t.hasCachedLyrics,
-                  }
-                : t
-            )
+            prev.map((t) => {
+              const upd = snapshot.get(t.id);
+              if (!upd) return t;
+              return {
+                ...t,
+                isOffline: upd.isOffline ? true : t.isOffline,
+                offlineSizeBytes: upd.offlineSizeBytes ?? t.offlineSizeBytes,
+                bitrate: upd.bitrate ?? t.bitrate,
+                artworkUrl: upd.artworkUrl || t.artworkUrl,
+                hasCachedArtwork: Boolean(upd.hasCachedArtwork) || t.hasCachedArtwork,
+                lyrics: upd.lyrics || t.lyrics,
+                hasCachedLyrics: Boolean(upd.hasCachedLyrics) || t.hasCachedLyrics,
+              };
+            })
           );
-        } catch {
-          // Continue remaining
-        } finally {
+        }
+        if (finishedIds.size > 0) {
+          const doneIds = Array.from(finishedIds);
+          finishedIds.clear();
           setDownloadingIds((prev) => {
             const next = { ...prev };
-            delete next[tr.id];
+            for (const id of doneIds) delete next[id];
             return next;
           });
         }
-      }
+      };
+
+      const workerCount = Math.min(3, targets.length);
+      const workers = Array.from({ length: workerCount }, async () => {
+        while (cursor < targets.length) {
+          const tr = targets[cursor++];
+          if (!tr) break;
+          setDownloadingIds((prev) => ({ ...prev, [tr.id]: true }));
+          try {
+            const res = await cacheTrackForOffline(tr, preferredFormat, {
+              ...cacheOptions,
+              enforce320Kbps: true,
+            });
+            okCount++;
+            pendingUpdates.set(tr.id, {
+              isOffline: cacheOptions.cacheAudio,
+              offlineSizeBytes: cacheOptions.cacheAudio ? res.sizeBytes : undefined,
+              bitrate: cacheOptions.cacheAudio ? '320 kbps' : undefined,
+              artworkUrl: res.cachedArtworkUrl,
+              hasCachedArtwork: Boolean(res.cachedArtworkUrl),
+              lyrics: res.cachedLyrics,
+              hasCachedLyrics: Boolean(res.cachedLyrics),
+            });
+          } catch {
+            // Continue remaining
+          } finally {
+            finishedIds.add(tr.id);
+            if (pendingUpdates.size >= 8 || finishedIds.size >= 8) {
+              flushBatch();
+            }
+          }
+        }
+      });
+
+      await Promise.all(workers);
+      flushBatch();
+
       pushToast(
         `${okCount}/${targets.length} titre(s) mis en cache (320 kbps + paroles/images).`,
         okCount > 0 ? 'success' : 'error'
       );
     },
-    [tracks, cacheOptions, preferredFormat, pushToast]
+    [cacheOptions, preferredFormat, pushToast]
   );
 
   const batchRemoveOffline = useCallback(
@@ -1218,6 +1270,61 @@ export function useStreamBridge() {
       await batchDownloadOffline(targetIds);
     },
     [tracks, playlists, favoriteIds, batchDownloadOffline, pushToast]
+  );
+
+  const downloadServerOffline = useCallback(
+    async (serverId: string) => {
+      const { tracks: allTracks, playlists: allPlaylists, servers: allServers } = stateRef.current;
+      const targetServer = allServers.find((s) => s.id === serverId);
+      if (!targetServer) {
+        pushToast('Serveur introuvable.', 'error');
+        return;
+      }
+
+      const otherSameProvider = allServers.some(
+        (s) => s.id !== serverId && s.provider === targetServer.provider
+      );
+      const srvPlaylists = allPlaylists.filter(
+        (p) =>
+          p.serverId === serverId ||
+          (!otherSameProvider &&
+            p.sourceProvider === targetServer.provider &&
+            (!p.serverId || !allServers.some((s) => s.id === p.serverId)))
+      );
+      const srvPlaylistTrackIds = new Set(srvPlaylists.flatMap((p) => p.trackIds));
+
+      const srvTracks = allTracks.filter(
+        (t) =>
+          !t.isLive &&
+          (t.serverId === serverId ||
+            srvPlaylistTrackIds.has(t.id) ||
+            (!otherSameProvider &&
+              t.sourceType === targetServer.provider &&
+              (!t.serverId || !allServers.some((s) => s.id === t.serverId))))
+      );
+
+      if (srvTracks.length === 0) {
+        pushToast(`Aucun média synchronisé sur "${targetServer.name}".`, 'info');
+        return;
+      }
+
+      const targetIds = srvTracks
+        .filter((t) =>
+          cacheOptions.cacheAudio
+            ? !t.isOffline
+            : (cacheOptions.cacheLyrics && !t.hasCachedLyrics) ||
+              (cacheOptions.cacheArtwork && !t.hasCachedArtwork)
+        )
+        .map((t) => t.id);
+
+      if (targetIds.length === 0) {
+        pushToast(`Tous les médias de "${targetServer.name}" sont déjà en cache hors ligne.`, 'info');
+        return;
+      }
+
+      await batchDownloadOffline(targetIds);
+    },
+    [cacheOptions, batchDownloadOffline, pushToast]
   );
 
   const clearOfflineCache = useCallback(async () => {
@@ -1800,6 +1907,7 @@ export function useStreamBridge() {
         connectionId: srv.connectionId || srv.id,
         playlistName: pl.name,
         tracks: plTracks,
+        server: srv,
       });
       pushToast(res.message, 'success');
       return true;
@@ -2199,6 +2307,7 @@ export function useStreamBridge() {
     batchRemoveOffline,
     removeTrackOffline,
     downloadPlaylistOffline,
+    downloadServerOffline,
     clearOfflineCache,
     updateTrackLyrics,
     fetchTrackLyrics,

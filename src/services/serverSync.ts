@@ -1,4 +1,4 @@
-import { AudioBitrate, AudioQualityFormat, Playlist, Track } from '../types/audio';
+import { AudioBitrate, AudioQualityFormat, Playlist, ServerConnection, Track } from '../types/audio';
 
 export interface PlexPinSession {
   id: number;
@@ -1396,11 +1396,231 @@ export function downloadTextFile(filename: string, content: string, mime = 'text
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+async function pushPlaylistDirect(params: {
+  server: ServerConnection;
+  playlistName: string;
+  tracks: Track[];
+}): Promise<{ ok: boolean; pushedCount: number; message: string }> {
+  const { server, playlistName } = params;
+  const tracks = params.tracks.slice(0, 250);
+  const cleanBase = server.serverUrl.trim().replace(/\/$/, '');
+  const cfg = server.syncConfig || {};
+
+  if (server.provider === 'plex') {
+    if (!cleanBase || !cfg.authToken) {
+      throw new Error(
+        'Jeton Plex manquant. Reconnectez ce serveur Plex pour envoyer des playlists depuis mobile.'
+      );
+    }
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+      'X-Plex-Token': cfg.authToken,
+      'X-Plex-Client-Identifier': cfg.clientId || 'streambridge-mobile',
+    };
+    const rootRes = await fetch(`${cleanBase}/`, { headers });
+    if (!rootRes.ok) {
+      throw new Error(`Impossible de joindre le serveur Plex (HTTP ${rootRes.status}).`);
+    }
+    const rootInfo = (await rootRes.json()) as {
+      MediaContainer?: { machineIdentifier?: string };
+    };
+    const machineId = rootInfo.MediaContainer?.machineIdentifier;
+    if (!machineId) {
+      throw new Error('Identifiant machine Plex introuvable.');
+    }
+
+    const ratingKeys: string[] = [];
+    for (const tr of tracks) {
+      if (tr.externalId && /^\d+$/.test(String(tr.externalId))) {
+        ratingKeys.push(String(tr.externalId));
+        continue;
+      }
+      if (tr.title) {
+        try {
+          const searchRes = await fetch(
+            `${cleanBase}/search?query=${encodeURIComponent(tr.title)}&type=10`,
+            { headers }
+          );
+          if (searchRes.ok) {
+            const searchJson = (await searchRes.json()) as {
+              MediaContainer?: { Metadata?: Array<{ ratingKey?: string }> };
+            };
+            const candidate = searchJson.MediaContainer?.Metadata?.[0];
+            if (candidate?.ratingKey) {
+              ratingKeys.push(String(candidate.ratingKey));
+            }
+          }
+        } catch {
+          // Skip unsearchable item
+        }
+      }
+    }
+
+    if (ratingKeys.length === 0) {
+      throw new Error(
+        'Aucun titre correspondant trouvé dans la bibliothèque Plex. Exportez en .m3u8 ou synchronisez d’abord les titres Plex.'
+      );
+    }
+
+    const plexUri = `server://${machineId}/com.plexapp.plugins.library/library/metadata/${ratingKeys.join(',')}`;
+    const createUrl = `${cleanBase}/playlists?type=audio&title=${encodeURIComponent(
+      playlistName
+    )}&smart=0&uri=${encodeURIComponent(plexUri)}`;
+    const createRes = await fetch(createUrl, { method: 'POST', headers });
+    if (!createRes.ok) {
+      throw new Error(`Création de playlist Plex refusée (HTTP ${createRes.status}).`);
+    }
+    return {
+      ok: true,
+      pushedCount: ratingKeys.length,
+      message: `Playlist "${playlistName}" synchronisée vers Plex (${ratingKeys.length} titre(s)).`,
+    };
+  }
+
+  if (server.provider === 'kodi') {
+    const rpcUrl = cleanBase.endsWith('/jsonrpc') ? cleanBase : `${cleanBase}/jsonrpc`;
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    };
+    if (cfg.username || cfg.password) {
+      headers.Authorization = `Basic ${btoa(`${cfg.username || ''}:${cfg.password || ''}`)}`;
+    }
+    const clearRes = await fetch(rpcUrl, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        method: 'Playlist.Clear',
+        params: { playlistid: 0 },
+        id: 11,
+      }),
+    });
+    if (!clearRes.ok) {
+      throw new Error(`Kodi HTTP ${clearRes.status}`);
+    }
+    let pushedCount = 0;
+    for (const tr of tracks) {
+      let item: Record<string, unknown> | null = null;
+      if (tr.externalId && /^\d+$/.test(String(tr.externalId))) {
+        item = { songid: Number(tr.externalId) };
+      } else if (tr.streamUrl && /^https?:\/\//i.test(tr.streamUrl)) {
+        item = { file: tr.streamUrl };
+      }
+      if (item) {
+        const addRes = await fetch(rpcUrl, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            method: 'Playlist.Add',
+            params: { playlistid: 0, item },
+            id: 12 + pushedCount,
+          }),
+        });
+        if (addRes.ok) pushedCount++;
+      }
+    }
+    return {
+      ok: true,
+      pushedCount,
+      message: `Playlist "${playlistName}" envoyée vers Kodi (${pushedCount} titre(s)).`,
+    };
+  }
+
+  if (server.provider === 'subsonic') {
+    if (!cleanBase || !cfg.username || !cfg.password) {
+      throw new Error('Identifiants Subsonic manquants pour l’envoi direct.');
+    }
+    const buildSubUrl = (endpoint: string, pairs: Array<[string, string]>) => {
+      const u = new URL(`${cleanBase}/rest/${endpoint}`);
+      u.searchParams.set('u', cfg.username!);
+      u.searchParams.set('p', cfg.password!);
+      u.searchParams.set('v', '1.16.1');
+      u.searchParams.set('c', 'StreamBridge');
+      u.searchParams.set('f', 'json');
+      for (const [k, v] of pairs) u.searchParams.append(k, v);
+      return u.toString();
+    };
+
+    const songIds: string[] = [];
+    for (const tr of tracks) {
+      if (tr.externalId) {
+        songIds.push(String(tr.externalId));
+      } else if (tr.title) {
+        try {
+          const sRes = await fetch(
+            buildSubUrl('search3.view', [['query', tr.title], ['songCount', '1']])
+          );
+          if (sRes.ok) {
+            const sJson = (await sRes.json()) as {
+              'subsonic-response'?: { searchResult3?: { song?: Array<{ id: string }> } };
+            };
+            const sid = sJson['subsonic-response']?.searchResult3?.song?.[0]?.id;
+            if (sid) songIds.push(sid);
+          }
+        } catch {
+          // Skip
+        }
+      }
+    }
+    if (songIds.length === 0) {
+      throw new Error('Aucun morceau correspondant trouvé sur Subsonic.');
+    }
+    const pairs: Array<[string, string]> = [['name', playlistName]];
+    for (const id of songIds) pairs.push(['songId', id]);
+    const createRes = await fetch(buildSubUrl('createPlaylist.view', pairs));
+    if (!createRes.ok) throw new Error(`Subsonic HTTP ${createRes.status}`);
+    return {
+      ok: true,
+      pushedCount: songIds.length,
+      message: `Playlist "${playlistName}" créée sur Subsonic (${songIds.length} titre(s)).`,
+    };
+  }
+
+  if (server.provider === 'amazon' && cleanBase) {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (cfg.token) headers.Authorization = `Bearer ${cfg.token}`;
+    const res = await fetch(`${cleanBase}/playlists`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        name: playlistName,
+        tracks: tracks.map((t) => ({
+          title: t.title,
+          artist: t.artist,
+          album: t.album,
+          streamUrl: t.streamUrl,
+        })),
+      }),
+    });
+    if (!res.ok) throw new Error(`Amazon Bridge HTTP ${res.status}`);
+    return {
+      ok: true,
+      pushedCount: tracks.length,
+      message: `Playlist "${playlistName}" exportée vers le serveur Bridge Amazon Music.`,
+    };
+  }
+
+  throw new Error(
+    'L’export direct vers serveur nécessite le proxy Web/Windows. Utilisez l’export .m3u8 ou .json sur mobile.'
+  );
+}
+
 export async function pushPlaylistToServer(params: {
   connectionId: string;
   playlistName: string;
   tracks: Track[];
+  server?: ServerConnection;
 }): Promise<{ ok: boolean; pushedCount: number; message: string }> {
+  if (params.server?.connectionMode === 'browser') {
+    return await pushPlaylistDirect({
+      server: params.server,
+      playlistName: params.playlistName,
+      tracks: params.tracks,
+    });
+  }
+
   const backend = await tryBackendJson<{ ok: boolean; pushedCount: number; message: string }>(
     '/api/servers/export-playlist',
     {
@@ -1420,11 +1640,25 @@ export async function pushPlaylistToServer(params: {
     }
   );
   if (!backend.available) {
+    if (params.server) {
+      return await pushPlaylistDirect({
+        server: params.server,
+        playlistName: params.playlistName,
+        tracks: params.tracks,
+      });
+    }
     throw new Error(
       'L’export direct vers serveur nécessite le proxy Web/Windows. Utilisez l’export .m3u8 ou .json sur mobile.'
     );
   }
   if (!backend.ok || !backend.data) {
+    if (params.server && backend.error?.includes('expirée')) {
+      return await pushPlaylistDirect({
+        server: params.server,
+        playlistName: params.playlistName,
+        tracks: params.tracks,
+      });
+    }
     throw new Error(backend.error || 'Échec de l’export vers le serveur.');
   }
   return backend.data;

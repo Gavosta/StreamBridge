@@ -244,6 +244,10 @@ export function App() {
     void playerRef.current.downloadPlaylistOffline(id);
   }, []);
 
+  const handleDownloadServerOffline = useCallback((id: string) => {
+    void playerRef.current.downloadServerOffline(id);
+  }, []);
+
   const handleClearOfflineCache = useCallback(() => {
     void playerRef.current.clearOfflineCache();
   }, []);
@@ -380,9 +384,19 @@ export function App() {
         {/* Scrollable Content Viewport */}
         <main
           ref={mainScrollRef}
-          className="flex-1 overflow-y-auto px-4 sm:px-8 pt-4 sm:pt-6 pb-[calc(9.5rem+var(--safe-bottom))] lg:pb-28"
+          className={
+            activeSection === 'library'
+              ? 'flex-1 overflow-hidden flex flex-col px-4 sm:px-8 pt-4 sm:pt-5 pb-[calc(126px+var(--safe-bottom))] lg:pb-24'
+              : 'flex-1 overflow-y-auto px-4 sm:px-8 pt-4 sm:pt-6 pb-[calc(9.5rem+var(--safe-bottom))] lg:pb-28'
+          }
         >
-          <div className="max-w-6xl mx-auto">
+          <div
+            className={
+              activeSection === 'library'
+                ? 'w-full max-w-6xl mx-auto flex-1 min-h-0 flex flex-col'
+                : 'max-w-6xl mx-auto'
+            }
+          >
             {activeSection === 'home' && (
               <HomeView
                 tracks={player.tracks}
@@ -435,68 +449,70 @@ export function App() {
             )}
 
             {activeSection === 'library' && (
-              <div className="space-y-5">
-                <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
-                  <div>
-                    <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
-                      Bibliothèque
-                    </h1>
-                    <p className="text-xs sm:text-sm text-zinc-400 mt-0.5">
-                      {player.tracks.length} titres · {player.offlineTracks.length} hors ligne
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <button
-                      onClick={handleOpenCreatePlaylist}
-                      className="px-3.5 py-2 rounded-xl bg-white/8 hover:bg-white/14 text-xs font-semibold text-white whitespace-nowrap"
-                    >
-                      + Nouvelle playlist
-                    </button>
-                    <button
-                      onClick={handleOpenAddProviderDefault}
-                      className="lg:hidden px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold whitespace-nowrap"
-                    >
-                      + Fournisseur
-                    </button>
-                  </div>
-                </div>
-
-                {/* Mobile playlist quick switcher */}
-                <div className="flex lg:hidden items-center gap-2 overflow-x-auto pb-1">
-                  <button
-                    onClick={() => handleSelectSection('playlists', 'favorites')}
-                    className="px-3.5 py-1.5 rounded-lg bg-indigo-500/20 text-indigo-200 text-xs font-medium whitespace-nowrap shrink-0"
-                  >
-                    Titres likés ({player.favoriteIds.length})
-                  </button>
-                  {player.playlists.map((pl) => (
-                    <button
-                      key={pl.id}
-                      onClick={() => handleSelectSection('playlists', pl.id)}
-                      className="px-3.5 py-1.5 rounded-lg bg-white/[0.08] text-zinc-200 text-xs font-medium whitespace-nowrap shrink-0"
-                    >
-                      {pl.name} ({pl.trackIds.length})
-                    </button>
-                  ))}
-                </div>
-
-                <div className="inline-flex max-w-full items-center gap-1 p-1 rounded-xl bg-white/[0.04] border border-white/8 overflow-x-auto">
-                  {SOURCE_FILTERS.map((f) => {
-                    const active = sourceFilter === f.id;
-                    return (
+              <div className="flex-1 min-h-0 flex flex-col gap-3.5">
+                <div className="shrink-0 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+                    <div>
+                      <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
+                        Bibliothèque
+                      </h1>
+                      <p className="text-xs sm:text-sm text-zinc-400 mt-0.5">
+                        {player.tracks.length} titres · {player.offlineTracks.length} hors ligne
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 flex-wrap">
                       <button
-                        key={f.id}
-                        onClick={() => setSourceFilter(f.id)}
-                        className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                          active
-                            ? 'bg-amber-500 text-zinc-950 font-semibold shadow-sm'
-                            : 'text-zinc-300 hover:text-white hover:bg-white/[0.06]'
-                        }`}
+                        onClick={handleOpenCreatePlaylist}
+                        className="px-3.5 py-2 rounded-xl bg-white/8 hover:bg-white/14 text-xs font-semibold text-white whitespace-nowrap"
                       >
-                        {f.label}
+                        + Nouvelle playlist
                       </button>
-                    );
-                  })}
+                      <button
+                        onClick={handleOpenAddProviderDefault}
+                        className="lg:hidden px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold whitespace-nowrap"
+                      >
+                        + Fournisseur
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Mobile playlist quick switcher */}
+                  <div className="flex lg:hidden items-center gap-2 overflow-x-auto pb-1">
+                    <button
+                      onClick={() => handleSelectSection('playlists', 'favorites')}
+                      className="px-3.5 py-1.5 rounded-lg bg-indigo-500/20 text-indigo-200 text-xs font-medium whitespace-nowrap shrink-0"
+                    >
+                      Titres likés ({player.favoriteIds.length})
+                    </button>
+                    {player.playlists.map((pl) => (
+                      <button
+                        key={pl.id}
+                        onClick={() => handleSelectSection('playlists', pl.id)}
+                        className="px-3.5 py-1.5 rounded-lg bg-white/[0.08] text-zinc-200 text-xs font-medium whitespace-nowrap shrink-0"
+                      >
+                        {pl.name} ({pl.trackIds.length})
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="inline-flex max-w-full items-center gap-1 p-1 rounded-xl bg-white/[0.04] border border-white/8 overflow-x-auto">
+                    {SOURCE_FILTERS.map((f) => {
+                      const active = sourceFilter === f.id;
+                      return (
+                        <button
+                          key={f.id}
+                          onClick={() => setSourceFilter(f.id)}
+                          className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                            active
+                              ? 'bg-amber-500 text-zinc-950 font-semibold shadow-sm'
+                              : 'text-zinc-300 hover:text-white hover:bg-white/[0.06]'
+                          }`}
+                        >
+                          {f.label}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
 
                 <TrackList
@@ -511,6 +527,7 @@ export function App() {
                   groupByAlphabet={libraryAlphabetSort}
                   onChangeAlphabetSort={setLibraryAlphabetSort}
                   scrollContainerRef={mainScrollRef}
+                  constrainedScroll
                   onPlayTrack={player.playTrack}
                   onTogglePlayPause={handleTogglePlayPause}
                   onToggleFavorite={player.toggleFavorite}
@@ -544,6 +561,7 @@ export function App() {
                   onResyncServer={player.resyncServer}
                   onRemoveServer={player.removeServer}
                   onDownloadPlaylistOffline={handleDownloadPlaylistOffline}
+                  onDownloadServerOffline={handleDownloadServerOffline}
                   onClearOfflineCache={handleClearOfflineCache}
                 />
               </Suspense>
