@@ -51,6 +51,48 @@ export async function confirmNativeOtaBoot(): Promise<void> {
   }
 }
 
+export async function rollbackNativeOta(): Promise<boolean> {
+  try {
+    await clearWebViewCachesAndSw();
+    const plugin = getAndroidOtaPlugin();
+    if (plugin?.rollbackFailedOta) {
+      await plugin.rollbackFailedOta();
+      return true;
+    }
+  } catch {
+    // Ignore rollback failure
+  }
+  return false;
+}
+
+function parseVersionParts(raw: string): [number, number, number, number] | null {
+  const cleaned = raw.trim().replace(/^v/i, '');
+  const match = cleaned.match(/^(\d+)\.(\d+)\.(\d+)(?:[-.+]b?(\d+))?/i);
+  if (!match) return null;
+  return [
+    Number.parseInt(match[1], 10) || 0,
+    Number.parseInt(match[2], 10) || 0,
+    Number.parseInt(match[3], 10) || 0,
+    match[4] ? Number.parseInt(match[4], 10) || 0 : 0,
+  ];
+}
+
+export function isRemoteVersionNewer(remoteTag: string, currentVersion: string): boolean {
+  const cleanRemote = remoteTag.trim().replace(/^v/i, '');
+  const cleanCurrent = currentVersion.trim().replace(/^v/i, '');
+  if (!cleanRemote || cleanRemote === cleanCurrent) return false;
+  const r = parseVersionParts(cleanRemote);
+  const c = parseVersionParts(cleanCurrent);
+  if (!r || !c) {
+    return cleanRemote !== cleanCurrent;
+  }
+  for (let i = 0; i < 4; i++) {
+    if (r[i] > c[i]) return true;
+    if (r[i] < c[i]) return false;
+  }
+  return false;
+}
+
 async function clearWebViewCachesAndSw(): Promise<void> {
   if (typeof caches !== 'undefined') {
     try {
@@ -208,7 +250,9 @@ async function fetchDirectGitHubUpdates(cleanRepo: string): Promise<GitHubUpdate
   }
 
   const normalizedRemoteTag = latestRelease?.tagName?.replace(/^v/i, '') || '';
-  const updateAvailable = Boolean(normalizedRemoteTag && normalizedRemoteTag !== currentVersion);
+  const updateAvailable = Boolean(
+    normalizedRemoteTag && isRemoteVersionNewer(normalizedRemoteTag, currentVersion)
+  );
 
   return {
     repo: cleanRepo,
@@ -227,6 +271,13 @@ export async function fetchGitHubUpdates(repo = 'Gavosta/StreamBridge'): Promise
   const cleanRepo = repo.trim() || 'Gavosta/StreamBridge';
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(cleanRepo)) {
     throw new Error('Dépôt de mise à jour invalide.');
+  }
+
+  if (
+    isCapacitorNativeShell() ||
+    (typeof window !== 'undefined' && Boolean(window.streamBridgeNative?.isDesktopExe))
+  ) {
+    return await fetchDirectGitHubUpdates(cleanRepo);
   }
 
   try {

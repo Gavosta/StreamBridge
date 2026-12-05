@@ -23,6 +23,7 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.BufferedInputStream;
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -32,12 +33,15 @@ import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import org.json.JSONObject;
@@ -303,6 +307,53 @@ public class MediaVolumePlugin extends Plugin {
     }
   }
 
+  private static final Pattern ENTRY_ASSET_PATTERN = Pattern.compile(
+    "(?:src|href)=[\"'](?:/|\\./)?(assets/[^\"']+\\.(?:js|css))[\"']"
+  );
+
+  private static String readUtf8Bounded(File file, int maxBytes) {
+    try (FileInputStream fis = new FileInputStream(file);
+         ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+      byte[] buf = new byte[4096];
+      int total = 0;
+      int read;
+      while (total < maxBytes && (read = fis.read(buf)) != -1) {
+        baos.write(buf, 0, read);
+        total += read;
+      }
+      return new String(baos.toByteArray(), StandardCharsets.UTF_8);
+    } catch (Exception e) {
+      return "";
+    }
+  }
+
+  private void purgeWebViewSwAndHttpCache() {
+    try {
+      String dataDirPath = getContext().getApplicationInfo().dataDir;
+      if (dataDirPath != null && !dataDirPath.isEmpty()) {
+        File appWebView = new File(dataDirPath, "app_webview");
+        if (appWebView.exists()) {
+          deleteRecursively(new File(appWebView, "Service Worker"));
+          deleteRecursively(new File(appWebView, "Cache"));
+          deleteRecursively(new File(appWebView, "Code Cache"));
+          File defDir = new File(appWebView, "Default");
+          if (defDir.exists()) {
+            deleteRecursively(new File(defDir, "Service Worker"));
+            deleteRecursively(new File(defDir, "Cache"));
+            deleteRecursively(new File(defDir, "Code Cache"));
+            deleteRecursively(new File(defDir, "GPUCache"));
+          }
+        }
+      }
+      File cacheDir = getContext().getCacheDir();
+      if (cacheDir != null) {
+        deleteRecursively(new File(cacheDir, "WebView"));
+        deleteRecursively(new File(cacheDir, "org.chromium.android_webview"));
+      }
+    } catch (Exception ignored) {
+    }
+  }
+
   private boolean hasValidOtaBundle(File dir) {
     if (dir == null || !dir.isDirectory()) return false;
     File indexFile = new File(dir, "index.html");
@@ -311,6 +362,25 @@ public class MediaVolumePlugin extends Plugin {
     if (!assetsDir.isDirectory()) return false;
     String[] children = assetsDir.list();
     if (children == null || children.length == 0) return false;
+
+    String html = readUtf8Bounded(indexFile, 262144);
+    if (html.isEmpty()) return false;
+
+    Matcher matcher = ENTRY_ASSET_PATTERN.matcher(html);
+    boolean verifiedEntryJs = false;
+    while (matcher.find()) {
+      String relPath = matcher.group(1);
+      if (relPath == null || relPath.isEmpty()) continue;
+      File assetFile = new File(dir, relPath);
+      if (!assetFile.isFile() || assetFile.length() < 50) {
+        return false;
+      }
+      if (relPath.endsWith(".js")) {
+        verifiedEntryJs = true;
+      }
+    }
+
+    if (verifiedEntryJs) return true;
     for (String name : children) {
       if (name != null && name.endsWith(".js")) {
         return true;
@@ -322,13 +392,25 @@ public class MediaVolumePlugin extends Plugin {
   private void resetStaleOtaIfApkUpgraded() {
     try {
       SharedPreferences otaPrefs = getContext().getSharedPreferences(OTA_PREFS, Context.MODE_PRIVATE);
+      SharedPreferences capPrefs = getContext().getSharedPreferences(CAP_WEBVIEW_PREFS, Context.MODE_PRIVATE);
       long savedApkCode = otaPrefs.getLong("apkVersionCode", -1L);
       long currentApkCode = getApkVersionCode();
-      if (savedApkCode != -1L && currentApkCode != -1L && savedApkCode != currentApkCode) {
-        deleteRecursively(new File(getContext().getFilesDir(), OTA_DIR_NAME));
-        deleteRecursively(new File(getContext().getFilesDir(), OTA_DIR_NAME + "-backup"));
-        otaPrefs.edit().clear().commit();
-        SharedPreferences capPrefs = getContext().getSharedPreferences(CAP_WEBVIEW_PREFS, Context.MODE_PRIVATE);
+      String otaPath = capPrefs.getString(CAP_SERVER_PATH_KEY, null);
+      File otaDir = new File(getContext().getFilesDir(), OTA_DIR_NAME);
+      File backupDir = new File(getContext().getFilesDir(), OTA_DIR_NAME + "-backup");
+      boolean hasAnyOta = (otaPath != null && !otaPath.isEmpty()) || otaDir.exists() || backupDir.exists();
+      boolean untrackedLegacy = savedApkCode == -1L && hasAnyOta;
+      boolean apkChanged = currentApkCode != -1L && savedApkCode != currentApkCode;
+
+      if (untrackedLegacy || (apkChanged && hasAnyOta)) {
+        deleteRecursively(otaDir);
+        deleteRecursively(backupDir);
+        purgeWebViewSwAndHttpCache();
+        otaPrefs.edit()
+          .clear()
+          .putLong("apkVersionCode", currentApkCode)
+          .putBoolean("swPurgedNativeV2", true)
+          .commit();
         capPrefs.edit().remove(CAP_SERVER_PATH_KEY).commit();
         Activity activity = getActivity();
         if (activity != null && getBridge() != null) {
@@ -343,6 +425,8 @@ public class MediaVolumePlugin extends Plugin {
             }
           });
         }
+      } else if (apkChanged) {
+        otaPrefs.edit().putLong("apkVersionCode", currentApkCode).commit();
       }
     } catch (Exception ignored) {
     }
@@ -427,6 +511,18 @@ public class MediaVolumePlugin extends Plugin {
       while ((entry = zis.getNextEntry()) != null) {
         String name = entry.getName();
         if (name == null || name.isEmpty()) {
+          zis.closeEntry();
+          continue;
+        }
+        String normalized = name.replace('\\', '/');
+        String baseName = normalized.contains("/")
+          ? normalized.substring(normalized.lastIndexOf('/') + 1)
+          : normalized;
+        if (
+          "sw.js".equalsIgnoreCase(baseName) ||
+          "registerSW.js".equalsIgnoreCase(baseName) ||
+          baseName.toLowerCase(Locale.US).startsWith("workbox-")
+        ) {
           zis.closeEntry();
           continue;
         }
@@ -524,8 +620,13 @@ public class MediaVolumePlugin extends Plugin {
     try {
       deleteRecursively(new File(getContext().getFilesDir(), OTA_DIR_NAME));
       deleteRecursively(new File(getContext().getFilesDir(), OTA_DIR_NAME + "-backup"));
+      purgeWebViewSwAndHttpCache();
       SharedPreferences otaPrefs = getContext().getSharedPreferences(OTA_PREFS, Context.MODE_PRIVATE);
-      otaPrefs.edit().clear().commit();
+      otaPrefs.edit()
+        .clear()
+        .putLong("apkVersionCode", getApkVersionCode())
+        .putBoolean("swPurgedNativeV2", true)
+        .commit();
       SharedPreferences capPrefs = getContext().getSharedPreferences(CAP_WEBVIEW_PREFS, Context.MODE_PRIVATE);
       capPrefs.edit().remove(CAP_SERVER_PATH_KEY).commit();
 
@@ -618,9 +719,12 @@ public class MediaVolumePlugin extends Plugin {
           .putString("activeOtaVersion", version)
           .putLong("apkVersionCode", getApkVersionCode())
           .putLong("updatedAt", System.currentTimeMillis())
+          .putBoolean("swPurgedNativeV2", true)
           .putBoolean("otaBootPending", true)
-          .putInt("otaBootAttempts", 0)
+          .putInt("otaBootAttempts", 1)
           .commit();
+
+        purgeWebViewSwAndHttpCache();
 
         JSObject res = new JSObject();
         res.put("ok", true);
@@ -710,6 +814,13 @@ public class MediaVolumePlugin extends Plugin {
     if (!active) {
       MediaPlaybackService.stop(getContext());
       keepWebViewAwakeInBackground(false);
+      JSObject res = new JSObject();
+      res.put("active", false);
+      call.resolve(res);
+      return;
+    }
+
+    if (!MediaPlaybackService.isSessionActive() && !isPlaying && !isBuffering) {
       JSObject res = new JSObject();
       res.put("active", false);
       call.resolve(res);

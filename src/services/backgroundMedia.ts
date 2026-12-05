@@ -125,6 +125,10 @@ export function syncBackgroundMediaState(params: {
     return;
   }
 
+  if (!lastNativeTrackId && !isPlaying && !isBuffering) {
+    return;
+  }
+
   const stateChanged =
     track.id !== lastNativeTrackId ||
     isPlaying !== lastNativePlaying ||

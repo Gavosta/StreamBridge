@@ -207,7 +207,25 @@ function loadJson<T>(key: string, fallback: T): T {
   try {
     const raw = localStorage.getItem(key);
     if (!raw) return fallback;
-    return JSON.parse(raw) as T;
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed === null || parsed === undefined) return fallback;
+    if (Array.isArray(fallback)) {
+      return (Array.isArray(parsed) ? parsed : fallback) as T;
+    }
+    if (typeof fallback === 'object' && fallback !== null) {
+      if (typeof parsed !== 'object' || Array.isArray(parsed)) return fallback;
+      return { ...fallback, ...(parsed as Record<string, unknown>) } as T;
+    }
+    if (typeof fallback === 'boolean') {
+      return (typeof parsed === 'boolean' ? parsed : fallback) as T;
+    }
+    if (typeof fallback === 'number') {
+      return (typeof parsed === 'number' && Number.isFinite(parsed) ? parsed : fallback) as T;
+    }
+    if (typeof fallback === 'string') {
+      return (typeof parsed === 'string' ? parsed : fallback) as T;
+    }
+    return parsed as T;
   } catch {
     return fallback;
   }
@@ -2351,6 +2369,7 @@ export function useStreamBridge() {
   }, [githubRepo, pushToast]);
 
   useEffect(() => {
+    if (!otaAutoCheck) return;
     const timer = setTimeout(() => {
       void (async () => {
         const info = await checkGitHubUpdates(true);
@@ -2389,7 +2408,7 @@ export function useStreamBridge() {
           syncedVersion: info.currentVersion || prev.syncedVersion,
         }));
       })();
-    }, 1200);
+    }, 1500);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

@@ -94,10 +94,13 @@
           }
 
           window.__STREAMBRIDGE_BOOTED__ = false;
-          setTimeout(function () {
-            if (window.__STREAMBRIDGE_BOOTED__) return;
+          var recoveryTriggered = false;
+
+          function triggerBootRecovery() {
+            if (window.__STREAMBRIDGE_BOOTED__ || recoveryTriggered) return;
             var root = document.getElementById('root');
             if (root && root.childElementCount > 0) return;
+            recoveryTriggered = true;
 
             purgeSwAndCaches().finally(function () {
               var mv =
@@ -139,7 +142,23 @@
                 };
               }
             });
-          }, 6000);
+          }
+
+          window.addEventListener(
+            'error',
+            function () {
+              if (!window.__STREAMBRIDGE_BOOTED__) {
+                setTimeout(triggerBootRecovery, 1200);
+              }
+            },
+            true
+          );
+          window.addEventListener('unhandledrejection', function () {
+            if (!window.__STREAMBRIDGE_BOOTED__) {
+              setTimeout(triggerBootRecovery, 1200);
+            }
+          });
+          setTimeout(triggerBootRecovery, 6000);
         } catch (e) {}
       })();
     </script>

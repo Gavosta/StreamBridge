@@ -113,6 +113,11 @@ public class MediaPlaybackService extends Service {
       return;
     }
 
+    if (!isPlaying && !isBuffering) {
+      sessionActive = false;
+      return;
+    }
+
     Intent intent = new Intent(ctx, MediaPlaybackService.class);
     intent.setAction(ACTION_UPDATE);
     intent.putExtra(EXTRA_PLAYING, playingNow);
@@ -450,6 +455,10 @@ public class MediaPlaybackService extends Service {
 
   @Override
   public int onStartCommand(Intent intent, int flags, int startId) {
+    if (intent == null && !playingNow && !bufferingNow) {
+      shutdownService();
+      return START_NOT_STICKY;
+    }
     String action = intent != null ? intent.getAction() : ACTION_UPDATE;
     if (ACTION_STOP.equals(action)) {
       shutdownService();
@@ -516,7 +525,9 @@ public class MediaPlaybackService extends Service {
       } else {
         startForeground(NOTIFICATION_ID, notification);
       }
-    } catch (Exception ignored) {
+    } catch (Exception ex) {
+      shutdownService();
+      return START_NOT_STICKY;
     }
 
     return START_STICKY;

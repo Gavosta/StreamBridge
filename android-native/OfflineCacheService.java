@@ -234,7 +234,11 @@ public class OfflineCacheService extends Service {
       } else {
         startForeground(NOTIFICATION_ID, notification);
       }
-    } catch (Exception ignored) {
+    } catch (Exception ex) {
+      running = false;
+      releaseLocks();
+      stopSelf();
+      return START_NOT_STICKY;
     }
 
     return START_STICKY;

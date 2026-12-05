@@ -21,18 +21,42 @@ for (const fileName of ['MediaVolumePlugin.java', 'OfflineCacheService.java', 'M
   }
 }
 
+const androidAssetsPublicDir = path.join(androidMainDir, 'assets', 'public');
+if (fs.existsSync(androidAssetsPublicDir)) {
+  for (const entry of fs.readdirSync(androidAssetsPublicDir)) {
+    if (
+      entry === 'sw.js' ||
+      entry === 'registerSW.js' ||
+      entry.startsWith('workbox-')
+    ) {
+      fs.rmSync(path.join(androidAssetsPublicDir, entry), { force: true });
+      console.log(`Removed Service Worker file ${entry} from Android assets/public.`);
+    }
+  }
+}
+
 if (fs.existsSync(mainActivityPath)) {
   const mainActivitySource = `package com.gavosta.streambridge;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
 import android.os.Build;
 import android.os.Bundle;
 import android.webkit.WebView;
 import com.getcapacitor.BridgeActivity;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class MainActivity extends BridgeActivity {
+  private static final Pattern ENTRY_ASSET_PATTERN = Pattern.compile(
+    "(?:src|href)=[\\"'](?:/|\\\\./)?(assets/[^\\"']+\\\\.(?:js|css))[\\"']"
+  );
+
   private static void deleteDirRecursively(File target) {
     if (target == null || !target.exists()) return;
     if (target.isDirectory()) {
@@ -47,6 +71,35 @@ public class MainActivity extends BridgeActivity {
     target.delete();
   }
 
+  private static String readUtf8Bounded(File file, int maxBytes) {
+    try (FileInputStream fis = new FileInputStream(file);
+         ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+      byte[] buf = new byte[4096];
+      int total = 0;
+      int read;
+      while (total < maxBytes && (read = fis.read(buf)) != -1) {
+        baos.write(buf, 0, read);
+        total += read;
+      }
+      return new String(baos.toByteArray(), StandardCharsets.UTF_8);
+    } catch (Exception e) {
+      return "";
+    }
+  }
+
+  private static void stripServiceWorkersFromDir(File dir) {
+    if (dir == null || !dir.isDirectory()) return;
+    File[] files = dir.listFiles();
+    if (files == null) return;
+    for (File f : files) {
+      String name = f.getName();
+      if ("sw.js".equals(name) || "registerSW.js".equals(name) || name.startsWith("workbox-")) {
+        //noinspection ResultOfMethodCallIgnored
+        f.delete();
+      }
+    }
+  }
+
   private static boolean isValidOtaDir(File dir) {
     if (dir == null || !dir.isDirectory()) return false;
     File indexFile = new File(dir, "index.html");
@@ -55,28 +108,131 @@ public class MainActivity extends BridgeActivity {
     if (!assetsDir.isDirectory()) return false;
     String[] files = assetsDir.list();
     if (files == null || files.length == 0) return false;
+
+    String html = readUtf8Bounded(indexFile, 262144);
+    if (html.isEmpty()) return false;
+
+    Matcher matcher = ENTRY_ASSET_PATTERN.matcher(html);
+    boolean verifiedEntryJs = false;
+    while (matcher.find()) {
+      String relPath = matcher.group(1);
+      if (relPath == null || relPath.isEmpty()) continue;
+      File assetFile = new File(dir, relPath);
+      if (!assetFile.isFile() || assetFile.length() < 50) {
+        return false;
+      }
+      if (relPath.endsWith(".js")) {
+        verifiedEntryJs = true;
+      }
+    }
+
+    if (verifiedEntryJs) return true;
     for (String f : files) {
       if (f != null && f.endsWith(".js")) return true;
     }
     return false;
   }
 
+  private long getApkVersionCode() {
+    try {
+      PackageInfo pInfo = getPackageManager().getPackageInfo(getPackageName(), 0);
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        return pInfo.getLongVersionCode();
+      }
+      @SuppressWarnings("deprecation")
+      long code = pInfo.versionCode;
+      return code;
+    } catch (Exception e) {
+      return -1L;
+    }
+  }
+
+  private void purgeWebViewServiceWorkerAndHttpCache() {
+    try {
+      String dataDirPath = getApplicationInfo().dataDir;
+      if (dataDirPath != null && !dataDirPath.isEmpty()) {
+        File dataDir = new File(dataDirPath);
+        File appWebView = new File(dataDir, "app_webview");
+        if (appWebView.exists()) {
+          deleteDirRecursively(new File(appWebView, "Service Worker"));
+          deleteDirRecursively(new File(appWebView, "Cache"));
+          deleteDirRecursively(new File(appWebView, "Code Cache"));
+          File defDir = new File(appWebView, "Default");
+          if (defDir.exists()) {
+            deleteDirRecursively(new File(defDir, "Service Worker"));
+            deleteDirRecursively(new File(defDir, "Cache"));
+            deleteDirRecursively(new File(defDir, "Code Cache"));
+            deleteDirRecursively(new File(defDir, "GPUCache"));
+          }
+        }
+      }
+      File cacheDir = getCacheDir();
+      if (cacheDir != null) {
+        deleteDirRecursively(new File(cacheDir, "WebView"));
+        deleteDirRecursively(new File(cacheDir, "org.chromium.android_webview"));
+      }
+    } catch (Exception ignored) {
+    }
+  }
+
   private void ensureValidOtaBundleBeforeBridgeInit() {
     try {
       SharedPreferences capPrefs = getSharedPreferences("CapWebViewSettings", Context.MODE_PRIVATE);
-      String otaPath = capPrefs.getString("serverBasePath", null);
-      if (otaPath == null || otaPath.isEmpty()) return;
-
       SharedPreferences otaPrefs = getSharedPreferences("StreamBridgeOtaPrefs", Context.MODE_PRIVATE);
+
+      long currentApkCode = getApkVersionCode();
+      long savedApkCode = otaPrefs.getLong("apkVersionCode", -1L);
+      boolean swPurgedNativeV2 = otaPrefs.getBoolean("swPurgedNativeV2", false);
+      String otaPath = capPrefs.getString("serverBasePath", null);
+      boolean hasOtaPath = otaPath != null && !otaPath.isEmpty();
+
+      File defaultOtaDir = new File(getFilesDir(), "ota-dist");
+      File defaultBackupDir = new File(getFilesDir(), "ota-dist-backup");
+
+      boolean apkVersionChanged = currentApkCode != -1L && savedApkCode != currentApkCode;
+      boolean untrackedLegacyOta = savedApkCode == -1L && (hasOtaPath || defaultOtaDir.exists());
+
+      if (apkVersionChanged || untrackedLegacyOta) {
+        if (hasOtaPath || defaultOtaDir.exists() || defaultBackupDir.exists()) {
+          capPrefs.edit().remove("serverBasePath").commit();
+          otaPrefs.edit().clear().commit();
+          deleteDirRecursively(defaultOtaDir);
+          deleteDirRecursively(defaultBackupDir);
+          hasOtaPath = false;
+        }
+        purgeWebViewServiceWorkerAndHttpCache();
+        otaPrefs.edit()
+          .putLong("apkVersionCode", currentApkCode)
+          .putBoolean("swPurgedNativeV2", true)
+          .commit();
+        return;
+      }
+
+      if (!swPurgedNativeV2) {
+        purgeWebViewServiceWorkerAndHttpCache();
+        otaPrefs.edit()
+          .putLong("apkVersionCode", currentApkCode)
+          .putBoolean("swPurgedNativeV2", true)
+          .commit();
+      }
+
+      if (!hasOtaPath) return;
+
       boolean bootPending = otaPrefs.getBoolean("otaBootPending", false);
       int bootAttempts = otaPrefs.getInt("otaBootAttempts", 0);
       File otaDir = new File(otaPath);
+      stripServiceWorkersFromDir(otaDir);
 
-      if (!isValidOtaDir(otaDir) || (bootPending && bootAttempts >= 2)) {
+      if (!isValidOtaDir(otaDir) || (bootPending && bootAttempts >= 1)) {
         capPrefs.edit().remove("serverBasePath").commit();
-        otaPrefs.edit().clear().commit();
-        deleteDirRecursively(new File(getFilesDir(), "ota-dist"));
-        deleteDirRecursively(new File(getFilesDir(), "ota-dist-backup"));
+        otaPrefs.edit()
+          .clear()
+          .putLong("apkVersionCode", currentApkCode)
+          .putBoolean("swPurgedNativeV2", true)
+          .commit();
+        deleteDirRecursively(defaultOtaDir);
+        deleteDirRecursively(defaultBackupDir);
+        purgeWebViewServiceWorkerAndHttpCache();
         return;
       }
 
