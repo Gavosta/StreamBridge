@@ -189,15 +189,9 @@ export const SettingsView = memo(function SettingsView({
         <div className="space-y-2 pt-1">
           <ToggleRow
             label="Tuiles rapides"
-            description="Titres likés, Hors ligne, Radio Live et Égaliseur"
+            description="Titres likés, Hors ligne, Serveurs et Égaliseur"
             checked={homeSettings.showQuickTiles}
             onToggle={() => toggleHome('showQuickTiles')}
-          />
-          <ToggleRow
-            label="Genres musicaux"
-            description="Afficher les cartes de genres pour filtrer votre musique rapidement"
-            checked={homeSettings.showGenres}
-            onToggle={() => toggleHome('showGenres')}
           />
           <ToggleRow
             label="Musiques jouées récemment"
@@ -206,22 +200,27 @@ export const SettingsView = memo(function SettingsView({
             onToggle={() => toggleHome('showRecentlyPlayed')}
           />
           <ToggleRow
-            label="Playlists & Sources"
-            description="Afficher vos playlists locales et synchronisées Plex / Kodi / Amazon"
+            label="Artistes à redécouvrir"
+            description="Suggérer des artistes aléatoires de votre bibliothèque sur l’accueil"
+            checked={homeSettings.showDiscoverArtists !== false}
+            onToggle={() =>
+              onChangeHomeSettings({
+                ...homeSettings,
+                showDiscoverArtists: homeSettings.showDiscoverArtists === false,
+              })
+            }
+          />
+          <ToggleRow
+            label="Playlists"
+            description="Afficher vos playlists locales et synchronisées"
             checked={homeSettings.showPlaylists}
             onToggle={() => toggleHome('showPlaylists')}
           />
           <ToggleRow
-            label="Serveurs connectés"
-            description="Afficher l’accès rapide aux serveurs Plex, Kodi et Amazon Music"
+            label="Sources"
+            description="Afficher vos sources et bibliothèques serveurs connectées"
             checked={homeSettings.showServers}
             onToggle={() => toggleHome('showServers')}
-          />
-          <ToggleRow
-            label="Bibliothèque unifiée"
-            description="Afficher la liste complète des morceaux avec sélection multiple"
-            checked={homeSettings.showLibrary}
-            onToggle={() => toggleHome('showLibrary')}
           />
         </div>
       </section>
@@ -326,7 +325,7 @@ export const SettingsView = memo(function SettingsView({
                   onClick={() => onChangeQuality(preferredFormat, rate)}
                   className={`py-2 rounded-lg font-mono-tabular text-xs font-medium transition-colors ${
                     preferredBitrate === rate
-                      ? 'bg-white text-zinc-950 font-semibold'
+                      ? 'bg-amber-500 text-zinc-950 font-semibold'
                       : 'bg-white/[0.06] text-zinc-300 hover:bg-white/10'
                   }`}
                 >

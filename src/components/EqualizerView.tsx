@@ -210,7 +210,7 @@ export const EqualizerView = memo(function EqualizerView({
               onClick={() => onSetSleepTimer(null)}
               className={`py-2 rounded-lg text-xs font-medium transition-colors ${
                 sleepTimerMinutes === null
-                  ? 'bg-zinc-700 text-zinc-100'
+                  ? 'bg-amber-500 text-zinc-950 font-semibold'
                   : 'bg-white/[0.06] text-zinc-400 hover:bg-white/10 border border-white/8'
               }`}
             >

@@ -285,7 +285,7 @@ export const PlayerBar = memo(function PlayerBar({
                   onChange={(e) => onSeek(Number(e.target.value))}
                   aria-label="Position de lecture"
                   style={{
-                    background: `linear-gradient(to right, #f59e0b ${progressPct}%, rgba(255,255,255,0.14) ${progressPct}%)`,
+                    background: `linear-gradient(to right, #92d813 ${progressPct}%, rgba(255,255,255,0.14) ${progressPct}%)`,
                   }}
                   className="studio-slider flex-1 h-1 rounded-full"
                 />

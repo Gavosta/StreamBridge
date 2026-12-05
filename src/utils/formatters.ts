@@ -71,9 +71,9 @@ export function generateTrackGradient(seed: string): string {
   for (let i = 0; i < seed.length; i++) {
     hash = seed.charCodeAt(i) + ((hash << 5) - hash);
   }
-  const hue1 = Math.abs(hash % 35) + 22;
-  const hue2 = Math.abs((hash >> 4) % 40) + 205;
-  return `linear-gradient(135deg, hsl(${hue2}, 22%, 16%) 0%, hsl(${hue1}, 45%, 24%) 100%)`;
+  const hue1 = Math.abs(hash % 24) + 84;
+  const hue2 = Math.abs((hash >> 4) % 36) + 195;
+  return `linear-gradient(135deg, hsl(${hue2}, 22%, 15%) 0%, hsl(${hue1}, 58%, 22%) 100%)`;
 }
 
 export function getTimeGreeting(): string {

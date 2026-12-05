@@ -95,7 +95,9 @@ export function App() {
   const [isQueueOpen, setIsQueueOpen] = useState(false);
   const [isNowPlayingOpen, setIsNowPlayingOpen] = useState(false);
   const [windowDragActive, setWindowDragActive] = useState(false);
+  const [libraryAlphabetSort, setLibraryAlphabetSort] = useState<'title' | 'artist'>('title');
 
+  const mainScrollRef = useRef<HTMLElement | null>(null);
   const relinkInputRef = useRef<HTMLInputElement | null>(null);
   const playerRef = useRef(player);
   playerRef.current = player;
@@ -184,12 +186,6 @@ export function App() {
     },
     []
   );
-
-  const handleSelectGenre = useCallback((genre: string) => {
-    setPendingSearchGenre(genre);
-    setActiveSection('search');
-    setSelectedPlaylistId(null);
-  }, []);
 
   const openProviderSheet = useCallback((provider?: ServerProviderId) => {
     setInitialProvider(provider ?? null);
@@ -382,7 +378,10 @@ export function App() {
         </header>
 
         {/* Scrollable Content Viewport */}
-        <main className="flex-1 overflow-y-auto px-4 sm:px-8 pt-4 sm:pt-6 pb-[calc(9.5rem+var(--safe-bottom))] lg:pb-28">
+        <main
+          ref={mainScrollRef}
+          className="flex-1 overflow-y-auto px-4 sm:px-8 pt-4 sm:pt-6 pb-[calc(9.5rem+var(--safe-bottom))] lg:pb-28"
+        >
           <div className="max-w-6xl mx-auto">
             {activeSection === 'home' && (
               <HomeView
@@ -393,7 +392,6 @@ export function App() {
                 recentTracks={player.recentTracks}
                 offlineTracks={player.offlineTracks}
                 offlineTotalBytes={player.offlineTotalBytes}
-                downloadingIds={player.downloadingIds}
                 currentTrack={player.currentTrack}
                 isPlaying={player.isPlaying}
                 preferredFormat={player.preferredFormat}
@@ -401,20 +399,10 @@ export function App() {
                 homeSettings={player.homeSettings}
                 onChangeQuality={handleChangeQuality}
                 onSelectSection={handleSelectSection}
-                onSelectGenre={handleSelectGenre}
                 onPlayTrack={player.playTrack}
                 onTogglePlayPause={handleTogglePlayPause}
-                onToggleFavorite={player.toggleFavorite}
-                onAddToQueue={player.addToQueue}
-                onAddTrackToPlaylist={player.addTrackToPlaylist}
-                onDeleteTrack={player.removeTrack}
-                onDownloadOffline={handleDownloadOffline}
-                onRemoveOffline={handleRemoveOffline}
-                onBatchDownloadOffline={handleBatchDownloadOffline}
-                onBatchRemoveOffline={handleBatchRemoveOffline}
                 onDownloadPlaylistOffline={handleDownloadPlaylistOffline}
                 onOpenAddProvider={handleOpenAddProviderDefault}
-                onRelinkFiles={handleRelinkFiles}
               />
             )}
 
@@ -458,15 +446,6 @@ export function App() {
                     </p>
                   </div>
                   <div className="flex items-center gap-2 flex-wrap">
-                    {player.tracks.length > 0 && (
-                      <button
-                        onClick={() => void player.clearAllTracks()}
-                        className="px-3 py-2 rounded-xl border border-red-500/25 bg-red-500/10 hover:bg-red-500/20 text-xs font-semibold text-red-300 flex items-center gap-1.5 whitespace-nowrap transition-colors"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>Tout supprimer</span>
-                      </button>
-                    )}
                     <button
                       onClick={handleOpenCreatePlaylist}
                       className="px-3.5 py-2 rounded-xl bg-white/8 hover:bg-white/14 text-xs font-semibold text-white whitespace-nowrap"
@@ -510,7 +489,7 @@ export function App() {
                         onClick={() => setSourceFilter(f.id)}
                         className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                           active
-                            ? 'bg-white text-zinc-950 font-semibold shadow-sm'
+                            ? 'bg-amber-500 text-zinc-950 font-semibold shadow-sm'
                             : 'text-zinc-300 hover:text-white hover:bg-white/[0.06]'
                         }`}
                       >
@@ -529,6 +508,9 @@ export function App() {
                   downloadingIds={player.downloadingIds}
                   emptyTitle="Aucune source audio correspondante"
                   emptySubtitle="Importez des fichiers locaux MP3 / WAV / MP4 ou connectez Plex, Kodi ou Amazon Music."
+                  groupByAlphabet={libraryAlphabetSort}
+                  onChangeAlphabetSort={setLibraryAlphabetSort}
+                  scrollContainerRef={mainScrollRef}
                   onPlayTrack={player.playTrack}
                   onTogglePlayPause={handleTogglePlayPause}
                   onToggleFavorite={player.toggleFavorite}
@@ -628,7 +610,7 @@ export function App() {
                     onClick={() => setSelectedPlaylistId('favorites')}
                     className={`px-3.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 ${
                       selectedPlaylistId === 'favorites'
-                        ? 'bg-white text-zinc-950 font-semibold'
+                        ? 'bg-amber-500 text-zinc-950 font-semibold'
                         : 'bg-white/[0.08] text-zinc-300'
                     }`}
                   >
@@ -638,7 +620,7 @@ export function App() {
                     onClick={() => setSelectedPlaylistId('offline')}
                     className={`px-3.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 ${
                       selectedPlaylistId === 'offline'
-                        ? 'bg-white text-zinc-950 font-semibold'
+                        ? 'bg-amber-500 text-zinc-950 font-semibold'
                         : 'bg-white/[0.08] text-zinc-300'
                     }`}
                   >
@@ -650,7 +632,7 @@ export function App() {
                       onClick={() => setSelectedPlaylistId(pl.id)}
                       className={`px-3.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 ${
                         selectedPlaylistId === pl.id
-                          ? 'bg-white text-zinc-950 font-semibold'
+                          ? 'bg-amber-500 text-zinc-950 font-semibold'
                           : 'bg-white/[0.08] text-zinc-300'
                       }`}
                     >

@@ -1266,6 +1266,68 @@ async function createApp() {
     }
   });
 
+  app.get('/api/metadata', async (req: Request, res: Response) => {
+    try {
+      const title = String(req.query.title || '').trim();
+      const artist = String(req.query.artist || '').trim();
+      if (!title) {
+        return res.status(400).json({ error: 'Titre requis.' });
+      }
+      const query = artist ? `${artist} ${title}` : title;
+      const url = new URL('https://itunes.apple.com/search');
+      url.searchParams.set('term', query);
+      url.searchParams.set('entity', 'song');
+      url.searchParams.set('limit', '5');
+
+      const upstream = await fetch(url.toString(), {
+        headers: { 'User-Agent': 'StreamBridge/2.0' },
+        signal: AbortSignal.timeout(6000),
+      });
+      if (!upstream.ok) {
+        return res.json({ metadata: null });
+      }
+      const data = (await upstream.json()) as {
+        results?: Array<{
+          trackName?: string;
+          artistName?: string;
+          collectionName?: string;
+          primaryGenreName?: string;
+          releaseDate?: string;
+          artworkUrl100?: string;
+        }>;
+      };
+      const results = Array.isArray(data.results) ? data.results : [];
+      if (results.length === 0) {
+        return res.json({ metadata: null });
+      }
+
+      const normTitle = title.toLowerCase();
+      const best =
+        results.find((r) => (r.trackName || '').toLowerCase() === normTitle) ||
+        results.find((r) => (r.trackName || '').toLowerCase().includes(normTitle)) ||
+        results[0];
+
+      const artworkUrl = best.artworkUrl100
+        ? best.artworkUrl100.replace(/100x100bb/i, '600x600bb')
+        : undefined;
+      const yearMatch = best.releaseDate ? best.releaseDate.match(/^(\d{4})/) : null;
+      const year = yearMatch ? Number(yearMatch[1]) : undefined;
+
+      res.json({
+        metadata: {
+          title: best.trackName || undefined,
+          artist: best.artistName || undefined,
+          album: best.collectionName || undefined,
+          genre: best.primaryGenreName || undefined,
+          year,
+          artworkUrl,
+        },
+      });
+    } catch {
+      res.json({ metadata: null });
+    }
+  });
+
   // ---------------------------------------------------------------------------
   // 5B. BIDIRECTIONAL PLAYLIST EXPORT / SYNC TO PLEX, KODI, SUBSONIC, AMAZON
   // ---------------------------------------------------------------------------

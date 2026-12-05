@@ -22,7 +22,7 @@ import {
   Star,
 } from 'lucide-react';
 import { EqBand, NavSection, Playlist, RepeatMode, Track } from '../types/audio';
-import { formatDuration, formatSourceLabel } from '../utils/formatters';
+import { formatDuration } from '../utils/formatters';
 import { EqualizerView } from './EqualizerView';
 import { TrackArtwork } from './TrackArtwork';
 
@@ -277,15 +277,6 @@ export function NowPlayingSheet({
             <ChevronDown className="w-6 h-6" />
           </button>
 
-          <div className="text-center min-w-0 px-2">
-            <div className="text-[11px] font-medium text-white/60">
-              {track.serverName || formatSourceLabel(track.sourceType)}
-            </div>
-            <div className="text-xs font-semibold text-white/90 truncate max-w-[200px]">
-              {track.album}
-            </div>
-          </div>
-
           {!track.isLive ? (
             <button
               onClick={() =>
@@ -321,7 +312,7 @@ export function NowPlayingSheet({
             onClick={() => setActiveTab('player')}
             className={`py-1.5 rounded-lg text-xs font-semibold transition-colors ${
               activeTab === 'player'
-                ? 'bg-white text-zinc-950'
+                ? 'bg-amber-500 text-zinc-950'
                 : 'text-white/70 hover:text-white'
             }`}
           >
@@ -331,7 +322,7 @@ export function NowPlayingSheet({
             onClick={() => setActiveTab('lyrics')}
             className={`py-1.5 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
               activeTab === 'lyrics'
-                ? 'bg-white text-zinc-950'
+                ? 'bg-amber-500 text-zinc-950'
                 : 'text-white/70 hover:text-white'
             }`}
           >
@@ -342,7 +333,7 @@ export function NowPlayingSheet({
             onClick={() => setActiveTab('equalizer')}
             className={`py-1.5 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
               activeTab === 'equalizer'
-                ? 'bg-white text-zinc-950'
+                ? 'bg-amber-500 text-zinc-950'
                 : 'text-white/70 hover:text-white'
             }`}
           >
@@ -375,8 +366,14 @@ export function NowPlayingSheet({
                   <h2 className="font-display text-2xl font-bold tracking-tight text-white truncate">
                     {track.title}
                   </h2>
-                  <p className="text-base text-white/75 truncate mt-0.5">{track.artist}</p>
-                  <p className="text-xs text-white/55 font-mono-tabular truncate mt-1">
+                  <p className="text-base text-white/80 truncate mt-0.5">
+                    {track.artist || 'Artiste inconnu'}
+                  </p>
+                  <p className="text-sm text-white/65 truncate mt-0.5">
+                    {track.album || 'Album inconnu'}
+                    {track.genre ? ` · ${track.genre}` : ''}
+                  </p>
+                  <p className="text-xs text-white/50 font-mono-tabular truncate mt-1">
                     {track.format || 'MP3'}
                     {track.bitrate ? ` · ${track.bitrate}` : ''}
                     {track.year ? ` · ${track.year}` : ''}
@@ -491,10 +488,12 @@ export function NowPlayingSheet({
                   className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-semibold transition-colors ${
                     lyricsAutoScroll
                       ? 'bg-amber-500 text-zinc-950'
-                      : 'bg-white/10 text-zinc-300 hover:bg-white/15'
+                      : 'bg-white/10 text-zinc-200 hover:bg-white/15 border border-white/10'
                   }`}
                 >
-                  Défilement auto : {lyricsAutoScroll ? 'Activé' : 'Manuel'}
+                  {lyricsAutoScroll
+                    ? 'Désactiver le défilement'
+                    : 'Défilement désactivé (Activer)'}
                 </button>
 
                 <div className="flex items-center gap-1.5">
@@ -526,14 +525,29 @@ export function NowPlayingSheet({
                   <Gauge className="w-3.5 h-3.5 text-amber-400" />
                   <span>Vitesse défilement</span>
                 </span>
-                <div className="flex items-center gap-1">
+                <div className="flex items-center gap-1 flex-wrap justify-end">
+                  <button
+                    onClick={() => {
+                      if (lyricsAutoScroll) onToggleLyricsAutoScroll();
+                    }}
+                    className={`px-2 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                      !lyricsAutoScroll
+                        ? 'bg-amber-500 text-zinc-950'
+                        : 'bg-white/10 text-white/75 hover:bg-white/15'
+                    }`}
+                  >
+                    Off
+                  </button>
                   {LYRICS_SPEEDS.map((spd) => (
                     <button
                       key={spd}
-                      onClick={() => onChangeLyricsSpeed(spd)}
+                      onClick={() => {
+                        if (!lyricsAutoScroll) onToggleLyricsAutoScroll();
+                        onChangeLyricsSpeed(spd);
+                      }}
                       className={`px-2 py-1 rounded-md font-mono-tabular text-[11px] font-semibold transition-colors ${
-                        lyricsScrollSpeed === spd
-                          ? 'bg-white text-zinc-950'
+                        lyricsAutoScroll && lyricsScrollSpeed === spd
+                          ? 'bg-amber-500 text-zinc-950'
                           : 'bg-white/10 text-white/75 hover:bg-white/15'
                       }`}
                     >
@@ -658,7 +672,7 @@ export function NowPlayingSheet({
                 onChange={(e) => onSeek(Number(e.target.value))}
                 aria-label="Position de lecture"
                 style={{
-                  background: `linear-gradient(to right, #ffffff ${progressPct}%, rgba(255,255,255,0.22) ${progressPct}%)`,
+                  background: `linear-gradient(to right, #92d813 ${progressPct}%, rgba(255,255,255,0.22) ${progressPct}%)`,
                 }}
                 className="studio-slider w-full h-1 rounded-full"
               />
@@ -693,7 +707,7 @@ export function NowPlayingSheet({
             <button
               onClick={onTogglePlay}
               aria-label={isPlaying ? 'Pause' : 'Lecture'}
-              className="w-16 h-16 rounded-full bg-white hover:bg-zinc-200 text-zinc-950 flex items-center justify-center shadow-xl active:scale-95 transition-transform"
+              className="w-16 h-16 rounded-full bg-amber-500 hover:bg-amber-400 text-zinc-950 flex items-center justify-center shadow-xl active:scale-95 transition-transform"
             >
               {isBuffering ? (
                 <Loader2 className="w-7 h-7 animate-spin" />

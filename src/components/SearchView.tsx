@@ -52,7 +52,7 @@ const BROWSE_CATEGORIES: BrowseCategory[] = [
   {
     id: 'plex',
     label: 'Plex Serveur',
-    gradient: 'from-[#E5920A] via-[#D97706] to-[#B45309]',
+    gradient: 'from-[#92D813] via-[#76C10E] to-[#497B0B]',
     filterSource: 'plex',
   },
   {

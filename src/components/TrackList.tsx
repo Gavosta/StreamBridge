@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo, useState } from 'react';
+import { memo, RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   CheckCircle2,
@@ -24,7 +24,18 @@ import {
   formatFileSize,
   formatSourceLabel,
 } from '../utils/formatters';
+import { AlphabetIndexRail } from './AlphabetIndexRail';
 import { TrackArtwork } from './TrackArtwork';
+
+function getAlphaBucket(value: string): string {
+  const normalized = value
+    .trim()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase();
+  const ch = normalized.charAt(0);
+  return ch >= 'A' && ch <= 'Z' ? ch : '#';
+}
 
 interface TrackListProps {
   tracks: Track[];
@@ -49,6 +60,9 @@ interface TrackListProps {
   onBatchRemoveOffline?: (trackIds: string[]) => void;
   onRelinkFiles: () => void;
   onOpenAddSource: () => void;
+  groupByAlphabet?: 'title' | 'artist' | null;
+  onChangeAlphabetSort?: (mode: 'title' | 'artist') => void;
+  scrollContainerRef?: RefObject<HTMLElement | null>;
 }
 
 interface TrackRowProps {
@@ -494,12 +508,123 @@ export const TrackList = memo(function TrackList({
   onBatchRemoveOffline,
   onRelinkFiles,
   onOpenAddSource,
+  groupByAlphabet = null,
+  onChangeAlphabetSort,
+  scrollContainerRef,
 }: TrackListProps) {
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [activeLetter, setActiveLetter] = useState<string | null>(null);
+  const letterHeaderRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
   const favoriteSet = useMemo(() => new Set(favoriteIds), [favoriteIds]);
+
+  const alphaData = useMemo(() => {
+    if (!groupByAlphabet) {
+      return {
+        sortedTracks: tracks,
+        groups: [] as { letter: string; tracks: Track[]; startIndex: number }[],
+        letters: [] as string[],
+      };
+    }
+
+    const bucketMap = new Map<string, Track[]>();
+    const sortField = (tr: Track) =>
+      (groupByAlphabet === 'artist' ? tr.artist : tr.title) || tr.title || '';
+
+    const sorted = [...tracks].sort((a, b) => {
+      const ba = getAlphaBucket(sortField(a));
+      const bb = getAlphaBucket(sortField(b));
+      if (ba !== bb) {
+        if (ba === '#') return -1;
+        if (bb === '#') return 1;
+        return ba.localeCompare(bb);
+      }
+      return sortField(a).localeCompare(sortField(b), 'fr', { sensitivity: 'base' });
+    });
+
+    for (const tr of sorted) {
+      const b = getAlphaBucket(sortField(tr));
+      const arr = bucketMap.get(b);
+      if (arr) arr.push(tr);
+      else bucketMap.set(b, [tr]);
+    }
+
+    const letters = Array.from(bucketMap.keys()).sort((a, b) => {
+      if (a === '#') return -1;
+      if (b === '#') return 1;
+      return a.localeCompare(b);
+    });
+
+    const groups: { letter: string; tracks: Track[]; startIndex: number }[] = [];
+    let runningIdx = 0;
+    for (const letter of letters) {
+      const items = bucketMap.get(letter) || [];
+      groups.push({ letter, tracks: items, startIndex: runningIdx });
+      runningIdx += items.length;
+    }
+
+    return { sortedTracks: sorted, groups, letters };
+  }, [tracks, groupByAlphabet]);
+
+  useEffect(() => {
+    if (!groupByAlphabet || alphaData.letters.length === 0) {
+      setActiveLetter(null);
+      return;
+    }
+    setActiveLetter((prev) =>
+      prev && alphaData.letters.includes(prev) ? prev : alphaData.letters[0]
+    );
+  }, [groupByAlphabet, alphaData.letters]);
+
+  useEffect(() => {
+    if (!groupByAlphabet || alphaData.letters.length === 0) return;
+    const container = scrollContainerRef?.current ?? null;
+    let rafId = 0;
+
+    const updateFromScroll = () => {
+      rafId = 0;
+      const topThreshold = container
+        ? container.getBoundingClientRect().top + 96
+        : 96;
+      let current = alphaData.letters[0];
+      for (const letter of alphaData.letters) {
+        const el = letterHeaderRefs.current[letter];
+        if (!el) continue;
+        if (el.getBoundingClientRect().top <= topThreshold) {
+          current = letter;
+        } else {
+          break;
+        }
+      }
+      setActiveLetter(current);
+    };
+
+    const onScroll = () => {
+      if (!rafId) {
+        rafId = window.requestAnimationFrame(updateFromScroll);
+      }
+    };
+
+    const target: EventTarget = container || window;
+    target.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      target.removeEventListener('scroll', onScroll);
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [groupByAlphabet, alphaData.letters, scrollContainerRef]);
+
+  const handleSelectLetter = useCallback((letter: string, smooth = true) => {
+    setActiveLetter(letter);
+    const el = letterHeaderRefs.current[letter];
+    if (el) {
+      el.scrollIntoView({
+        behavior: smooth ? 'smooth' : 'auto',
+        block: 'start',
+      });
+    }
+  }, []);
 
   const selectableIds = useMemo(
     () => tracks.filter((t) => !t.isLive).map((t) => t.id),
@@ -555,25 +680,30 @@ export const TrackList = memo(function TrackList({
     );
   }
 
+  const showAlphabetRail = Boolean(groupByAlphabet && alphaData.letters.length > 0);
+  const orderedTracks = groupByAlphabet ? alphaData.sortedTracks : tracks;
+
   return (
-    <div className="space-y-2.5">
-      {/* Multi-Select & Cache Toolbar */}
-      {(onBatchDownloadOffline || onBatchRemoveOffline) && (
+    <div className={`space-y-2.5 relative ${showAlphabetRail ? 'pr-10 sm:pr-12' : ''}`}>
+      {/* Multi-Select, Alphabet Sort & Cache Toolbar */}
+      {(onBatchDownloadOffline || onBatchRemoveOffline || (groupByAlphabet && onChangeAlphabetSort)) && (
         <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
-          <div className="flex items-center gap-2">
-            <button
-              onClick={() =>
-                selectionMode ? exitSelectionMode() : setSelectionMode(true)
-              }
-              className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-                selectionMode
-                  ? 'bg-amber-500 text-zinc-950 font-semibold'
-                  : 'bg-white/[0.06] hover:bg-white/[0.11] text-zinc-300'
-              }`}
-            >
-              <CheckSquare className="w-3.5 h-3.5" />
-              <span>{selectionMode ? 'Terminer' : 'Sélection multiple'}</span>
-            </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {(onBatchDownloadOffline || onBatchRemoveOffline) && (
+              <button
+                onClick={() =>
+                  selectionMode ? exitSelectionMode() : setSelectionMode(true)
+                }
+                className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                  selectionMode
+                    ? 'bg-amber-500 text-zinc-950 font-semibold'
+                    : 'bg-white/[0.06] hover:bg-white/[0.11] text-zinc-300'
+                }`}
+              >
+                <CheckSquare className="w-3.5 h-3.5" />
+                <span>{selectionMode ? 'Terminer' : 'Sélection multiple'}</span>
+              </button>
+            )}
 
             {selectionMode && selectableIds.length > 0 && (
               <button
@@ -582,6 +712,33 @@ export const TrackList = memo(function TrackList({
               >
                 {allSelected ? 'Tout désélectionner' : `Tout (${selectableIds.length})`}
               </button>
+            )}
+
+            {groupByAlphabet && onChangeAlphabetSort && (
+              <div className="inline-flex items-center p-0.5 rounded-xl bg-white/[0.05] border border-white/8">
+                <button
+                  type="button"
+                  onClick={() => onChangeAlphabetSort('title')}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors ${
+                    groupByAlphabet === 'title'
+                      ? 'bg-amber-500 text-zinc-950 font-semibold'
+                      : 'text-zinc-300 hover:text-white'
+                  }`}
+                >
+                  A–Z Titre
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeAlphabetSort('artist')}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors ${
+                    groupByAlphabet === 'artist'
+                      ? 'bg-amber-500 text-zinc-950 font-semibold'
+                      : 'text-zinc-300 hover:text-white'
+                  }`}
+                >
+                  A–Z Artiste
+                </button>
+              </div>
             )}
           </div>
 
@@ -638,38 +795,99 @@ export const TrackList = memo(function TrackList({
           <span className="text-right">Actions</span>
         </div>
 
-        <div className="divide-y divide-white/5">
-          {tracks.map((track, idx) => (
-            <TrackRow
-              key={track.id}
-              track={track}
-              index={idx}
-              isCurrent={track.id === currentTrackId}
-              isPlaying={isPlaying}
-              isFav={favoriteSet.has(track.id)}
-              isMenuOpen={openMenuId === track.id}
-              isDownloading={Boolean(downloadingIds[track.id])}
-              isSelected={selectedSet.has(track.id)}
-              selectionMode={selectionMode}
-              playlists={playlists}
-              activePlaylistId={activePlaylistId}
-              allTracks={tracks}
-              onToggleSelect={toggleSelectTrack}
-              onSetOpenMenuId={setOpenMenuId}
-              onPlayTrack={onPlayTrack}
-              onTogglePlayPause={onTogglePlayPause}
-              onToggleFavorite={onToggleFavorite}
-              onAddToQueue={onAddToQueue}
-              onAddTrackToPlaylist={onAddTrackToPlaylist}
-              onRemoveFromPlaylist={onRemoveFromPlaylist}
-              onDeleteTrack={onDeleteTrack}
-              onDownloadOffline={onDownloadOffline}
-              onRemoveOffline={onRemoveOffline}
-              onRelinkFiles={onRelinkFiles}
-            />
-          ))}
-        </div>
+        {groupByAlphabet ? (
+          <div>
+            {alphaData.groups.map((group) => (
+              <div key={group.letter}>
+                <div
+                  ref={(el) => {
+                    letterHeaderRefs.current[group.letter] = el;
+                  }}
+                  className="sticky top-0 z-10 px-4 py-1.5 bg-[#171B23]/95 backdrop-blur-md border-y border-white/6 flex items-center justify-between scroll-mt-4"
+                >
+                  <span className="font-display text-xs font-bold tracking-wide text-amber-400">
+                    {group.letter}
+                  </span>
+                  <span className="font-mono-tabular text-[11px] text-zinc-500">
+                    {group.tracks.length} titre{group.tracks.length > 1 ? 's' : ''}
+                  </span>
+                </div>
+                <div className="divide-y divide-white/5">
+                  {group.tracks.map((track, localIdx) => (
+                    <TrackRow
+                      key={track.id}
+                      track={track}
+                      index={group.startIndex + localIdx}
+                      isCurrent={track.id === currentTrackId}
+                      isPlaying={isPlaying}
+                      isFav={favoriteSet.has(track.id)}
+                      isMenuOpen={openMenuId === track.id}
+                      isDownloading={Boolean(downloadingIds[track.id])}
+                      isSelected={selectedSet.has(track.id)}
+                      selectionMode={selectionMode}
+                      playlists={playlists}
+                      activePlaylistId={activePlaylistId}
+                      allTracks={orderedTracks}
+                      onToggleSelect={toggleSelectTrack}
+                      onSetOpenMenuId={setOpenMenuId}
+                      onPlayTrack={onPlayTrack}
+                      onTogglePlayPause={onTogglePlayPause}
+                      onToggleFavorite={onToggleFavorite}
+                      onAddToQueue={onAddToQueue}
+                      onAddTrackToPlaylist={onAddTrackToPlaylist}
+                      onRemoveFromPlaylist={onRemoveFromPlaylist}
+                      onDeleteTrack={onDeleteTrack}
+                      onDownloadOffline={onDownloadOffline}
+                      onRemoveOffline={onRemoveOffline}
+                      onRelinkFiles={onRelinkFiles}
+                    />
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="divide-y divide-white/5">
+            {orderedTracks.map((track, idx) => (
+              <TrackRow
+                key={track.id}
+                track={track}
+                index={idx}
+                isCurrent={track.id === currentTrackId}
+                isPlaying={isPlaying}
+                isFav={favoriteSet.has(track.id)}
+                isMenuOpen={openMenuId === track.id}
+                isDownloading={Boolean(downloadingIds[track.id])}
+                isSelected={selectedSet.has(track.id)}
+                selectionMode={selectionMode}
+                playlists={playlists}
+                activePlaylistId={activePlaylistId}
+                allTracks={orderedTracks}
+                onToggleSelect={toggleSelectTrack}
+                onSetOpenMenuId={setOpenMenuId}
+                onPlayTrack={onPlayTrack}
+                onTogglePlayPause={onTogglePlayPause}
+                onToggleFavorite={onToggleFavorite}
+                onAddToQueue={onAddToQueue}
+                onAddTrackToPlaylist={onAddTrackToPlaylist}
+                onRemoveFromPlaylist={onRemoveFromPlaylist}
+                onDeleteTrack={onDeleteTrack}
+                onDownloadOffline={onDownloadOffline}
+                onRemoveOffline={onRemoveOffline}
+                onRelinkFiles={onRelinkFiles}
+              />
+            ))}
+          </div>
+        )}
       </div>
+
+      {showAlphabetRail && (
+        <AlphabetIndexRail
+          letters={alphaData.letters}
+          activeLetter={activeLetter}
+          onSelectLetter={handleSelectLetter}
+        />
+      )}
     </div>
   );
 });

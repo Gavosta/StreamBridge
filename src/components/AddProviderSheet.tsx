@@ -860,7 +860,7 @@ export function AddProviderSheet({
               type="button"
               onClick={() => setBitrate(r)}
               className={`px-2.5 py-1 rounded-md font-mono-tabular text-xs font-medium transition-colors ${
-                bitrate === r ? 'bg-white text-zinc-950' : 'text-zinc-400 hover:text-white'
+                bitrate === r ? 'bg-amber-500 text-zinc-950 font-semibold' : 'text-zinc-400 hover:text-white'
               }`}
             >
               {r} kbps
@@ -1028,7 +1028,7 @@ export function AddProviderSheet({
                   type="button"
                   disabled={busy && !plexWaitingAuth}
                   onClick={() => void startPlexPinFlow('browser')}
-                  className="w-full py-2.5 px-4 rounded-xl bg-[#E5A00D] hover:bg-[#f0ae1e] text-zinc-950 font-semibold text-sm flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
+                  className="w-full py-2.5 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold text-sm flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
                 >
                   {plexWaitingAuth && !plexLinkCode ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
@@ -1589,7 +1589,7 @@ export function AddProviderSheet({
                     onClick={() => setConnectionMode('proxy')}
                     className={`px-2.5 py-1 rounded-md font-medium ${
                       connectionMode === 'proxy'
-                        ? 'bg-zinc-200 text-zinc-950'
+                        ? 'bg-amber-500 text-zinc-950 font-semibold'
                         : 'text-zinc-400'
                     }`}
                   >
@@ -1600,7 +1600,7 @@ export function AddProviderSheet({
                     onClick={() => setConnectionMode('browser')}
                     className={`px-2.5 py-1 rounded-md font-medium ${
                       connectionMode === 'browser'
-                        ? 'bg-zinc-200 text-zinc-950'
+                        ? 'bg-amber-500 text-zinc-950 font-semibold'
                         : 'text-zinc-400'
                     }`}
                   >
@@ -1671,7 +1671,7 @@ export function AddProviderSheet({
                     onClick={() => setConnectionMode('proxy')}
                     className={`px-2.5 py-1 rounded-md font-medium ${
                       connectionMode === 'proxy'
-                        ? 'bg-zinc-200 text-zinc-950'
+                        ? 'bg-amber-500 text-zinc-950 font-semibold'
                         : 'text-zinc-400'
                     }`}
                   >
@@ -1682,7 +1682,7 @@ export function AddProviderSheet({
                     onClick={() => setConnectionMode('browser')}
                     className={`px-2.5 py-1 rounded-md font-medium ${
                       connectionMode === 'browser'
-                        ? 'bg-zinc-200 text-zinc-950'
+                        ? 'bg-amber-500 text-zinc-950 font-semibold'
                         : 'text-zinc-400'
                     }`}
                   >
@@ -1744,7 +1744,7 @@ export function AddProviderSheet({
                   onClick={() => setAmazonMode('m3u')}
                   className={`py-2 rounded-lg text-xs font-semibold ${
                     amazonMode === 'm3u' || amazonMode === 'browser'
-                      ? 'bg-zinc-800 text-white'
+                      ? 'bg-amber-500 text-zinc-950'
                       : 'text-zinc-400'
                   }`}
                 >
@@ -1754,7 +1754,7 @@ export function AddProviderSheet({
                   type="button"
                   onClick={() => setAmazonMode('bridge')}
                   className={`py-2 rounded-lg text-xs font-semibold ${
-                    amazonMode === 'bridge' ? 'bg-zinc-800 text-white' : 'text-zinc-400'
+                    amazonMode === 'bridge' ? 'bg-amber-500 text-zinc-950' : 'text-zinc-400'
                   }`}
                 >
                   Serveur Bridge API

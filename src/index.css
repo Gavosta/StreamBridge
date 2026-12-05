@@ -1,6 +1,20 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
+@theme {
+  --color-amber-50: #f4fce3;
+  --color-amber-100: #e7f8c2;
+  --color-amber-200: #cef189;
+  --color-amber-300: #b5e55e;
+  --color-amber-400: #92d813;
+  --color-amber-500: #76c10e;
+  --color-amber-600: #60a00a;
+  --color-amber-700: #497b0b;
+  --color-amber-800: #3b610f;
+  --color-amber-900: #325212;
+  --color-amber-950: #182d04;
+}
+
 :root {
   --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
   --font-sans: 'DM Sans', system-ui, -apple-system, sans-serif;
@@ -53,7 +67,7 @@ input[type='range'].studio-slider::-webkit-slider-thumb {
   width: 12px;
   height: 12px;
   border-radius: 9999px;
-  background: #f59e0b;
+  background: #92d813;
   margin-top: -4px;
   box-shadow: 0 0 0 2px #0b0d10;
   transition: transform 0.15s cubic-bezier(0.16, 1, 0.3, 1);
@@ -73,7 +87,7 @@ input[type='range'].studio-slider::-moz-range-thumb {
   height: 12px;
   border: none;
   border-radius: 9999px;
-  background: #f59e0b;
+  background: #92d813;
   box-shadow: 0 0 0 2px #0b0d10;
 }
 

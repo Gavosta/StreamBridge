@@ -180,7 +180,7 @@ export const ServersView = memo(function ServersView({
                 onClick={() => onChangeQuality(preferredFormat, rate)}
                 className={`px-3 py-1.5 rounded-lg font-mono-tabular text-xs font-medium transition-colors ${
                   preferredBitrate === rate
-                    ? 'bg-white text-zinc-950'
+                    ? 'bg-amber-500 text-zinc-950 font-semibold'
                     : 'bg-white/[0.06] text-zinc-300 hover:bg-white/10'
                 }`}
               >

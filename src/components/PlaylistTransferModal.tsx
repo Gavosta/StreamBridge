@@ -390,7 +390,7 @@ export function PlaylistTransferModal({
               <button
                 type="submit"
                 disabled={busy || !importText.trim()}
-                className="w-full py-2.5 rounded-xl bg-white hover:bg-zinc-200 text-zinc-950 font-semibold text-xs flex items-center justify-center gap-1.5 disabled:opacity-40"
+                className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold text-xs flex items-center justify-center gap-1.5 disabled:opacity-40"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>Importer la playlist</span>

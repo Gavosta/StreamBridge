@@ -43,13 +43,13 @@ export const TrackArtwork = memo(function TrackArtwork({
       case 'local':
         return <Music2 className={`${iconSize} text-amber-200/80`} />;
       case 'plex':
-        return <Disc3 className={`${iconSize} text-[#E5A00D]`} />;
+        return <Disc3 className={`${iconSize} text-amber-400`} />;
       case 'kodi':
         return <Disc3 className={`${iconSize} text-[#17B2E7]`} />;
       case 'amazon':
         return <Music2 className={`${iconSize} text-[#00A8E1]`} />;
       case 'subsonic':
-        return <Disc3 className={`${iconSize} text-yellow-400`} />;
+        return <Disc3 className={`${iconSize} text-amber-400`} />;
       default:
         return (
           <Disc3

@@ -74,7 +74,7 @@ export const SpectrumVisualizer = memo(function SpectrumVisualizer({
         const y = canvas.height - barH;
 
         ctx.fillStyle = isPlaying
-          ? `rgba(245, 158, 11, ${0.35 + magnitude * 0.65})`
+          ? `rgba(146, 216, 19, ${0.35 + magnitude * 0.65})`
           : 'rgba(161, 161, 170, 0.22)';
 
         ctx.beginPath();

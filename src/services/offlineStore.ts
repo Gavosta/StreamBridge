@@ -146,6 +146,21 @@ export async function getOfflineBlobUrl(trackId: string): Promise<string | null>
   }
 }
 
+export async function getOfflineAudioBlob(trackId: string): Promise<Blob | null> {
+  try {
+    const db = await openDb();
+    const record = await new Promise<StoredAudioRecord | undefined>((resolve, reject) => {
+      const tx = db.transaction(AUDIO_STORE, 'readonly');
+      const req = tx.objectStore(AUDIO_STORE).get(trackId);
+      req.onsuccess = () => resolve(req.result as StoredAudioRecord | undefined);
+      req.onerror = () => reject(req.error);
+    });
+    return record?.blob || null;
+  } catch {
+    return null;
+  }
+}
+
 export async function getOfflineArtworkUrl(trackId: string): Promise<string | null> {
   const cached = memoryArtworkUrlCache.get(trackId);
   if (cached) return cached;
@@ -335,6 +350,93 @@ export async function lookupOnlineLyrics(title: string, artist: string): Promise
       plainLyrics?: string | null;
     };
     return data.syncedLyrics || data.plainLyrics || null;
+  } catch {
+    return null;
+  }
+}
+
+export interface OnlineTrackMetadata {
+  title?: string;
+  artist?: string;
+  album?: string;
+  genre?: string;
+  year?: number;
+  artworkUrl?: string;
+}
+
+const PLACEHOLDER_META_VALUES = new Set([
+  'appareil local',
+  'artiste local',
+  'artiste inconnu',
+  'fichier local',
+  'album inconnu',
+  'audio sans titre',
+]);
+
+export async function lookupOnlineTrackMetadata(
+  title: string,
+  artist?: string
+): Promise<OnlineTrackMetadata | null> {
+  const cleanTitle = title.trim();
+  if (!cleanTitle) return null;
+  const cleanArtist =
+    artist && !PLACEHOLDER_META_VALUES.has(artist.trim().toLowerCase())
+      ? artist.trim()
+      : '';
+
+  try {
+    const res = await fetch(
+      `/api/metadata?title=${encodeURIComponent(cleanTitle)}&artist=${encodeURIComponent(cleanArtist)}`
+    );
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    if (res.ok && ct.includes('application/json')) {
+      const text = (await res.text()).trim();
+      if (text && !text.startsWith('<')) {
+        const data = JSON.parse(text) as { metadata?: OnlineTrackMetadata | null };
+        if (data.metadata) return data.metadata;
+      }
+    }
+  } catch {
+    // Fall back to direct iTunes lookup (Android APK / static mode)
+  }
+
+  try {
+    const url = new URL('https://itunes.apple.com/search');
+    url.searchParams.set('term', cleanArtist ? `${cleanArtist} ${cleanTitle}` : cleanTitle);
+    url.searchParams.set('entity', 'song');
+    url.searchParams.set('limit', '5');
+    const directRes = await fetch(url.toString());
+    if (!directRes.ok) return null;
+    const text = (await directRes.text()).trim();
+    if (!text || text.startsWith('<')) return null;
+    const data = JSON.parse(text) as {
+      results?: Array<{
+        trackName?: string;
+        artistName?: string;
+        collectionName?: string;
+        primaryGenreName?: string;
+        releaseDate?: string;
+        artworkUrl100?: string;
+      }>;
+    };
+    const results = Array.isArray(data.results) ? data.results : [];
+    if (results.length === 0) return null;
+    const normTitle = cleanTitle.toLowerCase();
+    const best =
+      results.find((r) => (r.trackName || '').toLowerCase() === normTitle) ||
+      results.find((r) => (r.trackName || '').toLowerCase().includes(normTitle)) ||
+      results[0];
+    const yearMatch = best.releaseDate ? best.releaseDate.match(/^(\d{4})/) : null;
+    return {
+      title: best.trackName || undefined,
+      artist: best.artistName || undefined,
+      album: best.collectionName || undefined,
+      genre: best.primaryGenreName || undefined,
+      year: yearMatch ? Number(yearMatch[1]) : undefined,
+      artworkUrl: best.artworkUrl100
+        ? best.artworkUrl100.replace(/100x100bb/i, '600x600bb')
+        : undefined,
+    };
   } catch {
     return null;
   }

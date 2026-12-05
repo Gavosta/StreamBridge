@@ -13,7 +13,10 @@ import {
   deleteOfflineTracksBatch,
   getAllOfflineSnapshot,
   getOfflineArtworkUrl,
+  getOfflineAudioBlob,
   lookupOnlineLyrics,
+  lookupOnlineTrackMetadata,
+  saveOfflineArtwork,
   saveOfflineBlob,
   saveOfflineLyrics,
 } from '../services/offlineStore';
@@ -49,6 +52,7 @@ import {
   ToastMessage,
   Track,
 } from '../types/audio';
+import { extractAudioTags } from '../utils/audioTags';
 import { extractFilenameMeta } from '../utils/formatters';
 
 const STORAGE_KEYS = {
@@ -83,6 +87,7 @@ const DEFAULT_HOME_SETTINGS: HomeDisplaySettings = {
   showGenres: true,
   showPlaylists: true,
   showRecentlyPlayed: true,
+  showDiscoverArtists: true,
   showServers: true,
   showLibrary: true,
 };
@@ -323,6 +328,123 @@ export function useStreamBridge() {
           };
         })
       );
+
+      const localTargets = stateRef.current.tracks.filter(
+        (t) =>
+          t.sourceType === 'local' &&
+          audioBytes[t.id] !== undefined &&
+          (!artworkIds.has(t.id) ||
+            t.artist === 'Appareil local' ||
+            t.album === 'Appareil local' ||
+            t.genre === 'Fichier local')
+      );
+
+      for (const target of localTargets) {
+        if (!active) break;
+        const blob = await getOfflineAudioBlob(target.id);
+        const tags = blob ? await extractAudioTags(blob) : {};
+        if (!active) break;
+
+        let nextTitle = tags.title || target.title;
+        let nextArtist =
+          tags.artist && (target.artist === 'Appareil local' || target.artist === 'Artiste local')
+            ? tags.artist
+            : target.artist;
+        let nextAlbum =
+          tags.album && target.album === 'Appareil local' ? tags.album : target.album;
+        let nextGenre =
+          tags.genre && target.genre === 'Fichier local' ? tags.genre : target.genre;
+        let nextYear = tags.year || target.year;
+
+        let artUrl: string | undefined;
+        if (tags.artworkBlob && !artworkIds.has(target.id)) {
+          try {
+            artUrl = await saveOfflineArtwork(target.id, tags.artworkBlob);
+          } catch {
+            // Best-effort artwork cache
+          }
+        }
+
+        const missingArtwork = !artworkIds.has(target.id) && !artUrl && !target.artworkUrl;
+        const missingFields =
+          nextArtist === 'Appareil local' ||
+          nextArtist === 'Artiste local' ||
+          nextAlbum === 'Appareil local' ||
+          nextGenre === 'Fichier local';
+
+        if (missingArtwork || missingFields) {
+          const online = await lookupOnlineTrackMetadata(nextTitle, nextArtist);
+          if (!active) break;
+          if (online) {
+            if (nextArtist === 'Appareil local' || nextArtist === 'Artiste local') {
+              nextArtist = online.artist || nextArtist;
+            }
+            if (nextAlbum === 'Appareil local') {
+              nextAlbum = online.album || nextAlbum;
+            }
+            if (nextGenre === 'Fichier local') {
+              nextGenre = online.genre || nextGenre;
+            }
+            if (!tags.year && online.year) {
+              nextYear = online.year;
+            }
+            if (missingArtwork && online.artworkUrl) {
+              try {
+                const imgRes = await fetch(online.artworkUrl);
+                if (imgRes.ok) {
+                  const imgBlob = await imgRes.blob();
+                  artUrl = await saveOfflineArtwork(target.id, imgBlob);
+                } else {
+                  artUrl = online.artworkUrl;
+                }
+              } catch {
+                artUrl = online.artworkUrl;
+              }
+            }
+          }
+        }
+
+        if (tags.lyrics && !lyricsMap[target.id]) {
+          try {
+            await saveOfflineLyrics(target.id, tags.lyrics);
+          } catch {
+            // Best-effort lyrics cache
+          }
+        }
+        if (!active) break;
+
+        if (
+          nextTitle !== target.title ||
+          nextArtist !== target.artist ||
+          nextAlbum !== target.album ||
+          nextGenre !== target.genre ||
+          nextYear !== target.year ||
+          tags.duration ||
+          tags.bitrate ||
+          tags.lyrics ||
+          artUrl
+        ) {
+          setTracks((prev) =>
+            prev.map((t) => {
+              if (t.id !== target.id) return t;
+              return {
+                ...t,
+                title: nextTitle,
+                artist: nextArtist,
+                album: nextAlbum,
+                genre: nextGenre,
+                year: nextYear,
+                duration: tags.duration || t.duration,
+                bitrate: tags.bitrate || t.bitrate,
+                artworkUrl: artUrl || t.artworkUrl,
+                hasCachedArtwork: Boolean(artUrl) || t.hasCachedArtwork,
+                lyrics: tags.lyrics || t.lyrics,
+                hasCachedLyrics: Boolean(tags.lyrics) || t.hasCachedLyrics,
+              };
+            })
+          );
+        }
+      }
     });
     return () => {
       active = false;
@@ -355,9 +477,11 @@ export function useStreamBridge() {
   useEffect(() => {
     const timer = setTimeout(() => {
       try {
-        const serializable = tracks.map((t) =>
-          t.sourceType === 'local' ? { ...t, streamUrl: '' } : t
-        );
+        const serializable = tracks.map((t) => ({
+          ...t,
+          streamUrl: t.sourceType === 'local' ? '' : t.streamUrl,
+          artworkUrl: t.artworkUrl?.startsWith('blob:') ? undefined : t.artworkUrl,
+        }));
         localStorage.setItem(STORAGE_KEYS.tracks, JSON.stringify(serializable));
       } catch {
         // Ignore quota exceeded
@@ -760,15 +884,24 @@ export function useStreamBridge() {
 
       for (const file of fileArray) {
         const meta = extractFilenameMeta(file.name);
+        const tags = await extractAudioTags(file);
         const tempUrl = URL.createObjectURL(file);
-        const probedDuration = await probeAudioDuration(tempUrl);
+        const probedDuration = tags.duration || (await probeAudioDuration(tempUrl));
         URL.revokeObjectURL(tempUrl);
+
+        let resolvedTitle = tags.title || meta.title;
+        let resolvedArtist = tags.artist || meta.artist;
+        let resolvedAlbum = tags.album || 'Appareil local';
+        let resolvedGenre = tags.genre || 'Fichier local';
+        let resolvedYear = tags.year || new Date().getFullYear();
+        const resolvedBitrate = tags.bitrate || (meta.format === 'WAV' ? '1411 kbps' : '320 kbps');
 
         const existingRelink = tracks.find(
           (t) =>
             t.sourceType === 'local' &&
             t.needsRelink &&
-            t.title.toLowerCase() === meta.title.toLowerCase()
+            (t.title.toLowerCase() === meta.title.toLowerCase() ||
+              t.title.toLowerCase() === resolvedTitle.toLowerCase())
         );
 
         const trackId =
@@ -786,6 +919,60 @@ export function useStreamBridge() {
           offlineUrl = URL.createObjectURL(file);
         }
 
+        let cachedArtUrl: string | undefined;
+        if (tags.artworkBlob) {
+          try {
+            cachedArtUrl = await saveOfflineArtwork(trackId, tags.artworkBlob);
+          } catch {
+            cachedArtUrl = URL.createObjectURL(tags.artworkBlob);
+          }
+        }
+
+        if (
+          !cachedArtUrl ||
+          resolvedArtist === 'Appareil local' ||
+          resolvedArtist === 'Artiste local' ||
+          resolvedAlbum === 'Appareil local' ||
+          resolvedGenre === 'Fichier local'
+        ) {
+          const online = await lookupOnlineTrackMetadata(resolvedTitle, resolvedArtist);
+          if (online) {
+            if (resolvedArtist === 'Appareil local' || resolvedArtist === 'Artiste local') {
+              resolvedArtist = online.artist || resolvedArtist;
+            }
+            if (resolvedAlbum === 'Appareil local') {
+              resolvedAlbum = online.album || resolvedAlbum;
+            }
+            if (resolvedGenre === 'Fichier local') {
+              resolvedGenre = online.genre || resolvedGenre;
+            }
+            if (!tags.year && online.year) {
+              resolvedYear = online.year;
+            }
+            if (!cachedArtUrl && online.artworkUrl) {
+              try {
+                const imgRes = await fetch(online.artworkUrl);
+                if (imgRes.ok) {
+                  const imgBlob = await imgRes.blob();
+                  cachedArtUrl = await saveOfflineArtwork(trackId, imgBlob);
+                } else {
+                  cachedArtUrl = online.artworkUrl;
+                }
+              } catch {
+                cachedArtUrl = online.artworkUrl;
+              }
+            }
+          }
+        }
+
+        if (tags.lyrics) {
+          try {
+            await saveOfflineLyrics(trackId, tags.lyrics);
+          } catch {
+            // Best-effort lyrics cache
+          }
+        }
+
         if (existingRelink) {
           relinkedCount++;
           setTracks((prev) =>
@@ -793,12 +980,28 @@ export function useStreamBridge() {
               t.id === existingRelink.id
                 ? {
                     ...t,
+                    title: resolvedTitle || t.title,
+                    artist:
+                      tags.artist ||
+                      (t.artist === 'Appareil local' ? resolvedArtist : t.artist),
+                    album:
+                      tags.album ||
+                      (t.album === 'Appareil local' ? resolvedAlbum : t.album),
+                    genre:
+                      tags.genre ||
+                      (t.genre === 'Fichier local' ? resolvedGenre : t.genre),
+                    year: tags.year || t.year,
                     streamUrl: offlineUrl,
                     needsRelink: false,
                     isOffline: savedOffline,
                     offlineSizeBytes: offlineSize,
                     duration: probedDuration || t.duration,
+                    bitrate: resolvedBitrate || t.bitrate,
                     fileSize: file.size,
+                    artworkUrl: cachedArtUrl || t.artworkUrl,
+                    hasCachedArtwork: Boolean(cachedArtUrl) || t.hasCachedArtwork,
+                    lyrics: tags.lyrics || t.lyrics,
+                    hasCachedLyrics: Boolean(tags.lyrics) || t.hasCachedLyrics,
                   }
                 : t
             )
@@ -806,17 +1009,21 @@ export function useStreamBridge() {
         } else {
           const newTrack: Track = {
             id: trackId,
-            title: meta.title,
-            artist: meta.artist,
-            album: 'Appareil local',
+            title: resolvedTitle,
+            artist: resolvedArtist,
+            album: resolvedAlbum,
             duration: probedDuration,
             sourceType: 'local',
             streamUrl: offlineUrl,
+            artworkUrl: cachedArtUrl,
+            hasCachedArtwork: Boolean(cachedArtUrl),
             format: meta.format,
-            bitrate: meta.format === 'WAV' ? '1411 kbps' : '320 kbps',
+            bitrate: resolvedBitrate,
             fileSize: file.size,
-            genre: 'Fichier local',
-            year: new Date().getFullYear(),
+            genre: resolvedGenre,
+            year: resolvedYear,
+            lyrics: tags.lyrics,
+            hasCachedLyrics: Boolean(tags.lyrics),
             addedAt: Date.now(),
             isOffline: savedOffline,
             offlineSizeBytes: savedOffline ? offlineSize : undefined,

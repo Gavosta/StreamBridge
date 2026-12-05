@@ -77,6 +77,7 @@ export interface HomeDisplaySettings {
   showGenres: boolean;
   showPlaylists: boolean;
   showRecentlyPlayed: boolean;
+  showDiscoverArtists?: boolean;
   showServers: boolean;
   showLibrary: boolean;
 }
