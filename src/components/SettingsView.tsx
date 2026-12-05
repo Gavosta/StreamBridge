@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { memo, useEffect } from 'react';
 import {
   Check,
   Download,
@@ -30,13 +30,16 @@ interface SettingsViewProps {
   offlineTotalBytes: number;
   otaState: GitHubOtaState;
   githubUpdateInfo: GitHubUpdateInfo | null;
+  checkingOta?: boolean;
   applyingOta: boolean;
   onChangeHomeSettings: (next: HomeDisplaySettings) => void;
   onChangeCacheOptions: (next: CacheOptions) => void;
   onChangeQuality: (format: AudioQualityFormat, bitrate: AudioBitrate) => void;
   onClearOfflineCache: () => void;
   onOpenEqualizer: () => void;
+  onCheckUpdates?: () => void;
   onApplyUpdate: () => void;
+  onInstallApk?: () => void;
 }
 
 function ToggleRow({
@@ -84,14 +87,21 @@ export const SettingsView = memo(function SettingsView({
   offlineTotalBytes,
   otaState,
   githubUpdateInfo,
+  checkingOta = false,
   applyingOta,
   onChangeHomeSettings,
   onChangeCacheOptions,
   onChangeQuality,
   onClearOfflineCache,
   onOpenEqualizer,
+  onCheckUpdates,
   onApplyUpdate,
+  onInstallApk,
 }: SettingsViewProps) {
+  useEffect(() => {
+    onCheckUpdates?.();
+  }, [onCheckUpdates]);
+
   const toggleHome = (key: keyof HomeDisplaySettings) => {
     onChangeHomeSettings({
       ...homeSettings,
@@ -117,12 +127,12 @@ export const SettingsView = memo(function SettingsView({
         </p>
       </div>
 
-      {/* Section 0: Automatic Updates — Single Update Button Only */}
+      {/* Section 0: Automatic Updates */}
       <section className="rounded-2xl border border-amber-500/25 bg-[#12151C] p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-white">
-              <RefreshCw className="w-4 h-4 text-amber-400" />
+              <RefreshCw className={`w-4 h-4 text-amber-400 ${checkingOta ? 'animate-spin' : ''}`} />
               <span>Mises à jour de l’application</span>
               <span className="font-mono-tabular text-xs font-medium text-amber-300">
                 · v{githubUpdateInfo?.currentVersion || otaState.syncedVersion || '1.2.0'}
@@ -134,45 +144,54 @@ export const SettingsView = memo(function SettingsView({
                 ? `Nouvelle version disponible sur GitHub : ${githubUpdateInfo.latestRelease.tagName}.`
                 : githubUpdateInfo?.apkUpdateAvailable && githubUpdateInfo.latestRelease
                 ? `Nouvel APK Android disponible (${githubUpdateInfo.latestRelease.tagName}) — installé : b${githubUpdateInfo.apkVersionCode}.`
+                : githubUpdateInfo?.latestRelease
+                ? `Dernière version GitHub : ${githubUpdateInfo.latestRelease.tagName}.`
                 : 'Les mises à jour sont vérifiées automatiquement sur GitHub.'}
             </p>
           </div>
 
-          <button
-            onClick={onApplyUpdate}
-            disabled={applyingOta}
-            className="min-h-[42px] px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-50 whitespace-nowrap shrink-0 transition-colors"
-          >
-            {applyingOta ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <Download className="w-4 h-4" />
-            )}
-            <span>
-              {applyingOta
-                ? 'Installation en cours...'
-                : githubUpdateInfo?.updateAvailable && githubUpdateInfo.latestRelease
-                ? `Mettre à jour (${githubUpdateInfo.latestRelease.tagName})`
-                : 'Vérifier les mises à jour'}
-            </span>
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onApplyUpdate}
+              disabled={applyingOta || checkingOta}
+              className="min-h-[42px] px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-50 whitespace-nowrap shrink-0 transition-colors"
+            >
+              {applyingOta || checkingOta ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Download className="w-4 h-4" />
+              )}
+              <span>
+                {applyingOta
+                  ? 'Installation en cours...'
+                  : checkingOta && !githubUpdateInfo?.updateAvailable && !githubUpdateInfo?.apkUpdateAvailable
+                  ? 'Vérification...'
+                  : githubUpdateInfo?.updateAvailable && githubUpdateInfo.latestRelease
+                  ? `Mettre à jour (${githubUpdateInfo.latestRelease.tagName})`
+                  : githubUpdateInfo?.apkUpdateAvailable && githubUpdateInfo.latestRelease
+                  ? `Installer l’APK (${githubUpdateInfo.latestRelease.tagName})`
+                  : 'Vérifier les mises à jour'}
+              </span>
+            </button>
+          </div>
         </div>
 
         {(githubUpdateInfo?.apkUpdateAvailable && githubUpdateInfo.latestRelease?.apkAsset) ||
         githubUpdateInfo?.latestRelease?.exeAsset ? (
           <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/6 text-xs">
             {githubUpdateInfo?.apkUpdateAvailable && githubUpdateInfo.latestRelease?.apkAsset && (
-              <a
-                href={githubUpdateInfo.latestRelease.apkAsset.url}
-                target="_blank"
-                rel="noreferrer"
-                className="px-3.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 font-semibold inline-flex items-center gap-1.5"
+              <button
+                type="button"
+                onClick={onInstallApk || onApplyUpdate}
+                disabled={applyingOta}
+                className="px-3.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 transition-colors"
               >
                 <Smartphone className="w-3.5 h-3.5" />
                 <span>
-                  Télécharger l’APK Android ({githubUpdateInfo.latestRelease.tagName})
+                  Télécharger et installer l’APK ({githubUpdateInfo.latestRelease.tagName})
                 </span>
-              </a>
+              </button>
             )}
             {githubUpdateInfo?.latestRelease?.exeAsset && (
               <a

@@ -293,6 +293,7 @@ if (fs.existsSync(manifestPath)) {
     'android.permission.WAKE_LOCK',
     'android.permission.ACCESS_WIFI_STATE',
     'android.permission.POST_NOTIFICATIONS',
+    'android.permission.REQUEST_INSTALL_PACKAGES',
   ];
 
   const missingPermissions = requiredPermissions.filter(
@@ -330,5 +331,36 @@ if (fs.existsSync(manifestPath)) {
   }
 
   fs.writeFileSync(manifestPath, manifest, 'utf8');
-  console.log('Patched AndroidManifest.xml with foreground dataSync & mediaPlayback services.');
+  console.log('Patched AndroidManifest.xml with foreground services & APK install permission.');
+}
+
+const xmlDir = path.join(androidMainDir, 'res', 'xml');
+const filePathsXml = path.join(xmlDir, 'file_paths.xml');
+if (!fs.existsSync(xmlDir)) {
+  fs.mkdirSync(xmlDir, { recursive: true });
+}
+if (fs.existsSync(filePathsXml)) {
+  let xml = fs.readFileSync(filePathsXml, 'utf8');
+  const additions = [];
+  if (!xml.includes('<cache-path')) {
+    additions.push('    <cache-path name="apk_cache" path="." />');
+  }
+  if (!xml.includes('<files-path')) {
+    additions.push('    <files-path name="apk_files" path="." />');
+  }
+  if (additions.length > 0 && xml.includes('</paths>')) {
+    xml = xml.replace('</paths>', `${additions.join('\n')}\n</paths>`);
+    fs.writeFileSync(filePathsXml, xml, 'utf8');
+    console.log('Patched res/xml/file_paths.xml with APK FileProvider paths.');
+  }
+} else {
+  const defaultFilePaths = `<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <external-path name="my_images" path="Pictures" />
+    <cache-path name="apk_cache" path="." />
+    <files-path name="apk_files" path="." />
+</paths>
+`;
+  fs.writeFileSync(filePathsXml, defaultFilePaths, 'utf8');
+  console.log('Created res/xml/file_paths.xml with APK FileProvider paths.');
 }

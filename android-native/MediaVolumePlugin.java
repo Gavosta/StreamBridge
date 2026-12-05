@@ -297,6 +297,101 @@ public class MediaVolumePlugin extends Plugin {
     call.resolve(res);
   }
 
+  @PluginMethod
+  public void openExternalUrl(PluginCall call) {
+    String url = call.getString("url", "");
+    if (url == null || url.trim().isEmpty()) {
+      call.reject("URL manquante");
+      return;
+    }
+    String cleanUrl = url.trim();
+    if (!cleanUrl.startsWith("https://") && !cleanUrl.startsWith("http://")) {
+      call.reject("URL externe invalide");
+      return;
+    }
+    Activity activity = getActivity();
+    if (activity == null) {
+      call.reject("Activity indisponible");
+      return;
+    }
+    activity.runOnUiThread(() -> {
+      try {
+        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(cleanUrl));
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        activity.startActivity(intent);
+        JSObject res = new JSObject();
+        res.put("opened", true);
+        call.resolve(res);
+      } catch (Exception ex) {
+        call.reject(ex.getMessage() != null ? ex.getMessage() : "Impossible d'ouvrir l'URL.");
+      }
+    });
+  }
+
+  @PluginMethod
+  public void installApkUpdate(PluginCall call) {
+    String rawUrl = call.getString("url", "");
+    if (rawUrl == null || !isAllowedGitHubAssetUrl(rawUrl.trim())) {
+      call.reject("URL APK GitHub invalide.");
+      return;
+    }
+    final String apkUrl = rawUrl.trim();
+    if (otaExecutor == null || otaExecutor.isShutdown()) {
+      otaExecutor = Executors.newSingleThreadExecutor();
+    }
+    otaExecutor.execute(() -> {
+      File updatesDir = new File(getContext().getCacheDir(), "apk-updates");
+      if (!updatesDir.exists()) {
+        //noinspection ResultOfMethodCallIgnored
+        updatesDir.mkdirs();
+      }
+      File[] oldFiles = updatesDir.listFiles();
+      if (oldFiles != null) {
+        for (File f : oldFiles) {
+          if (f.isFile() && f.getName().endsWith(".apk")) {
+            //noinspection ResultOfMethodCallIgnored
+            f.delete();
+          }
+        }
+      }
+      File apkFile = new File(updatesDir, "StreamBridge-update-" + System.currentTimeMillis() + ".apk");
+      try {
+        downloadFileWithRedirects(apkUrl, apkFile);
+        Activity activity = getActivity();
+        Context ctx = activity != null ? activity : getContext();
+        Uri apkUri = androidx.core.content.FileProvider.getUriForFile(
+          ctx,
+          ctx.getPackageName() + ".fileprovider",
+          apkFile
+        );
+        Intent installIntent = new Intent(Intent.ACTION_VIEW);
+        installIntent.setDataAndType(apkUri, "application/vnd.android.package-archive");
+        installIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+        ctx.startActivity(installIntent);
+
+        JSObject res = new JSObject();
+        res.put("ok", true);
+        res.put("path", apkFile.getAbsolutePath());
+        call.resolve(res);
+      } catch (Exception ex) {
+        try {
+          Activity activity = getActivity();
+          Context ctx = activity != null ? activity : getContext();
+          Intent browserIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(apkUrl));
+          browserIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+          ctx.startActivity(browserIntent);
+          JSObject res = new JSObject();
+          res.put("ok", true);
+          res.put("fallbackBrowser", true);
+          call.resolve(res);
+        } catch (Exception fallbackEx) {
+          String msg = ex.getMessage();
+          call.reject(msg != null && !msg.isEmpty() ? msg : "Échec de l’installation de l’APK.");
+        }
+      }
+    });
+  }
+
   private long getApkVersionCode() {
     try {
       PackageInfo pInfo = getContext()
@@ -727,7 +822,7 @@ public class MediaVolumePlugin extends Plugin {
           .putLong("updatedAt", System.currentTimeMillis())
           .putBoolean("swPurgedNativeV2", true)
           .putBoolean("otaBootPending", true)
-          .putInt("otaBootAttempts", 1)
+          .putInt("otaBootAttempts", 0)
           .commit();
 
         purgeWebViewSwAndHttpCache();

@@ -37,6 +37,7 @@ const MAX_CONCURRENT_OFFLINE_DOWNLOADS = 3;
 import {
   applyInAppOtaUpdate,
   fetchGitHubUpdates,
+  triggerAndroidApkInstall,
 } from '../services/githubOta';
 import {
   downloadTextFile,
@@ -2772,6 +2773,8 @@ export function useStreamBridge() {
     [servers, playlists, favoriteIds, tracks, pushToast]
   );
 
+  const applyingOtaRef = useRef(false);
+
   const checkGitHubUpdates = useCallback(
     async (silent = false) => {
       setCheckingOta(true);
@@ -2782,8 +2785,10 @@ export function useStreamBridge() {
           pushToast(
             info.updateAvailable
               ? `Mise à jour GitHub disponible (${info.latestRelease?.tagName}).`
-              : `GitHub synchronisé (${info.latestCommit?.shortSha || info.currentVersion}).`,
-            info.updateAvailable ? 'success' : 'info'
+              : info.apkUpdateAvailable
+              ? `Nouvel APK Android disponible (${info.latestRelease?.tagName}).`
+              : `Application à jour (${info.latestRelease?.tagName || `v${info.currentVersion}`}).`,
+            info.updateAvailable || info.apkUpdateAvailable ? 'success' : 'info'
           );
         }
         return info;
@@ -2803,6 +2808,8 @@ export function useStreamBridge() {
   );
 
   const applyGitHubOta = useCallback(async () => {
+    if (applyingOtaRef.current) return;
+    applyingOtaRef.current = true;
     setApplyingOta(true);
     try {
       const info = await fetchGitHubUpdates(githubRepo);
@@ -2816,6 +2823,27 @@ export function useStreamBridge() {
         'error'
       );
     } finally {
+      applyingOtaRef.current = false;
+      setApplyingOta(false);
+    }
+  }, [githubRepo, pushToast]);
+
+  const installAndroidApk = useCallback(async () => {
+    if (applyingOtaRef.current) return;
+    applyingOtaRef.current = true;
+    setApplyingOta(true);
+    try {
+      const info = await fetchGitHubUpdates(githubRepo);
+      setGithubUpdateInfo(info);
+      const res = await triggerAndroidApkInstall(info);
+      pushToast(res.message, 'success');
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : 'Impossible de télécharger ou installer l’APK.',
+        'error'
+      );
+    } finally {
+      applyingOtaRef.current = false;
       setApplyingOta(false);
     }
   }, [githubRepo, pushToast]);
@@ -3285,6 +3313,7 @@ export function useStreamBridge() {
     pushPlaylistToConnectedServer,
     checkGitHubUpdates,
     applyGitHubOta,
+    installAndroidApk,
     addRemoteUrlTrack,
     addRadioStation,
     removeTrack,

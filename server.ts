@@ -1689,7 +1689,36 @@ async function createApp() {
   // ---------------------------------------------------------------------------
   // 5C. GITHUB OTA UPDATES & RELEASE MANIFEST (APK / WINDOWS EXE / WEB BUNDLE)
   // ---------------------------------------------------------------------------
+  function parseVersionParts(raw: string): [number, number, number, number] | null {
+    const cleaned = raw.trim().replace(/^v/i, '');
+    const match = cleaned.match(/^(\d+)\.(\d+)\.(\d+)(?:[-.+]b?(\d+))?/i);
+    if (!match) return null;
+    return [
+      Number.parseInt(match[1], 10) || 0,
+      Number.parseInt(match[2], 10) || 0,
+      Number.parseInt(match[3], 10) || 0,
+      match[4] ? Number.parseInt(match[4], 10) || 0 : 0,
+    ];
+  }
+
+  function isRemoteVersionNewer(remoteTag: string, currentVersion: string): boolean {
+    const cleanRemote = remoteTag.trim().replace(/^v/i, '');
+    const cleanCurrent = currentVersion.trim().replace(/^v/i, '');
+    if (!cleanRemote || cleanRemote === cleanCurrent) return false;
+    const r = parseVersionParts(cleanRemote);
+    const c = parseVersionParts(cleanCurrent);
+    if (!r || !c) {
+      return cleanRemote !== cleanCurrent;
+    }
+    for (let i = 0; i < 4; i++) {
+      if (r[i] > c[i]) return true;
+      if (r[i] < c[i]) return false;
+    }
+    return false;
+  }
+
   app.get('/api/ota/manifest', async (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
     try {
       const fs = await import('node:fs/promises');
       const otaManifestPath = process.env.OTA_DIST_DIR
@@ -1713,6 +1742,7 @@ async function createApp() {
   });
 
   app.get('/api/github/updates', async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
     try {
       const repoParam = String(req.query.repo || 'Gavosta/StreamBridge').trim();
       if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repoParam)) {
@@ -1741,6 +1771,7 @@ async function createApp() {
         // Fallback defaults
       }
 
+      const bust = Date.now();
       const ghHeaders: Record<string, string> = {
         Accept: 'application/vnd.github+json',
         'User-Agent': 'StreamBridge-OTA/1.2',
@@ -1749,16 +1780,32 @@ async function createApp() {
         ghHeaders.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
       }
 
-      const [releaseRes, commitRes] = await Promise.all([
-        fetch(`https://api.github.com/repos/${repoParam}/releases/latest`, {
+      const [releaseRes, listRes, commitRes] = await Promise.all([
+        fetch(`https://api.github.com/repos/${repoParam}/releases/latest?_=${bust}`, {
           headers: ghHeaders,
           cache: 'no-store',
         }),
-        fetch(`https://api.github.com/repos/${repoParam}/commits/main`, {
+        fetch(`https://api.github.com/repos/${repoParam}/releases?per_page=5&_=${bust}`, {
+          headers: ghHeaders,
+          cache: 'no-store',
+        }),
+        fetch(`https://api.github.com/repos/${repoParam}/commits/main?_=${bust}`, {
           headers: ghHeaders,
           cache: 'no-store',
         }),
       ]);
+
+      if (!releaseRes.ok && !listRes.ok) {
+        const status = releaseRes.status || listRes.status;
+        if (status === 403 || status === 429) {
+          return res.status(502).json({
+            error: 'Limite de requêtes GitHub atteinte. Réessayez dans quelques minutes.',
+          });
+        }
+        return res.status(502).json({
+          error: `Impossible de vérifier les mises à jour sur GitHub (HTTP ${status}).`,
+        });
+      }
 
       type GitHubReleasePayload = {
         tag_name: string;
@@ -1766,21 +1813,42 @@ async function createApp() {
         published_at?: string;
         body?: string;
         html_url: string;
+        draft?: boolean;
+        prerelease?: boolean;
         assets?: Array<{ name: string; browser_download_url: string; size: number }>;
       };
 
-      let rel: GitHubReleasePayload | null = null;
+      let relLatest: GitHubReleasePayload | null = null;
       if (releaseRes.ok) {
-        rel = (await releaseRes.json()) as GitHubReleasePayload;
-      } else {
-        const listRes = await fetch(`https://api.github.com/repos/${repoParam}/releases?per_page=1`, {
-          headers: ghHeaders,
-          cache: 'no-store',
-        });
-        if (listRes.ok) {
-          const list = (await listRes.json()) as GitHubReleasePayload[];
-          rel = list[0] || null;
+        relLatest = (await releaseRes.json()) as GitHubReleasePayload;
+      }
+
+      let relNewest: GitHubReleasePayload | null = null;
+      if (listRes.ok) {
+        const list = (await listRes.json()) as GitHubReleasePayload[];
+        const stableList = (list || []).filter((r) => !r.draft && !r.prerelease);
+        const candidates = stableList.length > 0 ? stableList : (list || []).filter((r) => !r.draft);
+        for (const candidate of candidates) {
+          if (
+            !relNewest ||
+            (candidate.tag_name &&
+              relNewest.tag_name &&
+              isRemoteVersionNewer(candidate.tag_name, relNewest.tag_name))
+          ) {
+            relNewest = candidate;
+          }
         }
+      }
+
+      let rel: GitHubReleasePayload | null = relLatest || relNewest;
+      if (
+        relLatest &&
+        relNewest &&
+        relNewest.tag_name &&
+        relLatest.tag_name &&
+        isRemoteVersionNewer(relNewest.tag_name, relLatest.tag_name)
+      ) {
+        rel = relNewest;
       }
 
       let latestRelease: {
@@ -1839,8 +1907,9 @@ async function createApp() {
 
       let effectiveCommitRes = commitRes;
       if (!effectiveCommitRes.ok) {
-        effectiveCommitRes = await fetch(`https://api.github.com/repos/${repoParam}/commits/master`, {
+        effectiveCommitRes = await fetch(`https://api.github.com/repos/${repoParam}/commits/master?_=${bust}`, {
           headers: ghHeaders,
+          cache: 'no-store',
         });
       }
 
@@ -1861,8 +1930,10 @@ async function createApp() {
 
       const normalizedRemoteTag = latestRelease?.tagName?.replace(/^v/i, '') || '';
       const updateAvailable = Boolean(
-        normalizedRemoteTag && normalizedRemoteTag !== currentVersion
+        normalizedRemoteTag && isRemoteVersionNewer(normalizedRemoteTag, currentVersion)
       );
+      const remoteParts = normalizedRemoteTag ? parseVersionParts(normalizedRemoteTag) : null;
+      const remoteBuildNumber = remoteParts && remoteParts[3] > 0 ? remoteParts[3] : null;
 
       res.json({
         repo: repoParam,
@@ -1870,6 +1941,7 @@ async function createApp() {
         currentBuildId,
         checkedAt: Date.now(),
         updateAvailable,
+        remoteBuildNumber,
         latestRelease,
         latestCommit,
         repoUrl: `https://github.com/${repoParam}`,

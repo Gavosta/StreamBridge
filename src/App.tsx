@@ -404,8 +404,16 @@ export function App() {
     playerRef.current.toggleShuffle();
   }, []);
 
+  const handleCheckUpdates = useCallback(() => {
+    void playerRef.current.checkGitHubUpdates(true);
+  }, []);
+
   const handleApplyUpdate = useCallback(() => {
     void playerRef.current.applyGitHubOta();
+  }, []);
+
+  const handleInstallApk = useCallback(() => {
+    void playerRef.current.installAndroidApk();
   }, []);
 
   const handlePlayStation = useCallback((station: RadioStation) => {
@@ -760,13 +768,16 @@ export function App() {
                   offlineTotalBytes={player.offlineTotalBytes}
                   otaState={player.otaState}
                   githubUpdateInfo={player.githubUpdateInfo}
+                  checkingOta={player.checkingOta}
                   applyingOta={player.applyingOta}
                   onChangeHomeSettings={player.setHomeSettings}
                   onChangeCacheOptions={player.setCacheOptions}
                   onChangeQuality={handleChangeQuality}
                   onClearOfflineCache={handleClearOfflineCache}
                   onOpenEqualizer={handleOpenEqualizer}
+                  onCheckUpdates={handleCheckUpdates}
                   onApplyUpdate={handleApplyUpdate}
+                  onInstallApk={handleInstallApk}
                 />
               </Suspense>
             )}

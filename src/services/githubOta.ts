@@ -19,6 +19,12 @@ interface AndroidOtaPlugin {
   }) => Promise<{ ok: boolean; version?: string; path?: string }>;
   confirmOtaBoot?: () => Promise<{ ok: boolean }>;
   rollbackFailedOta?: () => Promise<{ ok: boolean }>;
+  openAuthTab?: (options: { url: string }) => Promise<{ opened?: boolean }>;
+  openExternalUrl?: (options: { url: string }) => Promise<{ opened?: boolean }>;
+  installApkUpdate?: (options: {
+    url: string;
+    version?: string;
+  }) => Promise<{ ok: boolean; path?: string; fallbackBrowser?: boolean }>;
 }
 
 declare global {
@@ -166,7 +172,13 @@ async function fetchDirectGitHubUpdates(cleanRepo: string): Promise<GitHubUpdate
         apkVersionCode = status.apkVersionCode;
       }
       if (status?.hasOtaBundle && status.activeOtaVersion) {
-        currentVersion = status.activeOtaVersion;
+        if (
+          !currentVersion ||
+          isRemoteVersionNewer(status.activeOtaVersion, currentVersion) ||
+          currentVersion === '1.2.0'
+        ) {
+          currentVersion = status.activeOtaVersion;
+        }
       }
     } else if (typeof window !== 'undefined' && window.streamBridgeNative?.getOtaStatus) {
       const status = await window.streamBridgeNative.getOtaStatus();
@@ -178,24 +190,35 @@ async function fetchDirectGitHubUpdates(cleanRepo: string): Promise<GitHubUpdate
     // Ignore native status probe failure
   }
 
+  const bust = Date.now();
   const ghHeaders: Record<string, string> = {
     Accept: 'application/vnd.github+json',
   };
 
   const [releaseRes, listRes, commitRes] = await Promise.all([
-    fetch(`https://api.github.com/repos/${cleanRepo}/releases/latest`, {
+    fetch(`https://api.github.com/repos/${cleanRepo}/releases/latest?_=${bust}`, {
       headers: ghHeaders,
       cache: 'no-store',
     }),
-    fetch(`https://api.github.com/repos/${cleanRepo}/releases?per_page=1`, {
+    fetch(`https://api.github.com/repos/${cleanRepo}/releases?per_page=5&_=${bust}`, {
       headers: ghHeaders,
       cache: 'no-store',
     }),
-    fetch(`https://api.github.com/repos/${cleanRepo}/commits/main`, {
+    fetch(`https://api.github.com/repos/${cleanRepo}/commits/main?_=${bust}`, {
       headers: ghHeaders,
       cache: 'no-store',
     }),
   ]);
+
+  if (!releaseRes.ok && !listRes.ok) {
+    const status = releaseRes.status || listRes.status;
+    if (status === 403 || status === 429) {
+      throw new Error('Limite de requêtes GitHub atteinte. Réessayez dans quelques minutes.');
+    }
+    throw new Error(
+      `Impossible de vérifier les mises à jour sur GitHub (HTTP ${status || 'réseau'}).`
+    );
+  }
 
   type GitHubReleasePayload = {
     tag_name: string;
@@ -214,8 +237,19 @@ async function fetchDirectGitHubUpdates(cleanRepo: string): Promise<GitHubUpdate
   }
   let relNewest: GitHubReleasePayload | null = null;
   if (listRes.ok) {
-    const list = await parseJsonSafe<GitHubReleasePayload[]>(listRes);
-    relNewest = (list || []).find((r) => !r.draft && !r.prerelease) || list?.[0] || null;
+    const list = (await parseJsonSafe<GitHubReleasePayload[]>(listRes)) || [];
+    const stableList = list.filter((r) => !r.draft && !r.prerelease);
+    const candidates = stableList.length > 0 ? stableList : list.filter((r) => !r.draft);
+    for (const candidate of candidates) {
+      if (
+        !relNewest ||
+        (candidate.tag_name &&
+          relNewest.tag_name &&
+          isRemoteVersionNewer(candidate.tag_name, relNewest.tag_name))
+      ) {
+        relNewest = candidate;
+      }
+    }
   }
 
   let rel: GitHubReleasePayload | null = relLatest || relNewest;
@@ -259,10 +293,13 @@ async function fetchDirectGitHubUpdates(cleanRepo: string): Promise<GitHubUpdate
 
   let effectiveCommitRes = commitRes;
   if (!effectiveCommitRes.ok) {
-    effectiveCommitRes = await fetch(`https://api.github.com/repos/${cleanRepo}/commits/master`, {
-      headers: ghHeaders,
-      cache: 'no-store',
-    });
+    effectiveCommitRes = await fetch(
+      `https://api.github.com/repos/${cleanRepo}/commits/master?_=${bust}`,
+      {
+        headers: ghHeaders,
+        cache: 'no-store',
+      }
+    );
   }
 
   let latestCommit: GitHubUpdateInfo['latestCommit'] = null;
@@ -361,6 +398,70 @@ function isCapacitorNativeShell(): boolean {
   );
 }
 
+function triggerBrowserDownload(url: string, filename?: string): void {
+  if (typeof document === 'undefined') return;
+  const link = document.createElement('a');
+  link.href = url;
+  if (filename) link.download = filename;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+}
+
+export async function triggerAndroidApkInstall(info: GitHubUpdateInfo): Promise<{
+  mode: 'native_installer' | 'external_browser' | 'browser_download';
+  message: string;
+}> {
+  const apkUrl = info.latestRelease?.apkAsset?.url;
+  const apkName = info.latestRelease?.apkAsset?.name || 'StreamBridge-android.apk';
+  const tagName = info.latestRelease?.tagName || '';
+  const cleanVer = tagName.replace(/^v/i, '');
+
+  if (!apkUrl) {
+    throw new Error('Aucun fichier APK disponible pour cette version.');
+  }
+
+  const androidPlugin = getAndroidOtaPlugin();
+  if (androidPlugin?.installApkUpdate) {
+    const res = await androidPlugin.installApkUpdate({ url: apkUrl, version: cleanVer });
+    if (res?.fallbackBrowser) {
+      return {
+        mode: 'external_browser',
+        message: `Téléchargement de l’APK ${tagName} lancé dans le navigateur. Ouvrez le fichier téléchargé pour installer.`,
+      };
+    }
+    return {
+      mode: 'native_installer',
+      message: `Installateur Android ouvert pour l’APK ${tagName}.`,
+    };
+  }
+
+  if (androidPlugin?.openExternalUrl) {
+    await androidPlugin.openExternalUrl({ url: apkUrl });
+    return {
+      mode: 'external_browser',
+      message: `Téléchargement de l’APK ${tagName} lancé dans le navigateur. Ouvrez le fichier téléchargé pour installer.`,
+    };
+  }
+
+  if (androidPlugin?.openAuthTab) {
+    await androidPlugin.openAuthTab({ url: apkUrl });
+    return {
+      mode: 'external_browser',
+      message: `Téléchargement de l’APK ${tagName} lancé. Ouvrez le fichier téléchargé pour mettre à jour l’APK.`,
+    };
+  }
+
+  triggerBrowserDownload(apkUrl, apkName);
+  return {
+    mode: 'browser_download',
+    message: `Téléchargement de l’APK ${tagName} démarré.`,
+  };
+}
+
 export async function applyInAppOtaUpdate(info: GitHubUpdateInfo): Promise<{
   nextState: GitHubOtaState;
   reloaded: boolean;
@@ -410,12 +511,31 @@ export async function applyInAppOtaUpdate(info: GitHubUpdateInfo): Promise<{
         message: `Mise à jour v${nextVersion} installée automatiquement.`,
       };
     }
+
+    if (info.latestRelease?.exeAsset?.url) {
+      triggerBrowserDownload(
+        info.latestRelease.exeAsset.url,
+        info.latestRelease.exeAsset.name
+      );
+      return {
+        nextState: {
+          syncedVersion: info.currentVersion,
+          syncedSha: nextSha,
+          lastSyncedAt: Date.now(),
+        },
+        reloaded: false,
+        updated: true,
+        tone: 'info',
+        message: `Téléchargement de l’installateur Windows v${nextVersion} démarré.`,
+      };
+    }
   }
 
-  // 2. Android Capacitor Native Shell: download & install OTA web bundle internally inside the app (no APK download)
+  // 2. Android Capacitor Native Shell: apply OTA web bundle or launch APK installer if native APK is older
   if (isCapacitorNativeShell()) {
     if (!info.updateAvailable) {
-      if (info.apkUpdateAvailable && info.remoteBuildNumber && info.apkVersionCode) {
+      if (info.apkUpdateAvailable && info.latestRelease?.apkAsset?.url) {
+        const apkInstall = await triggerAndroidApkInstall(info);
         return {
           nextState: {
             syncedVersion: info.currentVersion,
@@ -423,9 +543,9 @@ export async function applyInAppOtaUpdate(info: GitHubUpdateInfo): Promise<{
             lastSyncedAt: Date.now(),
           },
           reloaded: false,
-          updated: false,
-          tone: 'info',
-          message: `Interface en v${info.currentVersion}, mais l’APK natif installé (b${info.apkVersionCode}) est plus ancien que b${info.remoteBuildNumber}. Téléchargez le nouvel APK ci-dessous.`,
+          updated: true,
+          tone: 'success',
+          message: apkInstall.message,
         };
       }
       return {
@@ -460,6 +580,21 @@ export async function applyInAppOtaUpdate(info: GitHubUpdateInfo): Promise<{
         updated: true,
         tone: 'success',
         message: `Mise à jour v${nextVersion} téléchargée et installée dans l’application...`,
+      };
+    }
+
+    if (info.latestRelease?.apkAsset?.url) {
+      const apkInstall = await triggerAndroidApkInstall(info);
+      return {
+        nextState: {
+          syncedVersion: info.currentVersion,
+          syncedSha: nextSha,
+          lastSyncedAt: Date.now(),
+        },
+        reloaded: false,
+        updated: true,
+        tone: 'success',
+        message: apkInstall.message,
       };
     }
 
