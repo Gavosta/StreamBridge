@@ -24,14 +24,72 @@ for (const fileName of ['MediaVolumePlugin.java', 'OfflineCacheService.java', 'M
 if (fs.existsSync(mainActivityPath)) {
   const mainActivitySource = `package com.gavosta.streambridge;
 
+import android.content.Context;
+import android.content.SharedPreferences;
 import android.os.Build;
 import android.os.Bundle;
 import android.webkit.WebView;
 import com.getcapacitor.BridgeActivity;
+import java.io.File;
 
 public class MainActivity extends BridgeActivity {
+  private static void deleteDirRecursively(File target) {
+    if (target == null || !target.exists()) return;
+    if (target.isDirectory()) {
+      File[] children = target.listFiles();
+      if (children != null) {
+        for (File child : children) {
+          deleteDirRecursively(child);
+        }
+      }
+    }
+    //noinspection ResultOfMethodCallIgnored
+    target.delete();
+  }
+
+  private static boolean isValidOtaDir(File dir) {
+    if (dir == null || !dir.isDirectory()) return false;
+    File indexFile = new File(dir, "index.html");
+    if (!indexFile.isFile() || indexFile.length() < 100) return false;
+    File assetsDir = new File(dir, "assets");
+    if (!assetsDir.isDirectory()) return false;
+    String[] files = assetsDir.list();
+    if (files == null || files.length == 0) return false;
+    for (String f : files) {
+      if (f != null && f.endsWith(".js")) return true;
+    }
+    return false;
+  }
+
+  private void ensureValidOtaBundleBeforeBridgeInit() {
+    try {
+      SharedPreferences capPrefs = getSharedPreferences("CapWebViewSettings", Context.MODE_PRIVATE);
+      String otaPath = capPrefs.getString("serverBasePath", null);
+      if (otaPath == null || otaPath.isEmpty()) return;
+
+      SharedPreferences otaPrefs = getSharedPreferences("StreamBridgeOtaPrefs", Context.MODE_PRIVATE);
+      boolean bootPending = otaPrefs.getBoolean("otaBootPending", false);
+      int bootAttempts = otaPrefs.getInt("otaBootAttempts", 0);
+      File otaDir = new File(otaPath);
+
+      if (!isValidOtaDir(otaDir) || (bootPending && bootAttempts >= 2)) {
+        capPrefs.edit().remove("serverBasePath").commit();
+        otaPrefs.edit().clear().commit();
+        deleteDirRecursively(new File(getFilesDir(), "ota-dist"));
+        deleteDirRecursively(new File(getFilesDir(), "ota-dist-backup"));
+        return;
+      }
+
+      if (bootPending) {
+        otaPrefs.edit().putInt("otaBootAttempts", bootAttempts + 1).commit();
+      }
+    } catch (Exception ignored) {
+    }
+  }
+
   @Override
   public void onCreate(Bundle savedInstanceState) {
+    ensureValidOtaBundleBeforeBridgeInit();
     registerPlugin(MediaVolumePlugin.class);
     super.onCreate(savedInstanceState);
   }
@@ -66,7 +124,7 @@ public class MainActivity extends BridgeActivity {
 }
 `;
   fs.writeFileSync(mainActivityPath, mainActivitySource, 'utf8');
-  console.log('Patched MainActivity.java with MediaVolumePlugin & background playback/cache keepalive.');
+  console.log('Patched MainActivity.java with MediaVolumePlugin, OTA boot watchdog & background keepalive.');
 }
 
 if (fs.existsSync(manifestPath)) {

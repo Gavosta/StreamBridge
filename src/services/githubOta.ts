@@ -16,6 +16,8 @@ interface AndroidOtaPlugin {
     bundleUrl: string;
     version: string;
   }) => Promise<{ ok: boolean; version?: string; path?: string }>;
+  confirmOtaBoot?: () => Promise<{ ok: boolean }>;
+  rollbackFailedOta?: () => Promise<{ ok: boolean }>;
 }
 
 declare global {
@@ -38,6 +40,17 @@ function getAndroidOtaPlugin(): AndroidOtaPlugin | null {
   return cap.Plugins.MediaVolume;
 }
 
+export async function confirmNativeOtaBoot(): Promise<void> {
+  try {
+    const plugin = getAndroidOtaPlugin();
+    if (plugin?.confirmOtaBoot) {
+      await plugin.confirmOtaBoot();
+    }
+  } catch {
+    // Older APK versions may not expose confirmOtaBoot
+  }
+}
+
 async function clearWebViewCachesAndSw(): Promise<void> {
   if (typeof caches !== 'undefined') {
     try {
@@ -50,7 +63,10 @@ async function clearWebViewCachesAndSw(): Promise<void> {
   if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
     try {
       const regs = await navigator.serviceWorker.getRegistrations();
-      await Promise.all(regs.map((r) => r.unregister()));
+      if (regs.length > 0) {
+        await Promise.all(regs.map((r) => r.unregister()));
+        await new Promise((r) => setTimeout(r, 150));
+      }
     } catch {
       // Ignore SW errors
     }

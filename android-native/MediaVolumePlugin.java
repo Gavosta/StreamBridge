@@ -303,6 +303,22 @@ public class MediaVolumePlugin extends Plugin {
     }
   }
 
+  private boolean hasValidOtaBundle(File dir) {
+    if (dir == null || !dir.isDirectory()) return false;
+    File indexFile = new File(dir, "index.html");
+    if (!indexFile.isFile() || indexFile.length() < 100) return false;
+    File assetsDir = new File(dir, "assets");
+    if (!assetsDir.isDirectory()) return false;
+    String[] children = assetsDir.list();
+    if (children == null || children.length == 0) return false;
+    for (String name : children) {
+      if (name != null && name.endsWith(".js")) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private void resetStaleOtaIfApkUpgraded() {
     try {
       SharedPreferences otaPrefs = getContext().getSharedPreferences(OTA_PREFS, Context.MODE_PRIVATE);
@@ -310,13 +326,18 @@ public class MediaVolumePlugin extends Plugin {
       long currentApkCode = getApkVersionCode();
       if (savedApkCode != -1L && currentApkCode != -1L && savedApkCode != currentApkCode) {
         deleteRecursively(new File(getContext().getFilesDir(), OTA_DIR_NAME));
-        otaPrefs.edit().clear().apply();
+        deleteRecursively(new File(getContext().getFilesDir(), OTA_DIR_NAME + "-backup"));
+        otaPrefs.edit().clear().commit();
         SharedPreferences capPrefs = getContext().getSharedPreferences(CAP_WEBVIEW_PREFS, Context.MODE_PRIVATE);
-        capPrefs.edit().remove(CAP_SERVER_PATH_KEY).apply();
+        capPrefs.edit().remove(CAP_SERVER_PATH_KEY).commit();
         Activity activity = getActivity();
         if (activity != null && getBridge() != null) {
           activity.runOnUiThread(() -> {
             try {
+              WebView wv = getBridge().getWebView();
+              if (wv != null) {
+                wv.clearCache(true);
+              }
               getBridge().setServerAssetPath("public");
             } catch (Exception ignored) {
             }
@@ -476,12 +497,57 @@ public class MediaVolumePlugin extends Plugin {
   public void getOtaStatus(PluginCall call) {
     SharedPreferences otaPrefs = getContext().getSharedPreferences(OTA_PREFS, Context.MODE_PRIVATE);
     File activeDir = new File(getContext().getFilesDir(), OTA_DIR_NAME);
-    boolean hasBundle = new File(activeDir, "index.html").exists();
+    boolean hasBundle = hasValidOtaBundle(activeDir);
     JSObject res = new JSObject();
     res.put("hasOtaBundle", hasBundle);
     res.put("activeOtaVersion", hasBundle ? otaPrefs.getString("activeOtaVersion", null) : null);
     res.put("apkVersionCode", getApkVersionCode());
     call.resolve(res);
+  }
+
+  @PluginMethod
+  public void confirmOtaBoot(PluginCall call) {
+    SharedPreferences otaPrefs = getContext().getSharedPreferences(OTA_PREFS, Context.MODE_PRIVATE);
+    if (otaPrefs.getBoolean("otaBootPending", false) || otaPrefs.getInt("otaBootAttempts", 0) != 0) {
+      otaPrefs.edit()
+        .putBoolean("otaBootPending", false)
+        .putInt("otaBootAttempts", 0)
+        .commit();
+    }
+    JSObject res = new JSObject();
+    res.put("ok", true);
+    call.resolve(res);
+  }
+
+  @PluginMethod
+  public void rollbackFailedOta(PluginCall call) {
+    try {
+      deleteRecursively(new File(getContext().getFilesDir(), OTA_DIR_NAME));
+      deleteRecursively(new File(getContext().getFilesDir(), OTA_DIR_NAME + "-backup"));
+      SharedPreferences otaPrefs = getContext().getSharedPreferences(OTA_PREFS, Context.MODE_PRIVATE);
+      otaPrefs.edit().clear().commit();
+      SharedPreferences capPrefs = getContext().getSharedPreferences(CAP_WEBVIEW_PREFS, Context.MODE_PRIVATE);
+      capPrefs.edit().remove(CAP_SERVER_PATH_KEY).commit();
+
+      Activity activity = getActivity();
+      if (activity != null && getBridge() != null) {
+        activity.runOnUiThread(() -> {
+          try {
+            WebView wv = getBridge().getWebView();
+            if (wv != null) {
+              wv.clearCache(true);
+            }
+            getBridge().setServerAssetPath("public");
+          } catch (Exception ignored) {
+          }
+        });
+      }
+      JSObject res = new JSObject();
+      res.put("ok", true);
+      call.resolve(res);
+    } catch (Exception ex) {
+      call.reject(ex.getMessage() != null ? ex.getMessage() : "Échec de restauration OTA.");
+    }
   }
 
   @PluginMethod
@@ -504,6 +570,7 @@ public class MediaVolumePlugin extends Plugin {
     otaExecutor.execute(() -> {
       File tempZip = new File(getContext().getCacheDir(), "streambridge-ota-" + System.currentTimeMillis() + ".zip");
       File stagingDir = new File(getContext().getFilesDir(), "ota-staging-" + System.currentTimeMillis());
+      File backupDir = new File(getContext().getFilesDir(), OTA_DIR_NAME + "-backup");
       try {
         downloadFileWithRedirects(bundleUrl, tempZip);
         unzipDirectory(tempZip, stagingDir);
@@ -513,26 +580,47 @@ public class MediaVolumePlugin extends Plugin {
           File nestedDist = new File(stagingDir, "dist");
           if (new File(nestedDist, "index.html").exists()) {
             bundleSource = nestedDist;
-          } else {
-            throw new IOException("Archive de mise à jour invalide (index.html introuvable).");
           }
+        }
+        if (!hasValidOtaBundle(bundleSource)) {
+          throw new IOException("Archive de mise à jour invalide ou incomplète (index.html/assets manquants).");
         }
 
         File activeDir = new File(getContext().getFilesDir(), OTA_DIR_NAME);
-        deleteRecursively(activeDir);
-        if (!bundleSource.renameTo(activeDir)) {
-          copyDirectory(bundleSource, activeDir);
+        deleteRecursively(backupDir);
+        boolean hadBackup = false;
+        if (activeDir.exists()) {
+          hadBackup = activeDir.renameTo(backupDir);
+          if (!hadBackup) {
+            deleteRecursively(activeDir);
+          }
         }
 
+        boolean installed = bundleSource.renameTo(activeDir);
+        if (!installed) {
+          copyDirectory(bundleSource, activeDir);
+        }
+        if (!hasValidOtaBundle(activeDir)) {
+          deleteRecursively(activeDir);
+          if (hadBackup && backupDir.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            backupDir.renameTo(activeDir);
+          }
+          throw new IOException("Échec de vérification du paquet OTA extrait.");
+        }
+        deleteRecursively(backupDir);
+
         SharedPreferences capPrefs = getContext().getSharedPreferences(CAP_WEBVIEW_PREFS, Context.MODE_PRIVATE);
-        capPrefs.edit().putString(CAP_SERVER_PATH_KEY, activeDir.getAbsolutePath()).apply();
+        capPrefs.edit().putString(CAP_SERVER_PATH_KEY, activeDir.getAbsolutePath()).commit();
 
         SharedPreferences otaPrefs = getContext().getSharedPreferences(OTA_PREFS, Context.MODE_PRIVATE);
         otaPrefs.edit()
           .putString("activeOtaVersion", version)
           .putLong("apkVersionCode", getApkVersionCode())
           .putLong("updatedAt", System.currentTimeMillis())
-          .apply();
+          .putBoolean("otaBootPending", true)
+          .putInt("otaBootAttempts", 0)
+          .commit();
 
         JSObject res = new JSObject();
         res.put("ok", true);
@@ -545,6 +633,10 @@ public class MediaVolumePlugin extends Plugin {
           final String nextPath = activeDir.getAbsolutePath();
           new Handler(Looper.getMainLooper()).postDelayed(() -> {
             try {
+              WebView wv = getBridge().getWebView();
+              if (wv != null) {
+                wv.clearCache(true);
+              }
               getBridge().setServerBasePath(nextPath);
             } catch (Exception ignored) {
             }
@@ -559,6 +651,7 @@ public class MediaVolumePlugin extends Plugin {
           tempZip.delete();
         }
         deleteRecursively(stagingDir);
+        deleteRecursively(backupDir);
       }
     });
   }
