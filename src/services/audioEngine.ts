@@ -548,7 +548,9 @@ class StreamBridgeAudioEngine {
     addListener?: (
       eventName: 'volumeChanged',
       cb: (data: { volume: number; muted: boolean }) => void
-    ) => Promise<{ remove: () => Promise<void> }>;
+    ) =>
+      | Promise<{ remove: () => Promise<void> | void }>
+      | { remove: () => Promise<void> | void };
   } | null {
     const cap = (window as unknown as {
       Capacitor?: {
@@ -560,7 +562,9 @@ class StreamBridgeAudioEngine {
             addListener?: (
               eventName: 'volumeChanged',
               cb: (data: { volume: number; muted: boolean }) => void
-            ) => Promise<{ remove: () => Promise<void> }>;
+            ) =>
+              | Promise<{ remove: () => Promise<void> | void }>
+              | { remove: () => Promise<void> | void };
           };
         };
       };
@@ -583,11 +587,16 @@ class StreamBridgeAudioEngine {
     listener: (data: { volume: number; muted: boolean }) => void
   ): Promise<(() => void) | null> {
     const plugin = this.getMediaVolumePlugin();
-    if (!plugin?.addListener) return null;
+    if (typeof plugin?.addListener !== 'function') return null;
     try {
-      const handle = await plugin.addListener('volumeChanged', listener);
+      const handle = await Promise.resolve(plugin.addListener('volumeChanged', listener));
+      if (!handle || typeof handle.remove !== 'function') return null;
       return () => {
-        void handle.remove();
+        try {
+          void Promise.resolve(handle.remove()).catch(() => {});
+        } catch {
+          // Ignore remove errors
+        }
       };
     } catch {
       return null;
@@ -599,8 +608,14 @@ class StreamBridgeAudioEngine {
     this.applyVolume();
     if (syncHardware) {
       const plugin = this.getMediaVolumePlugin();
-      if (plugin) {
-        void plugin.setVolume({ volume: this.volume, muted: this.muted }).catch(() => {});
+      if (typeof plugin?.setVolume === 'function') {
+        try {
+          void Promise.resolve(plugin.setVolume({ volume: this.volume, muted: this.muted })).catch(
+            () => {}
+          );
+        } catch {
+          // Ignore native setVolume error
+        }
       }
     }
   }
@@ -610,8 +625,14 @@ class StreamBridgeAudioEngine {
     this.applyVolume();
     if (syncHardware) {
       const plugin = this.getMediaVolumePlugin();
-      if (plugin) {
-        void plugin.setVolume({ volume: this.volume, muted: this.muted }).catch(() => {});
+      if (typeof plugin?.setVolume === 'function') {
+        try {
+          void Promise.resolve(plugin.setVolume({ volume: this.volume, muted: this.muted })).catch(
+            () => {}
+          );
+        } catch {
+          // Ignore native setVolume error
+        }
       }
     }
   }

@@ -71,15 +71,17 @@ const STREAMBRIDGE_OBJECT_KEYS = [
   'streambridge_ota_state_v1',
 ];
 
-function repairCorruptedLocalStorage(resetUiAndPrefs: boolean): void {
+function repairCorruptedLocalStorage(resetUiAndPrefs: boolean): boolean {
+  let modified = false;
   try {
     if (resetUiAndPrefs) {
       for (const k of Object.keys(localStorage)) {
         if (k.startsWith('streambridge_')) {
           localStorage.removeItem(k);
+          modified = true;
         }
       }
-      return;
+      return modified;
     }
 
     for (const key of STREAMBRIDGE_ARRAY_KEYS) {
@@ -89,14 +91,17 @@ function repairCorruptedLocalStorage(resetUiAndPrefs: boolean): void {
         const parsed = JSON.parse(raw);
         if (!Array.isArray(parsed)) {
           localStorage.removeItem(key);
+          modified = true;
         } else {
           const cleaned = parsed.filter((item) => item !== null && item !== undefined);
           if (cleaned.length !== parsed.length) {
             localStorage.setItem(key, JSON.stringify(cleaned));
+            modified = true;
           }
         }
       } catch {
         localStorage.removeItem(key);
+        modified = true;
       }
     }
 
@@ -107,14 +112,17 @@ function repairCorruptedLocalStorage(resetUiAndPrefs: boolean): void {
         const parsed = JSON.parse(raw);
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
           localStorage.removeItem(key);
+          modified = true;
         }
       } catch {
         localStorage.removeItem(key);
+        modified = true;
       }
     }
   } catch {
     // Ignore localStorage restrictions
   }
+  return modified;
 }
 
 interface ErrorBoundaryState {
@@ -137,14 +145,15 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
 
   componentDidCatch(_error: Error, _info: ErrorInfo) {
     try {
+      (window as unknown as { __STREAMBRIDGE_BOOTED__?: boolean }).__STREAMBRIDGE_BOOTED__ = true;
       if (!sessionStorage.getItem('sb_storage_repaired_v1')) {
         sessionStorage.setItem('sb_storage_repaired_v1', '1');
-        repairCorruptedLocalStorage(false);
+        const didModifyStorage = repairCorruptedLocalStorage(false);
         void hasActiveNativeOtaBundle().then((hasOta) => {
           if (hasOta && !sessionStorage.getItem('sb_ota_rolled_back_v1')) {
             sessionStorage.setItem('sb_ota_rolled_back_v1', '1');
             void rollbackNativeOta();
-          } else {
+          } else if (didModifyStorage) {
             window.location.reload();
           }
         });

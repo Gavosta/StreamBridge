@@ -59,13 +59,17 @@ export function updateBackgroundCacheProgress(
     return;
   }
   lastNotificationUpdateAt = now;
-  void plugin
-    .updateBackgroundCache({
-      completed: Math.max(0, completed),
-      total: Math.max(0, total),
-      title: title || '',
-    })
-    .catch(() => {});
+  try {
+    void Promise.resolve(
+      plugin.updateBackgroundCache({
+        completed: Math.max(0, completed),
+        total: Math.max(0, total),
+        title: title || '',
+      })
+    ).catch(() => {});
+  } catch {
+    // Ignore background cache notification error
+  }
 }
 
 export async function stopBackgroundCacheService(): Promise<void> {

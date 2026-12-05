@@ -107,40 +107,52 @@
                 window.Capacitor &&
                 window.Capacitor.Plugins &&
                 window.Capacitor.Plugins.MediaVolume;
+              var showFallbackScreen = function () {
+                if (!root || window.__STREAMBRIDGE_BOOTED__) return;
+                root.innerHTML =
+                  '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:#090A0D;color:#f4f4f5;font-family:system-ui,sans-serif;text-align:center;">' +
+                  '<div style="max-width:340px;width:100%;background:#12151C;border:1px solid rgba(255,255,255,0.1);border-radius:16px;padding:24px;">' +
+                  '<div style="font-size:16px;font-weight:700;margin-bottom:8px;">Démarrage interrompu</div>' +
+                  '<div style="font-size:13px;color:#a1a1aa;line-height:1.5;margin-bottom:18px;">Un cache ou une mise à jour locale empêche le chargement de l’interface.</div>' +
+                  '<button id="sb-recover-btn" style="width:100%;padding:12px 16px;border:none;border-radius:12px;background:#92d813;color:#090A0D;font-weight:700;font-size:14px;cursor:pointer;">Réparer et relancer</button>' +
+                  '</div></div>';
+                var btn = document.getElementById('sb-recover-btn');
+                if (btn) {
+                  btn.onclick = function () {
+                    purgeSwAndCaches().finally(function () {
+                      if (mv && typeof mv.rollbackFailedOta === 'function') {
+                        Promise.resolve(mv.rollbackFailedOta()).catch(function () {
+                          location.reload();
+                        });
+                      } else {
+                        location.reload();
+                      }
+                    });
+                  };
+                }
+              };
+
               if (
                 mv &&
+                typeof mv.getOtaStatus === 'function' &&
                 typeof mv.rollbackFailedOta === 'function' &&
                 !sessionStorage.getItem('sb_ota_rolled_back_v1')
               ) {
-                sessionStorage.setItem('sb_ota_rolled_back_v1', '1');
-                try {
-                  mv.rollbackFailedOta().catch(function () {});
-                  return;
-                } catch (e) {}
+                Promise.resolve(mv.getOtaStatus())
+                  .then(function (status) {
+                    if (status && status.hasOtaBundle) {
+                      sessionStorage.setItem('sb_ota_rolled_back_v1', '1');
+                      return Promise.resolve(mv.rollbackFailedOta());
+                    }
+                    showFallbackScreen();
+                  })
+                  .catch(function () {
+                    showFallbackScreen();
+                  });
+                return;
               }
 
-              if (!root || window.__STREAMBRIDGE_BOOTED__) return;
-              root.innerHTML =
-                '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:#090A0D;color:#f4f4f5;font-family:system-ui,sans-serif;text-align:center;">' +
-                '<div style="max-width:340px;width:100%;background:#12151C;border:1px solid rgba(255,255,255,0.1);border-radius:16px;padding:24px;">' +
-                '<div style="font-size:16px;font-weight:700;margin-bottom:8px;">Démarrage interrompu</div>' +
-                '<div style="font-size:13px;color:#a1a1aa;line-height:1.5;margin-bottom:18px;">Un cache ou une mise à jour locale empêche le chargement de l’interface.</div>' +
-                '<button id="sb-recover-btn" style="width:100%;padding:12px 16px;border:none;border-radius:12px;background:#92d813;color:#090A0D;font-weight:700;font-size:14px;cursor:pointer;">Réparer et relancer</button>' +
-                '</div></div>';
-              var btn = document.getElementById('sb-recover-btn');
-              if (btn) {
-                btn.onclick = function () {
-                  purgeSwAndCaches().finally(function () {
-                    if (mv && typeof mv.rollbackFailedOta === 'function') {
-                      mv.rollbackFailedOta().catch(function () {
-                        location.reload();
-                      });
-                    } else {
-                      location.reload();
-                    }
-                  });
-                };
-              }
+              showFallbackScreen();
             });
           }
 

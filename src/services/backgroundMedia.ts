@@ -28,7 +28,9 @@ interface MediaPlaybackPlugin {
   addListener?: (
     eventName: 'mediaControl',
     cb: (data: NativeMediaControlEvent) => void
-  ) => Promise<{ remove: () => Promise<void> }>;
+  ) =>
+    | Promise<{ remove: () => Promise<void> | void }>
+    | { remove: () => Promise<void> | void };
 }
 
 function getNativeMediaPlugin(): MediaPlaybackPlugin | null {
@@ -120,7 +122,11 @@ export function syncBackgroundMediaState(params: {
       lastNativeTrackId = '';
       lastNativePlaying = false;
       lastNativeBuffering = false;
-      void plugin.stopMediaPlayback?.().catch(() => {});
+      try {
+        void Promise.resolve(plugin.stopMediaPlayback?.()).catch(() => {});
+      } catch {
+        // Ignore stop errors
+      }
     }
     return;
   }
@@ -144,18 +150,22 @@ export function syncBackgroundMediaState(params: {
   lastNativePlaying = isPlaying;
   lastNativeBuffering = isBuffering;
 
-  void plugin
-    .updateMediaPlayback({
-      active: true,
-      isPlaying,
-      isBuffering,
-      title: track.title || 'StreamBridge',
-      artist: track.artist || '',
-      album: track.album || '',
-      duration: safeDuration,
-      position: safePosition,
-    })
-    .catch(() => {});
+  try {
+    void Promise.resolve(
+      plugin.updateMediaPlayback({
+        active: true,
+        isPlaying,
+        isBuffering,
+        title: track.title || 'StreamBridge',
+        artist: track.artist || '',
+        album: track.album || '',
+        duration: safeDuration,
+        position: safePosition,
+      })
+    ).catch(() => {});
+  } catch {
+    // Ignore native media update errors
+  }
 }
 
 export function registerMediaControlHandlers(handlers: {
@@ -202,11 +212,11 @@ export function registerMediaControlHandlers(handlers: {
   }
 
   let disposed = false;
-  let nativeRemove: (() => Promise<void>) | null = null;
+  let nativeRemove: (() => Promise<void> | void) | null = null;
   const plugin = getNativeMediaPlugin();
-  if (plugin?.addListener) {
-    void plugin
-      .addListener('mediaControl', (ev) => {
+  if (typeof plugin?.addListener === 'function') {
+    try {
+      const maybeHandleOrPromise = plugin.addListener('mediaControl', (ev) => {
         if (!ev?.action) return;
         switch (ev.action) {
           case 'play':
@@ -228,21 +238,35 @@ export function registerMediaControlHandlers(handlers: {
             }
             break;
         }
-      })
-      .then((handle) => {
-        if (disposed) {
-          void handle.remove();
-        } else {
-          nativeRemove = handle.remove;
-        }
-      })
-      .catch(() => {});
+      });
+
+      void Promise.resolve(maybeHandleOrPromise)
+        .then((handle) => {
+          if (!handle || typeof handle.remove !== 'function') return;
+          if (disposed) {
+            try {
+              void Promise.resolve(handle.remove()).catch(() => {});
+            } catch {
+              // Ignore remove errors
+            }
+          } else {
+            nativeRemove = handle.remove;
+          }
+        })
+        .catch(() => {});
+    } catch {
+      // Ignore native listener registration failure
+    }
   }
 
   cleanups.push(() => {
     disposed = true;
     if (nativeRemove) {
-      void nativeRemove().catch(() => {});
+      try {
+        void Promise.resolve(nativeRemove()).catch(() => {});
+      } catch {
+        // Ignore remove errors
+      }
     }
   });
 
