@@ -527,6 +527,129 @@ export async function lookupOnlineTrackMetadata(
   }
 }
 
+interface NativeDownloadPlugin {
+  downloadUrlToTempFile?: (opts: { url: string }) => Promise<{
+    path: string;
+    size: number;
+    contentType?: string;
+  }>;
+  deleteTempFile?: (opts: { path: string }) => Promise<{ ok?: boolean }>;
+}
+
+function getNativeDownloadSupport(): {
+  plugin: NativeDownloadPlugin;
+  convertFileSrc: (path: string) => string;
+} | null {
+  if (typeof window === 'undefined') return null;
+  const cap = (
+    window as unknown as {
+      Capacitor?: {
+        isNativePlatform?: () => boolean;
+        convertFileSrc?: (path: string) => string;
+        Plugins?: { MediaVolume?: NativeDownloadPlugin };
+      };
+    }
+  ).Capacitor;
+  if (!cap?.isNativePlatform?.() || !cap.Plugins?.MediaVolume?.downloadUrlToTempFile) {
+    return null;
+  }
+  const convertFileSrc =
+    typeof cap.convertFileSrc === 'function'
+      ? cap.convertFileSrc.bind(cap)
+      : (p: string) => `https://localhost/_capacitor_file_${p.startsWith('/') ? p : `/${p}`}`;
+  return { plugin: cap.Plugins.MediaVolume, convertFileSrc };
+}
+
+async function fetchBlobViaNativeAndroid(url: string): Promise<Blob> {
+  const native = getNativeDownloadSupport();
+  if (!native?.plugin.downloadUrlToTempFile) {
+    throw new Error('Téléchargement natif indisponible.');
+  }
+  const downloaded = await native.plugin.downloadUrlToTempFile({ url });
+  if (!downloaded?.path) {
+    throw new Error('Chemin temporaire natif manquant.');
+  }
+  try {
+    const localUrl = native.convertFileSrc(downloaded.path);
+    const localRes = await fetchWithTimeout(localUrl, {}, 60000);
+    if (!localRes.ok) {
+      throw new Error(`Lecture locale temporaire impossible (${localRes.status})`);
+    }
+    const rawBlob = await localRes.blob();
+    if (!rawBlob || rawBlob.size === 0) {
+      throw new Error('Fichier audio vide reçu.');
+    }
+    if (downloaded.contentType && !rawBlob.type) {
+      return new Blob([rawBlob], { type: downloaded.contentType });
+    }
+    return rawBlob;
+  } finally {
+    if (typeof native.plugin.deleteTempFile === 'function') {
+      void Promise.resolve(native.plugin.deleteTempFile({ path: downloaded.path })).catch(() => {});
+    }
+  }
+}
+
+async function fetchRemoteBlobResilient(
+  sourceUrl: string,
+  timeoutMs = 60000,
+  maxAttempts = 3
+): Promise<Blob> {
+  if (sourceUrl.startsWith('blob:')) {
+    try {
+      const res = await fetchWithTimeout(sourceUrl, {}, timeoutMs);
+      if (!res.ok) throw new Error(`Échec lecture locale (${res.status})`);
+      const blob = await res.blob();
+      if (!blob || blob.size === 0) throw new Error('Fichier local vide.');
+      return blob;
+    } catch {
+      throw new Error("Fichier local expiré — réimportez le fichier depuis l'appareil.");
+    }
+  }
+
+  const nativeCap = getNativeDownloadSupport();
+  if (sourceUrl.startsWith('/api/') && nativeCap) {
+    throw new Error('Lien proxy serveur inaccessible sur mobile — resynchronisez le serveur.');
+  }
+
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    try {
+      const response = await fetchWithTimeout(sourceUrl, {}, timeoutMs);
+      if (!response.ok) {
+        throw new Error(`Échec du téléchargement (${response.status})`);
+      }
+      const ct = (response.headers.get('content-type') || '').toLowerCase();
+      if (ct.includes('text/html')) {
+        throw new Error('Réponse HTML reçue à la place du fichier média.');
+      }
+      const fetched = await response.blob();
+      if (!fetched || fetched.size === 0) {
+        throw new Error('Fichier audio vide reçu.');
+      }
+      return fetched;
+    } catch (err) {
+      lastError = err;
+      const isHttpUrl = /^https?:\/\//i.test(sourceUrl);
+      if (isHttpUrl && nativeCap) {
+        try {
+          return await fetchBlobViaNativeAndroid(sourceUrl);
+        } catch (nativeErr) {
+          lastError = nativeErr;
+        }
+      }
+      if (attempt < maxAttempts - 1) {
+        const delayMs = attempt === 0 ? 800 : 2000;
+        await new Promise((r) => setTimeout(r, delayMs));
+      }
+    }
+  }
+
+  throw lastError instanceof Error
+    ? lastError
+    : new Error('Échec du téléchargement hors ligne.');
+}
+
 export async function cacheTrackForOffline(
   track: Track,
   preferredFormat: AudioQualityFormat = 'mp3',
@@ -562,31 +685,14 @@ export async function cacheTrackForOffline(
     }
 
     let blob: Blob | null = null;
-    let lastError: unknown = null;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        const response = await fetchWithTimeout(sourceUrl, {}, 60000);
-        if (!response.ok) {
-          throw new Error(`Échec du téléchargement (${response.status})`);
-        }
-        const fetched = await response.blob();
-        if (!fetched || fetched.size === 0) {
-          throw new Error('Fichier audio vide reçu.');
-        }
-        blob = fetched;
-        break;
-      } catch (err) {
-        lastError = err;
-        if (attempt < 2) {
-          await new Promise((r) => setTimeout(r, attempt === 0 ? 500 : 1500));
-        }
+    if (sourceUrl.startsWith('blob:')) {
+      const existingOffline = await getOfflineAudioBlob(track.id);
+      if (existingOffline && existingOffline.size > 0) {
+        blob = existingOffline;
       }
     }
-
     if (!blob) {
-      throw lastError instanceof Error
-        ? lastError
-        : new Error('Échec du téléchargement hors ligne.');
+      blob = await fetchRemoteBlobResilient(sourceUrl, 60000, 3);
     }
 
     const formatLabel = (track.format || preferredFormat).toUpperCase();
@@ -605,14 +711,11 @@ export async function cacheTrackForOffline(
   let hasSavedArtwork = Boolean(track.hasCachedArtwork);
   if (options.cacheArtwork && track.artworkUrl && !track.hasCachedArtwork) {
     try {
-      const artRes = await fetchWithTimeout(track.artworkUrl, {}, 15000);
-      if (artRes.ok) {
-        const artBlob = await artRes.blob();
-        if (artBlob && artBlob.size > 0) {
-          const savedUrl = await saveOfflineArtwork(track.id, artBlob, createObjUrl);
-          if (savedUrl) cachedArtworkUrl = savedUrl;
-          hasSavedArtwork = true;
-        }
+      const artBlob = await fetchRemoteBlobResilient(track.artworkUrl, 15000, 1);
+      if (artBlob && artBlob.size > 0) {
+        const savedUrl = await saveOfflineArtwork(track.id, artBlob, createObjUrl);
+        if (savedUrl) cachedArtworkUrl = savedUrl;
+        hasSavedArtwork = true;
       }
     } catch {
       // Artwork caching is best-effort
@@ -621,13 +724,17 @@ export async function cacheTrackForOffline(
 
   let cachedLyrics: string | undefined;
   if (options.cacheLyrics && !track.hasCachedLyrics) {
-    let text = track.lyrics || (await getOfflineLyrics(track.id));
-    if (!text) {
-      text = await lookupOnlineLyrics(track.title, track.artist);
-    }
-    if (text) {
-      await saveOfflineLyrics(track.id, text);
-      cachedLyrics = text;
+    try {
+      let text = track.lyrics || (await getOfflineLyrics(track.id));
+      if (!text) {
+        text = await lookupOnlineLyrics(track.title, track.artist);
+      }
+      if (text) {
+        await saveOfflineLyrics(track.id, text);
+        cachedLyrics = text;
+      }
+    } catch {
+      // Lyrics caching is best-effort
     }
   }
 

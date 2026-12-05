@@ -32,7 +32,7 @@ import {
   syncBackgroundMediaState,
 } from '../services/backgroundMedia';
 
-const MAX_CONCURRENT_OFFLINE_DOWNLOADS = 10;
+const MAX_CONCURRENT_OFFLINE_DOWNLOADS = 3;
 import {
   applyInAppOtaUpdate,
   fetchGitHubUpdates,

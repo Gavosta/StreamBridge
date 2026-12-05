@@ -35,6 +35,7 @@ import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -60,6 +61,7 @@ public class MediaVolumePlugin extends Plugin {
   private ScheduledExecutorService authScheduler;
   private ScheduledFuture<?> activePinTask;
   private ExecutorService otaExecutor;
+  private ExecutorService downloadExecutor;
 
   @Override
   public void load() {
@@ -111,6 +113,10 @@ public class MediaVolumePlugin extends Plugin {
     if (otaExecutor != null) {
       otaExecutor.shutdownNow();
       otaExecutor = null;
+    }
+    if (downloadExecutor != null) {
+      downloadExecutor.shutdownNow();
+      downloadExecutor = null;
     }
     if (volumeObserver != null) {
       getContext().getContentResolver().unregisterContentObserver(volumeObserver);
@@ -904,6 +910,133 @@ public class MediaVolumePlugin extends Plugin {
   public void isBackgroundCacheRunning(PluginCall call) {
     JSObject res = new JSObject();
     res.put("running", OfflineCacheService.isRunning());
+    call.resolve(res);
+  }
+
+  @PluginMethod
+  public void downloadUrlToTempFile(PluginCall call) {
+    String rawUrl = call.getString("url", "");
+    if (rawUrl == null || rawUrl.trim().isEmpty()) {
+      call.reject("URL manquante");
+      return;
+    }
+    final String initialUrl = rawUrl.trim();
+    try {
+      URL parsed = new URL(initialUrl);
+      String proto = parsed.getProtocol();
+      if (!"http".equalsIgnoreCase(proto) && !"https".equalsIgnoreCase(proto)) {
+        call.reject("Protocole non pris en charge");
+        return;
+      }
+    } catch (Exception ex) {
+      call.reject("URL invalide");
+      return;
+    }
+
+    if (downloadExecutor == null || downloadExecutor.isShutdown()) {
+      downloadExecutor = Executors.newFixedThreadPool(3);
+    }
+
+    downloadExecutor.execute(() -> {
+      File tempFile = new File(
+        getContext().getCacheDir(),
+        "sb_dl_" + UUID.randomUUID().toString() + ".tmp"
+      );
+      String currentUrl = initialUrl;
+      boolean completed = false;
+      try {
+        for (int hop = 0; hop < 6; hop++) {
+          URL target = new URL(currentUrl);
+          String proto = target.getProtocol();
+          if (!"http".equalsIgnoreCase(proto) && !"https".equalsIgnoreCase(proto)) {
+            throw new IOException("Redirection non autorisée.");
+          }
+          HttpURLConnection conn = (HttpURLConnection) target.openConnection();
+          conn.setInstanceFollowRedirects(false);
+          conn.setConnectTimeout(25000);
+          conn.setReadTimeout(90000);
+          conn.setRequestProperty("User-Agent", "StreamBridge-Android/1.2");
+          conn.setRequestProperty("Accept", "audio/*,*/*;q=0.8");
+          try {
+            int code = conn.getResponseCode();
+            if (
+              code == HttpURLConnection.HTTP_MOVED_PERM ||
+              code == HttpURLConnection.HTTP_MOVED_TEMP ||
+              code == HttpURLConnection.HTTP_SEE_OTHER ||
+              code == 307 ||
+              code == 308
+            ) {
+              String location = conn.getHeaderField("Location");
+              if (location == null || location.isEmpty()) {
+                throw new IOException("Redirection invalide (HTTP " + code + ")");
+              }
+              currentUrl = new URL(target, location).toString();
+              continue;
+            }
+            if (code < 200 || code >= 300) {
+              throw new IOException("Échec du téléchargement (HTTP " + code + ")");
+            }
+            String contentType = conn.getContentType();
+            if (contentType != null && contentType.toLowerCase(Locale.US).contains("text/html")) {
+              throw new IOException("Contenu HTML reçu à la place du média");
+            }
+            try (
+              InputStream in = new BufferedInputStream(conn.getInputStream());
+              FileOutputStream out = new FileOutputStream(tempFile)
+            ) {
+              byte[] buf = new byte[16384];
+              int read;
+              while ((read = in.read(buf)) != -1) {
+                out.write(buf, 0, read);
+              }
+            }
+            if (tempFile.length() <= 0) {
+              throw new IOException("Fichier média vide reçu");
+            }
+            completed = true;
+            JSObject res = new JSObject();
+            res.put("path", tempFile.getAbsolutePath());
+            res.put("size", tempFile.length());
+            res.put("contentType", contentType != null ? contentType : "audio/mpeg");
+            call.resolve(res);
+            return;
+          } finally {
+            conn.disconnect();
+          }
+        }
+        throw new IOException("Trop de redirections HTTP");
+      } catch (Exception ex) {
+        String msg = ex.getMessage();
+        call.reject(msg != null && !msg.isEmpty() ? msg : "Échec du téléchargement natif");
+      } finally {
+        if (!completed && tempFile.exists()) {
+          //noinspection ResultOfMethodCallIgnored
+          tempFile.delete();
+        }
+      }
+    });
+  }
+
+  @PluginMethod
+  public void deleteTempFile(PluginCall call) {
+    String path = call.getString("path", "");
+    if (path != null && !path.isEmpty()) {
+      try {
+        File cacheDir = getContext().getCacheDir().getCanonicalFile();
+        File target = new File(path).getCanonicalFile();
+        if (
+          target.getPath().startsWith(cacheDir.getPath() + File.separator) &&
+          target.getName().startsWith("sb_dl_") &&
+          target.exists()
+        ) {
+          //noinspection ResultOfMethodCallIgnored
+          target.delete();
+        }
+      } catch (Exception ignored) {
+      }
+    }
+    JSObject res = new JSObject();
+    res.put("ok", true);
     call.resolve(res);
   }
 }
