@@ -40,6 +40,8 @@ import {
 } from '../services/githubOta';
 import {
   downloadTextFile,
+  ensureProxyConnection,
+  invalidateProxyConnection,
   parsePlaylistFile,
   pushPlaylistToServer,
   serializePlaylistToJson,
@@ -89,6 +91,10 @@ const STORAGE_KEYS = {
   githubRepo: 'streambridge_github_repo_v1',
   otaAutoCheck: 'streambridge_ota_autocheck_v1',
   otaState: 'streambridge_ota_state_v1',
+  currentTrackId: 'streambridge_current_track_v2',
+  currentTime: 'streambridge_current_time_v2',
+  queueIds: 'streambridge_queue_v2',
+  playbackContextIds: 'streambridge_playback_context_v2',
 };
 
 function shuffleArray<T>(items: T[]): T[] {
@@ -461,16 +467,85 @@ export function useStreamBridge() {
   const [downloadingIds, setDownloadingIds] = useState<Record<string, boolean>>({});
   const [syncingServerIds, setSyncingServerIds] = useState<Record<string, boolean>>({});
 
+  const initialSessionRef = useRef<{
+    trackId: string | null;
+    time: number;
+    duration: number;
+    queueIds: string[];
+    contextIds: string[];
+  } | null>(null);
+
+  if (initialSessionRef.current === null) {
+    const validIds = new Set(tracks.map((t) => t.id));
+    const savedTrackId = loadJson<string>(STORAGE_KEYS.currentTrackId, '');
+    let resolvedTrackId: string | null =
+      savedTrackId && validIds.has(savedTrackId) ? savedTrackId : null;
+
+    if (!resolvedTrackId) {
+      const recentMatch = recentIds.find((id) => validIds.has(id));
+      if (recentMatch) {
+        resolvedTrackId = recentMatch;
+      } else {
+        const firstPlayable = tracks.find((t) => !t.needsRelink || t.isOffline);
+        resolvedTrackId = firstPlayable?.id ?? tracks[0]?.id ?? null;
+      }
+    }
+
+    const restoredTrack = resolvedTrackId
+      ? tracks.find((t) => t.id === resolvedTrackId) ?? null
+      : null;
+
+    let resolvedTime = 0;
+    if (restoredTrack && !restoredTrack.isLive) {
+      const savedPos = loadJson<{ trackId?: string; time?: number }>(
+        STORAGE_KEYS.currentTime,
+        {}
+      );
+      if (
+        savedPos.trackId === restoredTrack.id &&
+        typeof savedPos.time === 'number' &&
+        Number.isFinite(savedPos.time) &&
+        savedPos.time > 0
+      ) {
+        resolvedTime =
+          restoredTrack.duration > 0
+            ? Math.min(savedPos.time, Math.max(0, restoredTrack.duration - 0.5))
+            : savedPos.time;
+      }
+    }
+
+    const restoredQueue = loadSanitizedStringArray(STORAGE_KEYS.queueIds).filter((id) =>
+      validIds.has(id)
+    );
+    const restoredContext = loadSanitizedStringArray(STORAGE_KEYS.playbackContextIds).filter(
+      (id) => validIds.has(id)
+    );
+
+    initialSessionRef.current = {
+      trackId: resolvedTrackId,
+      time: resolvedTime,
+      duration: restoredTrack && !restoredTrack.isLive ? restoredTrack.duration || 0 : 0,
+      queueIds: restoredQueue,
+      contextIds: restoredContext,
+    };
+  }
+
   const [currentTrackId, setCurrentTrackId] = useState<string | null>(
-    () => tracks[0]?.id ?? null
+    () => initialSessionRef.current?.trackId ?? null
   );
-  const [queueIds, setQueueIds] = useState<string[]>([]);
+  const [queueIds, setQueueIds] = useState<string[]>(
+    () => initialSessionRef.current?.queueIds ?? []
+  );
   const [historyIds, setHistoryIds] = useState<string[]>([]);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
-  const [currentTime, setCurrentTime] = useState(0);
-  const [duration, setDuration] = useState(0);
+  const [currentTime, setCurrentTime] = useState(
+    () => initialSessionRef.current?.time ?? 0
+  );
+  const [duration, setDuration] = useState(
+    () => initialSessionRef.current?.duration ?? 0
+  );
   const [volume, setVolumeState] = useState<number>(() =>
     loadJson(STORAGE_KEYS.volume, 0.8)
   );
@@ -706,23 +781,51 @@ export function useStreamBridge() {
     setToasts((prev) => prev.filter((item) => item.id !== id));
   }, []);
 
+  const persistTracksSnapshot = useCallback((list: Track[]) => {
+    try {
+      const serializable = list.map((t) => ({
+        ...t,
+        streamUrl: t.sourceType === 'local' ? '' : t.streamUrl,
+        artworkUrl: t.artworkUrl?.startsWith('blob:') ? undefined : t.artworkUrl,
+        lyrics: t.hasCachedLyrics ? undefined : t.lyrics,
+      }));
+      localStorage.setItem(STORAGE_KEYS.tracks, JSON.stringify(serializable));
+    } catch {
+      // Ignore quota exceeded
+    }
+  }, []);
+
   // Debounced persistence for library & preferences so batch/slider updates never block UI
   useEffect(() => {
     const timer = setTimeout(() => {
-      try {
-        const serializable = tracks.map((t) => ({
-          ...t,
-          streamUrl: t.sourceType === 'local' ? '' : t.streamUrl,
-          artworkUrl: t.artworkUrl?.startsWith('blob:') ? undefined : t.artworkUrl,
-          lyrics: t.hasCachedLyrics ? undefined : t.lyrics,
-        }));
-        localStorage.setItem(STORAGE_KEYS.tracks, JSON.stringify(serializable));
-      } catch {
-        // Ignore quota exceeded
-      }
+      persistTracksSnapshot(tracks);
     }, tracks.length > 250 ? 900 : 250);
     return () => clearTimeout(timer);
-  }, [tracks]);
+  }, [tracks, persistTracksSnapshot]);
+
+  useEffect(() => {
+    try {
+      if (currentTrackId) {
+        localStorage.setItem(STORAGE_KEYS.currentTrackId, JSON.stringify(currentTrackId));
+      } else {
+        localStorage.removeItem(STORAGE_KEYS.currentTrackId);
+        localStorage.removeItem(STORAGE_KEYS.currentTime);
+      }
+    } catch {
+      // Ignore
+    }
+  }, [currentTrackId]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      try {
+        localStorage.setItem(STORAGE_KEYS.queueIds, JSON.stringify(queueIds));
+      } catch {
+        // Ignore
+      }
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [queueIds]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -896,11 +999,76 @@ export function useStreamBridge() {
     processedCount: 0,
   });
 
-  const playbackContextIdsRef = useRef<string[]>([]);
+  const playbackContextIdsRef = useRef<string[]>(
+    initialSessionRef.current?.contextIds ?? []
+  );
   const currentTimeRef = useRef(currentTime);
   currentTimeRef.current = currentTime;
   const historyIdsRef = useRef(historyIds);
   historyIdsRef.current = historyIds;
+  const lastSavedTimeAtRef = useRef(0);
+
+  const persistPlaybackContext = useCallback((ids: string[]) => {
+    playbackContextIdsRef.current = ids;
+    try {
+      localStorage.setItem(STORAGE_KEYS.playbackContextIds, JSON.stringify(ids));
+    } catch {
+      // Ignore
+    }
+  }, []);
+
+  const persistPlaybackPosition = useCallback((trackId: string | null, time: number) => {
+    try {
+      if (!trackId) {
+        localStorage.removeItem(STORAGE_KEYS.currentTime);
+        return;
+      }
+      const safeTime = Number.isFinite(time) && time > 0 ? time : 0;
+      localStorage.setItem(
+        STORAGE_KEYS.currentTime,
+        JSON.stringify({ trackId, time: safeTime })
+      );
+      lastSavedTimeAtRef.current = Date.now();
+    } catch {
+      // Ignore
+    }
+  }, []);
+
+  // Flush playback position, current track, queue, and tracks immediately when closing or backgrounding the app
+  useEffect(() => {
+    const flushSession = () => {
+      const s = stateRef.current;
+      persistTracksSnapshot(s.tracks);
+      try {
+        if (s.currentTrackId) {
+          localStorage.setItem(STORAGE_KEYS.currentTrackId, JSON.stringify(s.currentTrackId));
+        }
+        localStorage.setItem(STORAGE_KEYS.queueIds, JSON.stringify(s.queueIds));
+        localStorage.setItem(
+          STORAGE_KEYS.playbackContextIds,
+          JSON.stringify(playbackContextIdsRef.current)
+        );
+      } catch {
+        // Ignore
+      }
+      persistPlaybackPosition(s.currentTrackId, currentTimeRef.current);
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushSession();
+      }
+    };
+
+    window.addEventListener('pagehide', flushSession);
+    window.addEventListener('beforeunload', flushSession);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('pagehide', flushSession);
+      window.removeEventListener('beforeunload', flushSession);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [persistTracksSnapshot, persistPlaybackPosition]);
 
   const getContextPlayableTracks = useCallback(
     (allTracks: Track[]) => {
@@ -921,56 +1089,85 @@ export function useStreamBridge() {
     []
   );
 
-  const playTrackInternal = useCallback((track: Track, pushToHistory = true) => {
-    const prevId = stateRef.current.currentTrackId;
-    if (pushToHistory && prevId && prevId !== track.id) {
-      setHistoryIds((prev) => {
-        const next = [...prev.slice(-29), prevId];
-        historyIdsRef.current = next;
-        return next;
-      });
-    }
-    const syncArt = getCachedOfflineArtworkUrlSync(track.id);
-    const activeTrack = syncArt && syncArt !== track.artworkUrl
-      ? { ...track, artworkUrl: syncArt }
-      : track;
+  const startPlaybackWithProxyCheck = useCallback(
+    (activeTrack: Track, startTimeSec = 0) => {
+      const needsProxyPrecheck =
+        !activeTrack.isOffline &&
+        Boolean(activeTrack.streamUrl) &&
+        activeTrack.streamUrl.startsWith('/api/proxy/stream?');
 
-    stateRef.current.currentTrackId = activeTrack.id;
-    setCurrentTrackId(activeTrack.id);
-    setCurrentTime(0);
-    setDuration(activeTrack.duration || 0);
-    setRecentIds((prev) => [activeTrack.id, ...prev.filter((id) => id !== activeTrack.id)].slice(0, 20));
-    syncBackgroundMediaState({
-      track: activeTrack,
-      isPlaying: true,
-      isBuffering: true,
-      duration: activeTrack.duration || 0,
-      currentTime: 0,
-    });
-    void audioEngine.loadAndPlay(activeTrack, true);
-    void prewarmTrackArtwork(activeTrack);
-
-    const allTracks = stateRef.current.tracks;
-    const nextIds = stateRef.current.queueIds.slice(0, 2);
-    const nextCandidateId = nextIds[0];
-    if (nextCandidateId) {
-      const nextCandidate = allTracks.find((t) => t.id === nextCandidateId) || null;
-      audioEngine.prewarmTrack(nextCandidate);
-    }
-    for (const qid of nextIds) {
-      const qt = allTracks.find((t) => t.id === qid);
-      if (qt) void prewarmTrackArtwork(qt);
-    }
-    if (nextIds.length === 0 && playbackContextIdsRef.current.length > 0) {
-      const ctxIds = playbackContextIdsRef.current;
-      const idx = ctxIds.indexOf(activeTrack.id);
-      const fallbackNextId = idx >= 0 && idx + 1 < ctxIds.length ? ctxIds[idx + 1] : ctxIds[0];
-      if (fallbackNextId && fallbackNextId !== activeTrack.id) {
-        const nt = allTracks.find((t) => t.id === fallbackNextId);
-        if (nt) void prewarmTrackArtwork(nt);
+      if (needsProxyPrecheck) {
+        void ensureProxyConnection(activeTrack, stateRef.current.servers).finally(() => {
+          if (stateRef.current.currentTrackId === activeTrack.id) {
+            void audioEngine.loadAndPlay(activeTrack, true, startTimeSec);
+          }
+        });
+      } else {
+        void audioEngine.loadAndPlay(activeTrack, true, startTimeSec);
       }
-    }
-  }, []);
+    },
+    []
+  );
+
+  const playTrackInternal = useCallback(
+    (track: Track, pushToHistory = true, startTimeSec = 0) => {
+      const prevId = stateRef.current.currentTrackId;
+      if (pushToHistory && prevId && prevId !== track.id) {
+        setHistoryIds((prev) => {
+          const next = [...prev.slice(-29), prevId];
+          historyIdsRef.current = next;
+          return next;
+        });
+      }
+      const syncArt = getCachedOfflineArtworkUrlSync(track.id);
+      const activeTrack =
+        syncArt && syncArt !== track.artworkUrl ? { ...track, artworkUrl: syncArt } : track;
+
+      const resumeAt = !activeTrack.isLive && startTimeSec > 0 ? startTimeSec : 0;
+
+      stateRef.current.currentTrackId = activeTrack.id;
+      setCurrentTrackId(activeTrack.id);
+      currentTimeRef.current = resumeAt;
+      setCurrentTime(resumeAt);
+      setDuration(activeTrack.duration || 0);
+      persistPlaybackPosition(activeTrack.id, resumeAt);
+      setRecentIds((prev) =>
+        [activeTrack.id, ...prev.filter((id) => id !== activeTrack.id)].slice(0, 20)
+      );
+      syncBackgroundMediaState({
+        track: activeTrack,
+        isPlaying: true,
+        isBuffering: true,
+        duration: activeTrack.duration || 0,
+        currentTime: resumeAt,
+      });
+
+      startPlaybackWithProxyCheck(activeTrack, resumeAt);
+      void prewarmTrackArtwork(activeTrack);
+
+      const allTracks = stateRef.current.tracks;
+      const nextIds = stateRef.current.queueIds.slice(0, 2);
+      const nextCandidateId = nextIds[0];
+      if (nextCandidateId) {
+        const nextCandidate = allTracks.find((t) => t.id === nextCandidateId) || null;
+        audioEngine.prewarmTrack(nextCandidate);
+      }
+      for (const qid of nextIds) {
+        const qt = allTracks.find((t) => t.id === qid);
+        if (qt) void prewarmTrackArtwork(qt);
+      }
+      if (nextIds.length === 0 && playbackContextIdsRef.current.length > 0) {
+        const ctxIds = playbackContextIdsRef.current;
+        const idx = ctxIds.indexOf(activeTrack.id);
+        const fallbackNextId = idx >= 0 && idx + 1 < ctxIds.length ? ctxIds[idx + 1] : ctxIds[0];
+        if (fallbackNextId && fallbackNextId !== activeTrack.id) {
+          const nt = allTracks.find((t) => t.id === fallbackNextId);
+          if (nt) void prewarmTrackArtwork(nt);
+        }
+      }
+    },
+    [persistPlaybackPosition, startPlaybackWithProxyCheck]
+  );
 
   const playNext = useCallback(() => {
     const {
@@ -984,8 +1181,14 @@ export function useStreamBridge() {
     if (repeat === 'one' && currId) {
       const curr = allTracks.find((t) => t.id === currId);
       if (curr) {
+        currentTimeRef.current = 0;
         setCurrentTime(0);
-        void audioEngine.replayCurrent();
+        persistPlaybackPosition(curr.id, 0);
+        if (!audioEngine.hasLoadedTrack(curr.id)) {
+          startPlaybackWithProxyCheck(curr, 0);
+        } else {
+          void audioEngine.replayCurrent();
+        }
         return;
       }
     }
@@ -1116,11 +1319,18 @@ export function useStreamBridge() {
   useEffect(() => {
     audioEngine.setCallbacks({
       onTimeUpdate: (time, dur) => {
+        currentTimeRef.current = time;
         setCurrentTime(time);
         if (dur > 0) setDuration(dur);
+        if (Date.now() - lastSavedTimeAtRef.current >= 2000) {
+          persistPlaybackPosition(stateRef.current.currentTrackId, time);
+        }
       },
       onPlayStateChange: (playing) => {
         setIsPlaying(playing);
+        if (!playing) {
+          persistPlaybackPosition(stateRef.current.currentTrackId, currentTimeRef.current);
+        }
       },
       onBufferingChange: (buffering) => {
         setIsBuffering(buffering);
@@ -1129,13 +1339,16 @@ export function useStreamBridge() {
         playNext();
       },
       onError: (msg) => {
+        const currId = stateRef.current.currentTrackId;
+        const curr = currId ? stateRef.current.tracks.find((t) => t.id === currId) : null;
+        if (curr) invalidateProxyConnection(curr.streamUrl);
         pushToast(msg, 'error');
       },
       onWebAudioModeChange: (active) => {
         setEqActive(active);
       },
     });
-  }, [playNext, pushToast]);
+  }, [playNext, pushToast, persistPlaybackPosition]);
 
   useEffect(() => {
     if (sleepTimerMinutes === null) return;
@@ -1180,7 +1393,7 @@ export function useStreamBridge() {
       if (contextTracks && contextTracks.length > 0) {
         const playableContext = contextTracks.filter((t) => !t.needsRelink || t.isOffline);
         const ctxIds = playableContext.map((t) => t.id);
-        playbackContextIdsRef.current = ctxIds;
+        persistPlaybackContext(ctxIds);
 
         if (options?.respectShuffle && isShuffle && playableContext.length > 1) {
           startTrack = playableContext[Math.floor(Math.random() * playableContext.length)];
@@ -1201,7 +1414,7 @@ export function useStreamBridge() {
         const allPlayableIds = stateRef.current.tracks
           .filter((t) => !t.needsRelink || t.isOffline)
           .map((t) => t.id);
-        playbackContextIdsRef.current = allPlayableIds;
+        persistPlaybackContext(allPlayableIds);
         if (isShuffle) {
           const nextQueue = shuffleArray(allPlayableIds.filter((id) => id !== startTrack.id));
           stateRef.current.queueIds = nextQueue;
@@ -1216,26 +1429,68 @@ export function useStreamBridge() {
 
       playTrackInternal(startTrack);
     },
-    [playTrackInternal, pushToast]
+    [playTrackInternal, persistPlaybackContext, pushToast]
+  );
+
+  const resumeOrLoadTrack = useCallback(
+    (track: Track) => {
+      if (track.needsRelink && !track.isOffline && track.sourceType !== 'local') {
+        pushToast(`Réimportez "${track.title}" depuis votre appareil pour lire.`, 'error');
+        return;
+      }
+
+      if (playbackContextIdsRef.current.length === 0) {
+        const allPlayableIds = stateRef.current.tracks
+          .filter((t) => !t.needsRelink || t.isOffline)
+          .map((t) => t.id);
+        persistPlaybackContext(allPlayableIds);
+        if (stateRef.current.queueIds.length === 0 && allPlayableIds.length > 1) {
+          const nextQueue = stateRef.current.shuffle
+            ? shuffleArray(allPlayableIds.filter((id) => id !== track.id))
+            : (() => {
+                const idx = allPlayableIds.indexOf(track.id);
+                return idx > -1 ? allPlayableIds.slice(idx + 1) : [];
+              })();
+          stateRef.current.queueIds = nextQueue;
+          setQueueIds(nextQueue);
+        }
+      }
+
+      const resumeAt = track.isLive ? 0 : Math.max(0, currentTimeRef.current || 0);
+      playTrackInternal(track, false, resumeAt);
+    },
+    [persistPlaybackContext, playTrackInternal, pushToast]
   );
 
   const togglePlayPause = useCallback(async () => {
-    if (!currentTrack) {
-      const first = tracks.find((t) => !t.needsRelink || t.isOffline);
+    const currId = stateRef.current.currentTrackId;
+    const track = currId
+      ? stateRef.current.tracks.find((t) => t.id === currId) ?? null
+      : currentTrack;
+
+    if (!track) {
+      const first = stateRef.current.tracks.find((t) => !t.needsRelink || t.isOffline);
       if (first) playTrackInternal(first, false);
       return;
     }
-    if (currentTime === 0 && !isPlaying && currentTrack.sourceType === 'library') {
-      await audioEngine.loadAndPlay(currentTrack, true);
+
+    if (!audioEngine.hasLoadedTrack(track.id)) {
+      resumeOrLoadTrack(track);
       return;
     }
-    await audioEngine.togglePlay();
-  }, [currentTrack, tracks, currentTime, isPlaying, playTrackInternal]);
 
-  const seekTo = useCallback((seconds: number) => {
-    audioEngine.seek(seconds);
-    setCurrentTime(seconds);
-  }, []);
+    await audioEngine.togglePlay();
+  }, [currentTrack, playTrackInternal, resumeOrLoadTrack]);
+
+  const seekTo = useCallback(
+    (seconds: number) => {
+      audioEngine.seek(seconds);
+      currentTimeRef.current = seconds;
+      setCurrentTime(seconds);
+      persistPlaybackPosition(stateRef.current.currentTrackId, seconds);
+    },
+    [persistPlaybackPosition]
+  );
 
   const setVolume = useCallback((val: number) => {
     const clamped = Math.max(0, Math.min(1, val));
@@ -1262,7 +1517,7 @@ export function useStreamBridge() {
     const contextPool = getContextPlayableTracks(allTracks);
     const contextIds = contextPool.map((t) => t.id);
     if (playbackContextIdsRef.current.length === 0 && contextIds.length > 0) {
-      playbackContextIdsRef.current = contextIds;
+      persistPlaybackContext(contextIds);
     }
 
     if (nextShuffle) {
@@ -1277,7 +1532,7 @@ export function useStreamBridge() {
       stateRef.current.queueIds = nextQueue;
       setQueueIds(nextQueue);
     }
-  }, [getContextPlayableTracks]);
+  }, [getContextPlayableTracks, persistPlaybackContext]);
 
   const cycleRepeat = useCallback(() => {
     const current = stateRef.current.repeatMode;
@@ -2849,8 +3104,20 @@ export function useStreamBridge() {
     [queueIds, tracksById]
   );
 
-  // Prewarm next upcoming track (especially in shuffle mode) so its URL resolves synchronously on ended
+  // Prewarm active track (after relaunch) and next upcoming track so URLs resolve synchronously
   useEffect(() => {
+    if (currentTrack) {
+      if (!audioEngine.hasLoadedTrack(currentTrack.id)) {
+        audioEngine.prewarmTrack(currentTrack);
+        if (
+          !currentTrack.isOffline &&
+          currentTrack.streamUrl.startsWith('/api/proxy/stream?')
+        ) {
+          void ensureProxyConnection(currentTrack, servers);
+        }
+      }
+    }
+
     const nextUpcoming = queueTracks[0];
     if (nextUpcoming) {
       audioEngine.prewarmTrack(nextUpcoming);
@@ -2864,7 +3131,7 @@ export function useStreamBridge() {
     if (fallbackNext && fallbackNext.id !== currentTrackId) {
       audioEngine.prewarmTrack(fallbackNext);
     }
-  }, [queueTracks, tracks, currentTrackId, getContextPlayableTracks]);
+  }, [currentTrack, servers, queueTracks, tracks, currentTrackId, getContextPlayableTracks]);
 
   // Keep native Android MediaPlaybackService & Web MediaSession in sync
   useEffect(() => {
@@ -2881,17 +3148,23 @@ export function useStreamBridge() {
     playNext,
     playPrevious,
     seekTo,
+    togglePlayPause,
   });
   mediaControlRef.current = {
     playNext,
     playPrevious,
     seekTo,
+    togglePlayPause,
   };
 
   useEffect(() => {
     return registerMediaControlHandlers({
       onPlay: () => {
-        void audioEngine.playIfPaused();
+        if (audioEngine.hasLoadedTrack()) {
+          void audioEngine.playIfPaused();
+        } else {
+          void mediaControlRef.current.togglePlayPause();
+        }
       },
       onPause: () => {
         audioEngine.pause();

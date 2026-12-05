@@ -38,6 +38,7 @@ class StreamBridgeAudioEngine {
   private endedDispatchedForLoadId = -1;
   private transitioning = false;
   private userPaused = false;
+  private pendingSeekSec: number | null = null;
   private endWatchdogTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor() {
@@ -56,6 +57,11 @@ class StreamBridgeAudioEngine {
 
   public setCallbacks(callbacks: AudioEngineCallbacks) {
     this.callbacks = callbacks;
+  }
+
+  public hasLoadedTrack(trackId?: string): boolean {
+    if (!this.currentTrack || !this.activeElement.getAttribute('src')) return false;
+    return trackId ? this.currentTrack.id === trackId : true;
   }
 
   private dispatchEnded(expectedLoadId: number) {
@@ -137,6 +143,22 @@ class StreamBridgeAudioEngine {
     el.addEventListener('loadedmetadata', () => {
       if (el !== this.activeElement) return;
       const dur = Number.isFinite(el.duration) ? el.duration : 0;
+      if (this.pendingSeekSec !== null && !this.currentTrack?.isLive) {
+        const targetSeek =
+          dur > 0
+            ? Math.min(this.pendingSeekSec, Math.max(0, dur - 0.5))
+            : this.pendingSeekSec;
+        if (targetSeek > 0) {
+          try {
+            el.currentTime = targetSeek;
+            this.pendingSeekSec = null;
+          } catch {
+            // Retry on canplay if seek isn't ready yet
+          }
+        } else {
+          this.pendingSeekSec = null;
+        }
+      }
       this.callbacks?.onTimeUpdate(el.currentTime || 0, dur);
     });
 
@@ -170,6 +192,22 @@ class StreamBridgeAudioEngine {
 
     el.addEventListener('canplay', () => {
       if (el !== this.activeElement) return;
+      if (this.pendingSeekSec !== null && !this.currentTrack?.isLive) {
+        const dur = Number.isFinite(el.duration) ? el.duration : 0;
+        const targetSeek =
+          dur > 0
+            ? Math.min(this.pendingSeekSec, Math.max(0, dur - 0.5))
+            : this.pendingSeekSec;
+        this.pendingSeekSec = null;
+        if (targetSeek > 0 && Math.abs((el.currentTime || 0) - targetSeek) > 1) {
+          try {
+            el.currentTime = targetSeek;
+            this.callbacks?.onTimeUpdate(el.currentTime || 0, dur);
+          } catch {
+            // Ignore seek failure
+          }
+        }
+      }
       this.callbacks?.onBufferingChange(false);
     });
 
@@ -373,12 +411,16 @@ class StreamBridgeAudioEngine {
     }
   }
 
-  public async loadAndPlay(track: Track, autoPlay = true) {
+  public async loadAndPlay(track: Track, autoPlay = true, startTimeSec = 0) {
     const myLoadId = ++this.loadId;
     this.endedDispatchedForLoadId = -1;
     this.currentTrack = track;
     this.triedFallbackForCurrent = false;
     this.userPaused = !autoPlay;
+    this.pendingSeekSec =
+      !track.isLive && Number.isFinite(startTimeSec) && startTimeSec > 0
+        ? startTimeSec
+        : null;
 
     let url = this.resolvePlayableUrlSync(track);
     if (url === null) {
@@ -505,6 +547,7 @@ class StreamBridgeAudioEngine {
     if (!this.currentTrack) return;
     this.endedDispatchedForLoadId = -1;
     this.userPaused = false;
+    this.pendingSeekSec = null;
     if (this.activeElement && this.activeElement.src) {
       if (this.activeElement === this.corsAudio && this.audioCtx && this.audioCtx.state === 'suspended') {
         try {
@@ -522,12 +565,13 @@ class StreamBridgeAudioEngine {
         // Fallback to full reload if direct replay fails
       }
     }
-    await this.loadAndPlay(this.currentTrack, true);
+    await this.loadAndPlay(this.currentTrack, true, 0);
   }
 
   public seek(seconds: number) {
     if (!this.currentTrack || this.currentTrack.isLive) return;
     if (Number.isFinite(seconds) && seconds >= 0) {
+      this.pendingSeekSec = null;
       this.activeElement.currentTime = seconds;
     }
   }

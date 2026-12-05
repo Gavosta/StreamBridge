@@ -104,8 +104,14 @@ async function assertSafeExternalUrl(rawUrl: string): Promise<URL> {
   return parsed;
 }
 
-function registerConnection(conn: Omit<RegisteredConnection, 'id' | 'createdAt'>): string {
-  const id = crypto.randomBytes(12).toString('hex');
+function registerConnection(
+  conn: Omit<RegisteredConnection, 'id' | 'createdAt'>,
+  preferredId?: string
+): string {
+  const id =
+    preferredId && /^[a-f0-9]{16,32}$/i.test(preferredId)
+      ? preferredId
+      : crypto.randomBytes(12).toString('hex');
   connectionRegistry.set(id, {
     ...conn,
     id,
@@ -1880,6 +1886,80 @@ async function createApp() {
   // ---------------------------------------------------------------------------
   // 6. REGISTERED-CONNECTION STREAM & ARTWORK PROXY (NO SSRF / NO SECRET LEAK)
   // ---------------------------------------------------------------------------
+  app.post('/api/proxy/reregister', async (req: Request, res: Response) => {
+    try {
+      const connId = String(req.body?.connId || '').trim();
+      const provider = String(req.body?.provider || '').trim() as RegisteredConnection['provider'];
+      const serverUrl = String(req.body?.serverUrl || '').trim();
+      const syncConfig = (req.body?.syncConfig || {}) as {
+        authToken?: string;
+        clientId?: string;
+        username?: string;
+        password?: string;
+        token?: string;
+      };
+
+      if (!/^[a-f0-9]{16,32}$/i.test(connId)) {
+        return res.status(400).json({ error: 'Identifiant de connexion invalide.' });
+      }
+      if (connectionRegistry.has(connId)) {
+        return res.json({ ok: true, alreadyActive: true });
+      }
+      if (!serverUrl || !['plex', 'kodi', 'amazon', 'subsonic'].includes(provider)) {
+        return res.status(400).json({ error: 'Paramètres serveur incomplets.' });
+      }
+
+      const validated = await assertSafeExternalUrl(serverUrl);
+      let baseUrl = validated.toString().replace(/\/$/, '');
+      const headers: Record<string, string> = {};
+      let queryAuth: Record<string, string> | undefined;
+
+      if (provider === 'plex') {
+        const authToken = String(syncConfig.authToken || '').trim();
+        if (!authToken) {
+          return res.status(400).json({ error: 'Jeton Plex manquant.' });
+        }
+        headers['X-Plex-Token'] = authToken;
+        headers['X-Plex-Client-Identifier'] = String(syncConfig.clientId || 'streambridge-web').trim();
+      } else if (provider === 'kodi') {
+        baseUrl = baseUrl.replace(/\/jsonrpc$/, '');
+        const username = String(syncConfig.username || '').trim();
+        const password = String(syncConfig.password || '').trim();
+        if (username || password) {
+          headers.Authorization = `Basic ${Buffer.from(`${username}:${password}`).toString('base64')}`;
+        }
+      } else if (provider === 'subsonic') {
+        const username = String(syncConfig.username || '').trim();
+        const password = String(syncConfig.password || '').trim();
+        if (!username || !password) {
+          return res.status(400).json({ error: 'Identifiants Subsonic manquants.' });
+        }
+        const salt = crypto.randomBytes(6).toString('hex');
+        const token = crypto.createHash('md5').update(`${password}${salt}`).digest('hex');
+        queryAuth = {
+          u: username,
+          t: token,
+          s: salt,
+          v: '1.16.1',
+          c: 'StreamBridge',
+          f: 'json',
+        };
+      } else if (provider === 'amazon') {
+        const bearerToken = String(syncConfig.token || '').trim();
+        if (bearerToken) {
+          headers.Authorization = `Bearer ${bearerToken}`;
+        }
+      }
+
+      registerConnection({ provider, baseUrl, headers, queryAuth }, connId);
+      res.json({ ok: true, reregistered: true });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Impossible de restaurer la connexion proxy.',
+      });
+    }
+  });
+
   app.get('/api/proxy/stream', async (req: Request, res: Response) => {
     try {
       const connId = String(req.query.conn || '');

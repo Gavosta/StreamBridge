@@ -1764,3 +1764,56 @@ export async function pushPlaylistToServer(params: {
   }
   return backend.data;
 }
+
+const verifiedProxyConnections = new Set<string>();
+
+export function invalidateProxyConnection(streamUrl?: string): void {
+  if (!streamUrl || !streamUrl.startsWith('/api/proxy/stream?')) return;
+  try {
+    const q = new URLSearchParams(streamUrl.split('?')[1] || '');
+    const connId = q.get('conn');
+    if (connId) verifiedProxyConnections.delete(connId);
+  } catch {
+    // Ignore parse error
+  }
+}
+
+export async function ensureProxyConnection(
+  track: Track,
+  servers: ServerConnection[]
+): Promise<void> {
+  if (track.isOffline || !track.streamUrl || !track.streamUrl.startsWith('/api/proxy/stream?')) {
+    return;
+  }
+  let connId = '';
+  try {
+    const q = new URLSearchParams(track.streamUrl.split('?')[1] || '');
+    connId = q.get('conn') || '';
+  } catch {
+    return;
+  }
+  if (!connId || verifiedProxyConnections.has(connId)) return;
+
+  const sameProviderServers = servers.filter((s) => s.provider === track.sourceType);
+  const srv =
+    (track.serverId ? servers.find((s) => s.id === track.serverId) : undefined) ||
+    servers.find((s) => s.connectionId === connId) ||
+    (sameProviderServers.length === 1 ? sameProviderServers[0] : undefined);
+
+  if (!srv || !srv.serverUrl) return;
+
+  const backend = await tryBackendJson<{ ok?: boolean }>('/api/proxy/reregister', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      connId,
+      provider: srv.provider,
+      serverUrl: srv.serverUrl,
+      syncConfig: srv.syncConfig,
+    }),
+  });
+  if (backend.available && backend.ok) {
+    verifiedProxyConnections.add(connId);
+  }
+}
+
