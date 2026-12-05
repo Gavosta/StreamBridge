@@ -4,6 +4,7 @@ directories:
   output: release-builds
 files:
   - dist/**/*
+  - dist-electron/**/*
   - electron/**/*
   - public/pwa-512x512.png
   - public/ota-manifest.json

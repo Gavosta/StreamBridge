@@ -2,11 +2,11 @@ const { app, BrowserWindow, ipcMain } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
-const { spawn } = require('node:child_process');
-const { execFile } = require('node:child_process');
+const { spawn, execFile } = require('node:child_process');
 
 const OTA_DIR = path.join(app.getPath('userData'), 'ota-dist');
 const OTA_META_FILE = path.join(app.getPath('userData'), 'ota-meta.json');
+const LOCAL_SERVER_URL = 'http://127.0.0.1:3000';
 let mainWindow = null;
 let serverProcess = null;
 
@@ -27,12 +27,26 @@ function isAllowedGitHubAssetUrl(rawUrl) {
 }
 
 function startLocalBridgeServer() {
-  const serverEntry = path.join(__dirname, '..', 'server.ts');
+  const appRoot = path.join(__dirname, '..');
+  process.env.NODE_ENV = 'production';
+  process.env.STREAMBRIDGE_ROOT = appRoot;
+  process.env.OTA_DIST_DIR = OTA_DIR;
+
+  const bundledServer = path.join(appRoot, 'dist-electron', 'server.cjs');
+  if (fs.existsSync(bundledServer)) {
+    try {
+      require(bundledServer);
+      return;
+    } catch (err) {
+      console.error('Failed to start bundled StreamBridge server:', err);
+    }
+  }
+
+  const serverEntry = path.join(appRoot, 'server.ts');
   if (!fs.existsSync(serverEntry)) return;
 
   const tsxBin = path.join(
-    __dirname,
-    '..',
+    appRoot,
     'node_modules',
     '.bin',
     process.platform === 'win32' ? 'tsx.cmd' : 'tsx'
@@ -41,10 +55,29 @@ function startLocalBridgeServer() {
   const args = fs.existsSync(tsxBin) ? [serverEntry] : ['tsx', serverEntry];
 
   serverProcess = spawn(cmd, args, {
-    cwd: path.join(__dirname, '..'),
-    env: { ...process.env, NODE_ENV: 'production' },
+    cwd: appRoot,
+    env: {
+      ...process.env,
+      NODE_ENV: 'production',
+      STREAMBRIDGE_ROOT: appRoot,
+      OTA_DIST_DIR: OTA_DIR,
+    },
     stdio: 'ignore',
   });
+}
+
+async function waitForLocalServer(timeoutMs = 3500) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`${LOCAL_SERVER_URL}/api/health`);
+      if (res.ok) return true;
+    } catch {
+      // Server still starting
+    }
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  return false;
 }
 
 async function createWindow() {
@@ -64,16 +97,21 @@ async function createWindow() {
 
   mainWindow.setMenuBarVisibility(false);
 
+  const serverReady = await waitForLocalServer();
+  if (serverReady) {
+    await mainWindow.loadURL(LOCAL_SERVER_URL);
+    return;
+  }
+
   const otaIndex = path.join(OTA_DIR, 'index.html');
   if (fs.existsSync(otaIndex)) {
     await mainWindow.loadFile(otaIndex);
-  } else {
-    await mainWindow.loadURL('http://127.0.0.1:3000').catch(async () => {
-      const localDist = path.join(__dirname, '..', 'dist', 'index.html');
-      if (fs.existsSync(localDist)) {
-        await mainWindow.loadFile(localDist);
-      }
-    });
+    return;
+  }
+
+  const localDist = path.join(__dirname, '..', 'dist', 'index.html');
+  if (fs.existsSync(localDist)) {
+    await mainWindow.loadFile(localDist);
   }
 }
 
@@ -134,10 +172,7 @@ ipcMain.handle('ota:apply-github-bundle', async (_event, payload) => {
     JSON.stringify({ activeOtaVersion: version, updatedAt: Date.now() }, null, 2)
   );
 
-  const otaIndex = path.join(OTA_DIR, 'index.html');
-  if (mainWindow && fs.existsSync(otaIndex)) {
-    await mainWindow.loadFile(otaIndex);
-  } else if (mainWindow) {
+  if (mainWindow) {
     mainWindow.reload();
   }
   return { ok: true, version };
@@ -145,9 +180,7 @@ ipcMain.handle('ota:apply-github-bundle', async (_event, payload) => {
 
 app.whenReady().then(() => {
   startLocalBridgeServer();
-  setTimeout(() => {
-    void createWindow();
-  }, 600);
+  void createWindow();
 });
 
 app.on('window-all-closed', () => {

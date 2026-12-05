@@ -1,13 +1,17 @@
 import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
+import fsSync from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import express from 'express';
 import type { Request, Response } from 'express';
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 const HOST = '0.0.0.0';
+const APP_ROOT = process.env.STREAMBRIDGE_ROOT
+  ? path.resolve(process.env.STREAMBRIDGE_ROOT)
+  : process.cwd();
 
 interface RegisteredConnection {
   id: string;
@@ -1169,7 +1173,7 @@ async function createApp() {
   app.get('/api/ota/manifest', async (_req: Request, res: Response) => {
     try {
       const fs = await import('node:fs/promises');
-      const manifestPath = path.resolve(process.cwd(), 'public', 'ota-manifest.json');
+      const manifestPath = path.resolve(APP_ROOT, 'public', 'ota-manifest.json');
       const raw = await fs.readFile(manifestPath, 'utf8');
       res.json(JSON.parse(raw));
     } catch {
@@ -1194,14 +1198,15 @@ async function createApp() {
       let currentVersion = '1.2.0';
       let currentBuildId = '2026.12.05-ota';
       try {
-        const pkgRaw = await fs.readFile(path.resolve(process.cwd(), 'package.json'), 'utf8');
+        const pkgRaw = await fs.readFile(path.resolve(APP_ROOT, 'package.json'), 'utf8');
         const pkg = JSON.parse(pkgRaw) as { version?: string };
         if (pkg.version) currentVersion = pkg.version;
         const manifestRaw = await fs.readFile(
-          path.resolve(process.cwd(), 'public', 'ota-manifest.json'),
+          path.resolve(APP_ROOT, 'public', 'ota-manifest.json'),
           'utf8'
         );
-        const m = JSON.parse(manifestRaw) as { buildId?: string };
+        const m = JSON.parse(manifestRaw) as { version?: string; buildId?: string };
+        if (m.version) currentVersion = m.version;
         if (m.buildId) currentBuildId = m.buildId;
       } catch {
         // Fallback defaults
@@ -1220,6 +1225,28 @@ async function createApp() {
         fetch(`https://api.github.com/repos/${repoParam}/commits/main`, { headers: ghHeaders }),
       ]);
 
+      type GitHubReleasePayload = {
+        tag_name: string;
+        name?: string;
+        published_at?: string;
+        body?: string;
+        html_url: string;
+        assets?: Array<{ name: string; browser_download_url: string; size: number }>;
+      };
+
+      let rel: GitHubReleasePayload | null = null;
+      if (releaseRes.ok) {
+        rel = (await releaseRes.json()) as GitHubReleasePayload;
+      } else {
+        const listRes = await fetch(`https://api.github.com/repos/${repoParam}/releases?per_page=1`, {
+          headers: ghHeaders,
+        });
+        if (listRes.ok) {
+          const list = (await listRes.json()) as GitHubReleasePayload[];
+          rel = list[0] || null;
+        }
+      }
+
       let latestRelease: {
         tagName: string;
         name: string;
@@ -1231,18 +1258,15 @@ async function createApp() {
         otaBundleAsset: { name: string; url: string; size: number } | null;
       } | null = null;
 
-      if (releaseRes.ok) {
-        const rel = (await releaseRes.json()) as {
-          tag_name: string;
-          name?: string;
-          published_at?: string;
-          body?: string;
-          html_url: string;
-          assets?: Array<{ name: string; browser_download_url: string; size: number }>;
-        };
+      if (rel) {
         const assets = rel.assets || [];
         const apk = assets.find((a) => a.name.toLowerCase().endsWith('.apk')) || null;
-        const exe = assets.find((a) => a.name.toLowerCase().endsWith('.exe')) || null;
+        const exe =
+          assets.find(
+            (a) => a.name.toLowerCase().endsWith('.exe') && a.name.toLowerCase().includes('setup')
+          ) ||
+          assets.find((a) => a.name.toLowerCase().endsWith('.exe')) ||
+          null;
         const otaZip =
           assets.find(
             (a) =>
@@ -1277,8 +1301,15 @@ async function createApp() {
         htmlUrl: string;
       } | null = null;
 
-      if (commitRes.ok) {
-        const c = (await commitRes.json()) as {
+      let effectiveCommitRes = commitRes;
+      if (!effectiveCommitRes.ok) {
+        effectiveCommitRes = await fetch(`https://api.github.com/repos/${repoParam}/commits/master`, {
+          headers: ghHeaders,
+        });
+      }
+
+      if (effectiveCommitRes.ok) {
+        const c = (await effectiveCommitRes.json()) as {
           sha: string;
           html_url: string;
           commit?: { message?: string; author?: { date?: string } };
@@ -1465,7 +1496,11 @@ export class ErrorOverlay {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(process.cwd(), 'dist');
+    const otaDir = process.env.OTA_DIST_DIR ? path.resolve(process.env.OTA_DIST_DIR) : '';
+    const distDir =
+      otaDir && fsSync.existsSync(path.join(otaDir, 'index.html'))
+        ? otaDir
+        : path.resolve(APP_ROOT, 'dist');
     app.use(express.static(distDir));
     app.get('/{*splat}', (_req: Request, res: Response) => {
       res.sendFile(path.join(distDir, 'index.html'));

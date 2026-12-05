@@ -1,23 +1,66 @@
-name: Release APK, Windows EXE & OTA Update Bundle
+name: Auto Release APK, Windows EXE & OTA Web Bundle
 
 on:
   push:
+    branches:
+      - main
+      - master
     tags:
       - 'v*.*.*'
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Version de la release (ex: v1.2.0)'
+        description: 'Version de la release (ex: v1.2.1, optionnel)'
         required: false
-        default: 'v1.2.0'
+        default: ''
 
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  prepare-release-meta:
+    name: Compute Release Tag & Version
+    runs-on: ubuntu-latest
+    outputs:
+      tag_name: ${{ steps.meta.outputs.tag_name }}
+      version: ${{ steps.meta.outputs.version }}
+      build_id: ${{ steps.meta.outputs.build_id }}
+      short_sha: ${{ steps.meta.outputs.short_sha }}
+      version_code: ${{ steps.meta.outputs.version_code }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate Release Tag & Build Metadata
+        id: meta
+        run: |
+          BASE_VER=$(node -p "require('./package.json').version || '1.2.0'")
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          RUN_NUM="${{ github.run_number }}"
+
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.release_tag }}" ]; then
+            TAG="${{ inputs.release_tag }}"
+          elif [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            TAG="${{ github.ref_name }}"
+          else
+            TAG="v${BASE_VER}-b${RUN_NUM}"
+          fi
+
+          CLEAN_VER="${TAG#v}"
+          BUILD_ID="$(date -u +%Y.%m.%d)-b${RUN_NUM}-${SHORT_SHA}"
+
+          echo "tag_name=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${CLEAN_VER}" >> "$GITHUB_OUTPUT"
+          echo "build_id=${BUILD_ID}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${RUN_NUM}" >> "$GITHUB_OUTPUT"
+
   build-ota-web:
     name: Build Web Bundle & OTA Package
     runs-on: ubuntu-latest
+    needs: prepare-release-meta
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -25,6 +68,21 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm install
+      - name: Inject Build Version into OTA Manifest
+        run: |
+          node -e '
+            const fs = require("fs");
+            const p = "public/ota-manifest.json";
+            const data = JSON.parse(fs.readFileSync(p, "utf8"));
+            data.version = process.env.REL_VERSION;
+            data.buildId = process.env.REL_BUILD_ID;
+            data.githubRepo = process.env.GH_REPO;
+            fs.writeFileSync(p, JSON.stringify(data, null, 2) + "\n");
+          '
+        env:
+          REL_VERSION: ${{ needs.prepare-release-meta.outputs.version }}
+          REL_BUILD_ID: ${{ needs.prepare-release-meta.outputs.build_id }}
+          GH_REPO: ${{ github.repository }}
       - run: npm run build
       - name: Package OTA Web Bundle
         run: |
@@ -38,9 +96,9 @@ jobs:
             public/ota-manifest.json
 
   build-android-apk:
-    name: Build Android APK
+    name: Build Android APK (.apk)
     runs-on: ubuntu-latest
-    needs: build-ota-web
+    needs: prepare-release-meta
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -53,19 +111,58 @@ jobs:
           java-version: 21
       - uses: android-actions/setup-android@v3
       - run: npm install
+      - name: Inject Build Version into OTA Manifest
+        run: |
+          node -e '
+            const fs = require("fs");
+            const p = "public/ota-manifest.json";
+            const data = JSON.parse(fs.readFileSync(p, "utf8"));
+            data.version = process.env.REL_VERSION;
+            data.buildId = process.env.REL_BUILD_ID;
+            data.githubRepo = process.env.GH_REPO;
+            fs.writeFileSync(p, JSON.stringify(data, null, 2) + "\n");
+          '
+        env:
+          REL_VERSION: ${{ needs.prepare-release-meta.outputs.version }}
+          REL_BUILD_ID: ${{ needs.prepare-release-meta.outputs.build_id }}
+          GH_REPO: ${{ github.repository }}
       - run: npm run build
       - name: Install Capacitor & Generate Android Project
         run: |
-          npm install --no-save @capacitor/core @capacitor/cli @capacitor/android
-          npx cap add android || true
+          npm install --no-save @capacitor/core@^7.0.0 @capacitor/cli@^7.0.0 @capacitor/android@^7.0.0
+          if [ ! -d android ]; then
+            npx cap add android
+          fi
           npx cap sync android
           mkdir -p android/app/src/main/res/drawable
           cp public/pwa-512x512.png android/app/src/main/res/drawable/ic_launcher.png || true
+          for dir in android/app/src/main/res/mipmap-*; do
+            if [ -d "$dir" ]; then
+              cp public/pwa-512x512.png "$dir/ic_launcher.png" || true
+              cp public/pwa-512x512.png "$dir/ic_launcher_round.png" || true
+              cp public/pwa-512x512.png "$dir/ic_launcher_foreground.png" || true
+            fi
+          done
+      - name: Configure Android Version Metadata
+        run: |
+          node -e '
+            const fs = require("fs");
+            const gradlePath = "android/app/build.gradle";
+            if (fs.existsSync(gradlePath)) {
+              let g = fs.readFileSync(gradlePath, "utf8");
+              g = g.replace(/versionCode\s+\d+/, `versionCode ${process.env.VER_CODE}`);
+              g = g.replace(/versionName\s+"[^"]+"/, `versionName "${process.env.VER_NAME}"`);
+              fs.writeFileSync(gradlePath, g);
+            }
+          '
+        env:
+          VER_CODE: ${{ needs.prepare-release-meta.outputs.version_code }}
+          VER_NAME: ${{ needs.prepare-release-meta.outputs.version }}
       - name: Build Android APK
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew assembleDebug --no-daemon
           cp app/build/outputs/apk/debug/app-debug.apk ../StreamBridge-android.apk
       - uses: actions/upload-artifact@v4
         with:
@@ -73,9 +170,9 @@ jobs:
           path: StreamBridge-android.apk
 
   build-windows-exe:
-    name: Build Windows EXE (Setup & Portable)
+    name: Build Windows EXE (.exe Setup & Portable)
     runs-on: windows-latest
-    needs: build-ota-web
+    needs: prepare-release-meta
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -83,11 +180,20 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm install
+      - name: Inject Build Version into OTA Manifest
+        run: |
+          node -e "const fs=require('fs');const p='public/ota-manifest.json';const d=JSON.parse(fs.readFileSync(p,'utf8'));d.version=process.env.REL_VERSION;d.buildId=process.env.REL_BUILD_ID;d.githubRepo=process.env.GH_REPO;fs.writeFileSync(p,JSON.stringify(d,null,2)+'\n');"
+        env:
+          REL_VERSION: ${{ needs.prepare-release-meta.outputs.version }}
+          REL_BUILD_ID: ${{ needs.prepare-release-meta.outputs.build_id }}
+          GH_REPO: ${{ github.repository }}
       - run: npm run build
+      - name: Bundle Embedded Express Server for Electron
+        run: npx esbuild server.ts --bundle --platform=node --format=cjs --packages=external --outfile=dist-electron/server.cjs
       - name: Package Windows EXE with Electron Builder
         run: |
           npm install --no-save electron electron-builder
-          npx electron-builder --config electron-builder.yml --win --publish never
+          npx electron-builder --config electron-builder.yml --win --publish never -c.extraMetadata.version=${{ needs.prepare-release-meta.outputs.version }}
       - uses: actions/upload-artifact@v4
         with:
           name: windows-exe
@@ -96,25 +202,27 @@ jobs:
   publish-github-release:
     name: Publish GitHub Release
     runs-on: ubuntu-latest
-    needs: [build-ota-web, build-android-apk, build-windows-exe]
+    needs: [prepare-release-meta, build-ota-web, build-android-apk, build-windows-exe]
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
-      - name: Determine Tag
-        id: tag
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.release_tag }}" ]; then
-            echo "name=${{ inputs.release_tag }}" >> $GITHUB_OUTPUT
-          else
-            echo "name=${GITHUB_REF_NAME}" >> $GITHUB_OUTPUT
-          fi
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.tag.outputs.name }}
-          name: StreamBridge ${{ steps.tag.outputs.name }}
+          tag_name: ${{ needs.prepare-release-meta.outputs.tag_name }}
+          name: StreamBridge ${{ needs.prepare-release-meta.outputs.tag_name }}
+          draft: false
+          prerelease: false
+          make_latest: true
           generate_release_notes: true
+          body: |
+            Release automatique générée pour le commit `${{ needs.prepare-release-meta.outputs.short_sha }}`.
+
+            ### Fichiers inclus
+            - **Android (`.apk`)** : `StreamBridge-android.apk`
+            - **Windows (`.exe` Installateur & Portable)** : `StreamBridge-Setup-${{ needs.prepare-release-meta.outputs.version }}.exe` & `StreamBridge-Portable-${{ needs.prepare-release-meta.outputs.version }}.exe`
+            - **Mise à jour OTA Web / Desktop** : `streambridge-web-bundle.zip`
           files: |
             artifacts/android-apk/StreamBridge-android.apk
             artifacts/windows-exe/*.exe
