@@ -60,17 +60,19 @@ export const TrackArtwork = memo(function TrackArtwork({
     }
   };
 
+  const safeTitle = typeof title === 'string' ? title : '';
+
   return (
     <div
       className={`relative shrink-0 overflow-hidden bg-zinc-900 border border-white/8 flex items-center justify-center ${SIZE_CLASSES[size]} ${className}`}
       style={{
-        background: !artworkUrl || failed ? generateTrackGradient(title) : undefined,
+        background: !artworkUrl || failed ? generateTrackGradient(safeTitle) : undefined,
       }}
     >
       {artworkUrl && !failed ? (
         <img
           src={artworkUrl}
-          alt={`${title} artwork`}
+          alt={`${safeTitle} artwork`}
           loading="lazy"
           decoding="async"
           referrerPolicy="no-referrer"

@@ -39,6 +39,8 @@ export function formatSourceLabel(sourceType: AudioSourceType): string {
       return 'Amazon Music';
     case 'subsonic':
       return 'Subsonic';
+    default:
+      return 'Audio';
   }
 }
 
@@ -47,9 +49,10 @@ export function extractFilenameMeta(filename: string): {
   artist: string;
   format: string;
 } {
-  const lastDot = filename.lastIndexOf('.');
-  const ext = lastDot > -1 ? filename.slice(lastDot + 1).toUpperCase() : 'MP3';
-  const base = lastDot > -1 ? filename.slice(0, lastDot) : filename;
+  const safeName = typeof filename === 'string' ? filename : '';
+  const lastDot = safeName.lastIndexOf('.');
+  const ext = lastDot > -1 ? safeName.slice(lastDot + 1).toUpperCase() : 'MP3';
+  const base = lastDot > -1 ? safeName.slice(0, lastDot) : safeName;
   const cleaned = base.replace(/_/g, ' ').trim();
   const dashSplit = cleaned.split(' - ');
   if (dashSplit.length >= 2) {
@@ -67,9 +70,10 @@ export function extractFilenameMeta(filename: string): {
 }
 
 export function generateTrackGradient(seed: string): string {
+  const safeSeed = typeof seed === 'string' ? seed : '';
   let hash = 0;
-  for (let i = 0; i < seed.length; i++) {
-    hash = seed.charCodeAt(i) + ((hash << 5) - hash);
+  for (let i = 0; i < safeSeed.length; i++) {
+    hash = safeSeed.charCodeAt(i) + ((hash << 5) - hash);
   }
   const hue1 = Math.abs(hash % 24) + 84;
   const hue2 = Math.abs((hash >> 4) % 36) + 195;

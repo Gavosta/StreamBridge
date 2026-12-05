@@ -2,7 +2,11 @@ import { Component, type ErrorInfo, type ReactNode, StrictMode, useEffect } from
 import { createRoot } from 'react-dom/client';
 import App from './App';
 import './index.css';
-import { confirmNativeOtaBoot, rollbackNativeOta } from './services/githubOta';
+import {
+  confirmNativeOtaBoot,
+  hasActiveNativeOtaBundle,
+  rollbackNativeOta,
+} from './services/githubOta';
 
 function isNativeAppShell(): boolean {
   if (typeof window === 'undefined') return false;
@@ -34,6 +38,9 @@ function detectAndroidShell() {
     Boolean(win.Capacitor) &&
     (win.Capacitor?.getPlatform?.() === 'android' ||
       Boolean(win.Capacitor?.isNativePlatform?.() && /Android/i.test(ua)));
+  const isStandalone =
+    typeof window.matchMedia === 'function' &&
+    Boolean(window.matchMedia('(display-mode: standalone)')?.matches);
   const isAndroidWebView =
     /Android/i.test(ua) &&
     (/; wv\)/i.test(ua) ||
@@ -42,29 +49,115 @@ function detectAndroidShell() {
       window.location.protocol === 'capacitor:' ||
       window.location.protocol === 'file:' ||
       document.referrer.startsWith('android-app://') ||
-      window.matchMedia('(display-mode: standalone)').matches);
+      isStandalone);
 
   if (isCapacitorAndroid || isAndroidWebView) {
     document.documentElement.classList.add('is-android-shell');
   }
 }
 
+const STREAMBRIDGE_ARRAY_KEYS = [
+  'streambridge_tracks_v2',
+  'streambridge_playlists_v2',
+  'streambridge_favorites_v2',
+  'streambridge_eq_bands_v2',
+  'streambridge_recent_v2',
+  'streambridge_servers_v2',
+];
+
+const STREAMBRIDGE_OBJECT_KEYS = [
+  'streambridge_cache_options_v2',
+  'streambridge_home_settings_v2',
+  'streambridge_ota_state_v1',
+];
+
+function repairCorruptedLocalStorage(resetUiAndPrefs: boolean): void {
+  try {
+    if (resetUiAndPrefs) {
+      for (const k of Object.keys(localStorage)) {
+        if (k.startsWith('streambridge_')) {
+          localStorage.removeItem(k);
+        }
+      }
+      return;
+    }
+
+    for (const key of STREAMBRIDGE_ARRAY_KEYS) {
+      const raw = localStorage.getItem(key);
+      if (!raw) continue;
+      try {
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) {
+          localStorage.removeItem(key);
+        } else {
+          const cleaned = parsed.filter((item) => item !== null && item !== undefined);
+          if (cleaned.length !== parsed.length) {
+            localStorage.setItem(key, JSON.stringify(cleaned));
+          }
+        }
+      } catch {
+        localStorage.removeItem(key);
+      }
+    }
+
+    for (const key of STREAMBRIDGE_OBJECT_KEYS) {
+      const raw = localStorage.getItem(key);
+      if (!raw) continue;
+      try {
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          localStorage.removeItem(key);
+        }
+      } catch {
+        localStorage.removeItem(key);
+      }
+    }
+  } catch {
+    // Ignore localStorage restrictions
+  }
+}
+
 interface ErrorBoundaryState {
   hasError: boolean;
+  errorMessage: string;
 }
 
 class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryState> {
-  state: ErrorBoundaryState = { hasError: false };
+  state: ErrorBoundaryState = { hasError: false, errorMessage: '' };
 
-  static getDerivedStateFromError(): ErrorBoundaryState {
-    return { hasError: true };
+  static getDerivedStateFromError(error: unknown): ErrorBoundaryState {
+    const msg =
+      error instanceof Error
+        ? error.message || error.name
+        : typeof error === 'string'
+        ? error
+        : 'Erreur inconnue';
+    return { hasError: true, errorMessage: msg };
   }
 
   componentDidCatch(_error: Error, _info: ErrorInfo) {
     try {
+      if (!sessionStorage.getItem('sb_storage_repaired_v1')) {
+        sessionStorage.setItem('sb_storage_repaired_v1', '1');
+        repairCorruptedLocalStorage(false);
+        void hasActiveNativeOtaBundle().then((hasOta) => {
+          if (hasOta && !sessionStorage.getItem('sb_ota_rolled_back_v1')) {
+            sessionStorage.setItem('sb_ota_rolled_back_v1', '1');
+            void rollbackNativeOta();
+          } else {
+            window.location.reload();
+          }
+        });
+        return;
+      }
+
       if (isNativeAppShell() && !sessionStorage.getItem('sb_ota_rolled_back_v1')) {
-        sessionStorage.setItem('sb_ota_rolled_back_v1', '1');
-        void rollbackNativeOta();
+        void hasActiveNativeOtaBundle().then((hasOta) => {
+          if (hasOta) {
+            sessionStorage.setItem('sb_ota_rolled_back_v1', '1');
+            void rollbackNativeOta();
+          }
+        });
       }
     } catch {
       // Ignore recovery trigger errors
@@ -72,8 +165,38 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
   }
 
   private handleRepair = () => {
-    void rollbackNativeOta().then((rolledBack) => {
-      if (!rolledBack) {
+    const alreadyTriedSoft = Boolean(sessionStorage.getItem('sb_soft_repair_clicked_v1'));
+    try {
+      sessionStorage.setItem('sb_soft_repair_clicked_v1', '1');
+    } catch {
+      // Ignore
+    }
+    repairCorruptedLocalStorage(alreadyTriedSoft);
+    void hasActiveNativeOtaBundle().then((hasOta) => {
+      if (hasOta) {
+        void rollbackNativeOta().then((rolledBack) => {
+          if (!rolledBack) window.location.reload();
+        });
+      } else {
+        window.location.reload();
+      }
+    });
+  };
+
+  private handleFullLocalReset = () => {
+    repairCorruptedLocalStorage(true);
+    try {
+      sessionStorage.removeItem('sb_storage_repaired_v1');
+      sessionStorage.removeItem('sb_soft_repair_clicked_v1');
+    } catch {
+      // Ignore
+    }
+    void hasActiveNativeOtaBundle().then((hasOta) => {
+      if (hasOta) {
+        void rollbackNativeOta().then((rolledBack) => {
+          if (!rolledBack) window.location.reload();
+        });
+      } else {
         window.location.reload();
       }
     });
@@ -88,12 +211,24 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
             <p className="text-sm text-zinc-400">
               Une donnée locale ou une mise à jour empêche l’affichage de l’interface.
             </p>
+            {this.state.errorMessage && (
+              <div className="rounded-lg bg-black/40 border border-white/8 px-3 py-2 text-[11px] font-mono text-zinc-400 break-words">
+                {this.state.errorMessage}
+              </div>
+            )}
             <button
               type="button"
               onClick={this.handleRepair}
               className="w-full rounded-xl bg-[#92d813] text-[#090A0D] font-bold text-sm py-3 px-4 cursor-pointer"
             >
               Réparer et relancer
+            </button>
+            <button
+              type="button"
+              onClick={this.handleFullLocalReset}
+              className="w-full rounded-xl border border-white/12 bg-white/5 text-zinc-300 font-medium text-xs py-2.5 px-4 cursor-pointer"
+            >
+              Réinitialiser les réglages locaux
             </button>
           </div>
         </div>
@@ -109,6 +244,8 @@ function BootCommitMarker({ children }: { children: ReactNode }) {
     try {
       sessionStorage.removeItem('sb_sw_purged_v1');
       sessionStorage.removeItem('sb_ota_rolled_back_v1');
+      sessionStorage.removeItem('sb_storage_repaired_v1');
+      sessionStorage.removeItem('sb_soft_repair_clicked_v1');
     } catch {
       // Ignore sessionStorage restrictions
     }

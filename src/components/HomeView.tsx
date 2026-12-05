@@ -52,6 +52,7 @@ interface HomeViewProps {
 }
 
 function isSourceCollectionPlaylist(pl: Playlist): boolean {
+  if (!pl || typeof pl.id !== 'string') return false;
   return (
     pl.id.startsWith('pl-plex-lib-') ||
     pl.id.startsWith('pl-plex-dir-') ||
@@ -137,6 +138,7 @@ export const HomeView = memo(function HomeView({
     const sourceCards: Playlist[] = [];
 
     for (const pl of playlists) {
+      if (!pl || typeof pl.id !== 'string') continue;
       if (isSourceCollectionPlaylist(pl)) {
         sourceCards.push(pl);
       } else {
@@ -147,7 +149,9 @@ export const HomeView = memo(function HomeView({
     const representedServerIds = new Set(
       sourceCards.map((pl) => pl.serverId).filter((id): id is string => Boolean(id))
     );
-    const extraServers = servers.filter((srv) => !representedServerIds.has(srv.id));
+    const extraServers = servers.filter(
+      (srv) => srv && typeof srv.id === 'string' && !representedServerIds.has(srv.id)
+    );
 
     return {
       userAndSyncedPlaylists: regularPlaylists,
@@ -164,7 +168,9 @@ export const HomeView = memo(function HomeView({
     !homeSettings.showServers;
 
   const renderCollectionCard = (pl: Playlist, fallbackLabel: string) => {
-    const plTracks = pl.trackIds
+    const safeTrackIds = Array.isArray(pl.trackIds) ? pl.trackIds : [];
+    const safeName = typeof pl.name === 'string' && pl.name ? pl.name : fallbackLabel;
+    const plTracks = safeTrackIds
       .map((id) => tracksById.get(id))
       .filter((t): t is Track => Boolean(t));
     const cover =
@@ -183,7 +189,7 @@ export const HomeView = memo(function HomeView({
         >
           <TrackArtwork
             artworkUrl={cover}
-            title={pl.name}
+            title={safeName}
             sourceType={pl.sourceProvider || 'library'}
             size="xl"
             className="!w-full !h-full !rounded-xl !border-0"
@@ -195,7 +201,7 @@ export const HomeView = memo(function HomeView({
                 onPlayTrack(plTracks[0], plTracks, { respectShuffle: true });
               }
             }}
-            aria-label={`Lire ${pl.name}`}
+            aria-label={`Lire ${safeName}`}
             className="absolute bottom-2.5 right-2.5 w-10 h-10 rounded-full bg-amber-500 hover:bg-amber-400 text-zinc-950 shadow-xl flex items-center justify-center lg:opacity-0 lg:translate-y-1 lg:group-hover:opacity-100 lg:group-hover:translate-y-0 transition-all active:scale-95"
           >
             <Play className="w-4 h-4 fill-current ml-0.5" />
@@ -208,7 +214,7 @@ export const HomeView = memo(function HomeView({
             className="min-w-0 cursor-pointer"
           >
             <div className="text-sm font-semibold text-white truncate">
-              {pl.name}
+              {safeName}
             </div>
             <div className="text-xs text-zinc-400 truncate mt-0.5">
               {pl.sourceProvider
@@ -265,7 +271,7 @@ export const HomeView = memo(function HomeView({
           >
             <SlidersHorizontal className="w-3.5 h-3.5 text-amber-400" />
             <span className="font-mono-tabular">
-              {preferredFormat.toUpperCase()} · {preferredBitrate}k
+              {(preferredFormat || 'mp3').toUpperCase()} · {preferredBitrate || 320}k
             </span>
           </button>
 

@@ -150,8 +150,10 @@ export const Sidebar = memo(function Sidebar({
             ) : (
               <div className="space-y-0.5">
                 {playlists.map((pl) => {
+                  if (!pl || typeof pl.id !== 'string') return null;
                   const isActive =
                     activeSection === 'playlists' && selectedPlaylistId === pl.id;
+                  const count = Array.isArray(pl.trackIds) ? pl.trackIds.length : 0;
                   return (
                     <button
                       key={pl.id}
@@ -164,10 +166,10 @@ export const Sidebar = memo(function Sidebar({
                     >
                       <span className="flex items-center gap-2.5 min-w-0">
                         <ListMusic className="w-3.5 h-3.5 shrink-0 text-zinc-500" />
-                        <span className="truncate">{pl.name}</span>
+                        <span className="truncate">{pl.name || 'Playlist'}</span>
                       </span>
                       <span className="font-mono-tabular text-xs text-zinc-600 ml-2 shrink-0">
-                        {pl.trackIds.length}
+                        {count}
                       </span>
                     </button>
                   );

@@ -292,11 +292,23 @@ export async function getAllOfflineSnapshot(): Promise<{
     ]);
 
     const audioBytes: Record<string, number> = {};
-    for (const a of audios) audioBytes[a.trackId] = a.sizeBytes;
+    for (const a of audios) {
+      if (a && typeof a.trackId === 'string') {
+        audioBytes[a.trackId] = typeof a.sizeBytes === 'number' ? a.sizeBytes : 0;
+      }
+    }
 
-    const artworkIds = new Set<string>(artworks.map((a) => a.trackId));
+    const artworkIds = new Set<string>(
+      artworks
+        .filter((a): a is StoredArtworkRecord => Boolean(a && typeof a.trackId === 'string'))
+        .map((a) => a.trackId)
+    );
     const lyricsMap: Record<string, string> = {};
-    for (const l of lyricsList) lyricsMap[l.trackId] = l.lyrics;
+    for (const l of lyricsList) {
+      if (l && typeof l.trackId === 'string' && typeof l.lyrics === 'string') {
+        lyricsMap[l.trackId] = l.lyrics;
+      }
+    }
 
     return { audioBytes, artworkIds, lyricsMap };
   } catch {

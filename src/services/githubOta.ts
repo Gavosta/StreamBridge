@@ -51,6 +51,19 @@ export async function confirmNativeOtaBoot(): Promise<void> {
   }
 }
 
+export async function hasActiveNativeOtaBundle(): Promise<boolean> {
+  try {
+    const plugin = getAndroidOtaPlugin();
+    if (plugin?.getOtaStatus) {
+      const status = await plugin.getOtaStatus();
+      return Boolean(status?.hasOtaBundle);
+    }
+  } catch {
+    // Ignore status errors
+  }
+  return false;
+}
+
 export async function rollbackNativeOta(): Promise<boolean> {
   try {
     await clearWebViewCachesAndSw();

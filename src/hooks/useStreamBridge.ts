@@ -182,22 +182,58 @@ function purgeLegacyDefaultsOnce(): void {
   }
 }
 
+const VALID_SOURCE_TYPES = new Set<string>([
+  'library',
+  'local',
+  'url',
+  'radio',
+  'plex',
+  'kodi',
+  'amazon',
+  'subsonic',
+]);
+
+function sanitizeTrack(raw: unknown): Track | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const t = raw as Partial<Track>;
+  if (typeof t.id !== 'string' || !t.id || LEGACY_DEFAULT_TRACK_IDS.has(t.id)) {
+    return null;
+  }
+  const sourceType =
+    typeof t.sourceType === 'string' && VALID_SOURCE_TYPES.has(t.sourceType)
+      ? (t.sourceType as AudioSourceType)
+      : 'url';
+  const isOffline = Boolean(t.isOffline);
+  return {
+    ...(t as Track),
+    id: t.id,
+    title: typeof t.title === 'string' && t.title ? t.title : 'Titre sans nom',
+    artist: typeof t.artist === 'string' && t.artist ? t.artist : 'Artiste inconnu',
+    album: typeof t.album === 'string' ? t.album : '',
+    duration: typeof t.duration === 'number' && Number.isFinite(t.duration) ? t.duration : 0,
+    sourceType,
+    streamUrl:
+      sourceType === 'local' && !isOffline
+        ? ''
+        : typeof t.streamUrl === 'string'
+        ? t.streamUrl
+        : '',
+    needsRelink: sourceType === 'local' && !isOffline ? true : Boolean(t.needsRelink),
+    isLive: Boolean(t.isLive),
+    isOffline,
+    artworkUrl: typeof t.artworkUrl === 'string' ? t.artworkUrl : undefined,
+  };
+}
+
 function loadInitialTracks(): Track[] {
   purgeLegacyDefaultsOnce();
   try {
     const raw = localStorage.getItem(STORAGE_KEYS.tracks);
     if (!raw) return DEFAULT_TRACKS;
-    const parsed = JSON.parse(raw) as Track[];
+    const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed) || parsed.length === 0) return [];
 
-    return parsed
-      .filter((t) => t && !LEGACY_DEFAULT_TRACK_IDS.has(t.id))
-      .map((t) => {
-        if (t.sourceType === 'local' && !t.isOffline) {
-          return { ...t, streamUrl: '', needsRelink: true };
-        }
-        return t;
-      });
+    return parsed.map(sanitizeTrack).filter((t): t is Track => Boolean(t));
   } catch {
     return [];
   }
@@ -231,6 +267,137 @@ function loadJson<T>(key: string, fallback: T): T {
   }
 }
 
+function loadSanitizedPlaylists(): Playlist[] {
+  const rawList = loadJson<unknown[]>(STORAGE_KEYS.playlists, DEFAULT_PLAYLISTS);
+  return rawList
+    .filter(
+      (item): item is Record<string, unknown> =>
+        Boolean(item && typeof item === 'object' && !Array.isArray(item))
+    )
+    .map((p) => {
+      const id = typeof p.id === 'string' && p.id ? p.id : null;
+      if (!id || LEGACY_DEFAULT_PLAYLIST_IDS.has(id)) return null;
+      const trackIds = Array.isArray(p.trackIds)
+        ? p.trackIds.filter(
+            (tid): tid is string =>
+              typeof tid === 'string' && tid.length > 0 && !LEGACY_DEFAULT_TRACK_IDS.has(tid)
+          )
+        : [];
+      const sourceProvider =
+        typeof p.sourceProvider === 'string' && VALID_SOURCE_TYPES.has(p.sourceProvider)
+          ? (p.sourceProvider as AudioSourceType)
+          : undefined;
+      return {
+        ...(p as unknown as Playlist),
+        id,
+        name: typeof p.name === 'string' && p.name ? p.name : 'Playlist',
+        description: typeof p.description === 'string' ? p.description : undefined,
+        artworkUrl: typeof p.artworkUrl === 'string' ? p.artworkUrl : undefined,
+        sourceProvider,
+        trackIds,
+        createdAt:
+          typeof p.createdAt === 'number' && Number.isFinite(p.createdAt)
+            ? p.createdAt
+            : Date.now(),
+        updatedAt:
+          typeof p.updatedAt === 'number' && Number.isFinite(p.updatedAt)
+            ? p.updatedAt
+            : Date.now(),
+      } as Playlist;
+    })
+    .filter((p): p is Playlist => Boolean(p));
+}
+
+function loadSanitizedServers(): ServerConnection[] {
+  const rawList = loadJson<unknown[]>(STORAGE_KEYS.servers, []);
+  const now = Date.now();
+  return rawList
+    .filter(
+      (item): item is Record<string, unknown> =>
+        Boolean(item && typeof item === 'object' && !Array.isArray(item))
+    )
+    .map((s): ServerConnection | null => {
+      const id = typeof s.id === 'string' && s.id ? s.id : null;
+      if (!id) return null;
+      const provider: ServerConnection['provider'] =
+        s.provider === 'plex' ||
+        s.provider === 'kodi' ||
+        s.provider === 'amazon' ||
+        s.provider === 'subsonic'
+          ? s.provider
+          : 'plex';
+      const preferredFormat: AudioQualityFormat =
+        s.preferredFormat === 'mp3' || s.preferredFormat === 'wav' || s.preferredFormat === 'mp4'
+          ? s.preferredFormat
+          : 'mp3';
+      const preferredBitrate: AudioBitrate =
+        s.preferredBitrate === 320 ||
+        s.preferredBitrate === 256 ||
+        s.preferredBitrate === 192 ||
+        s.preferredBitrate === 128
+          ? s.preferredBitrate
+          : 320;
+      const serverUrl =
+        typeof s.serverUrl === 'string'
+          ? s.serverUrl
+          : typeof s.baseUrl === 'string'
+            ? s.baseUrl
+            : '';
+      return {
+        ...(s as unknown as ServerConnection),
+        id,
+        name: typeof s.name === 'string' && s.name ? s.name : 'Serveur',
+        provider,
+        serverUrl,
+        connectedAt:
+          typeof s.connectedAt === 'number' && Number.isFinite(s.connectedAt)
+            ? s.connectedAt
+            : now,
+        lastSyncedAt:
+          typeof s.lastSyncedAt === 'number' && Number.isFinite(s.lastSyncedAt)
+            ? s.lastSyncedAt
+            : now,
+        trackCount:
+          typeof s.trackCount === 'number' && Number.isFinite(s.trackCount)
+            ? s.trackCount
+            : 0,
+        playlistCount:
+          typeof s.playlistCount === 'number' && Number.isFinite(s.playlistCount)
+            ? s.playlistCount
+            : 0,
+        status: s.status === 'error' ? 'error' : 'connected',
+        connectionMode: s.connectionMode === 'browser' ? 'browser' : 'proxy',
+        preferredFormat,
+        preferredBitrate,
+      };
+    })
+    .filter((s): s is ServerConnection => s !== null);
+}
+
+function loadSanitizedStringArray(key: string): string[] {
+  const raw = loadJson<unknown[]>(key, []);
+  return raw.filter((item): item is string => typeof item === 'string' && item.length > 0);
+}
+
+function loadSanitizedEqBands(): EqBand[] {
+  const raw = loadJson<unknown[]>(STORAGE_KEYS.eqBands, DEFAULT_EQ_BANDS);
+  const valid = raw.filter(
+    (b): b is EqBand =>
+      Boolean(
+        b &&
+          typeof b === 'object' &&
+          !Array.isArray(b) &&
+          typeof (b as EqBand).frequency === 'number' &&
+          Number.isFinite((b as EqBand).frequency) &&
+          typeof (b as EqBand).gain === 'number' &&
+          Number.isFinite((b as EqBand).gain) &&
+          typeof (b as EqBand).label === 'string' &&
+          typeof (b as EqBand).type === 'string'
+      )
+  );
+  return valid.length === DEFAULT_EQ_BANDS.length ? valid : DEFAULT_EQ_BANDS;
+}
+
 function probeAudioDuration(url: string): Promise<number> {
   return new Promise((resolve) => {
     const audio = new Audio();
@@ -260,25 +427,23 @@ function probeAudioDuration(url: string): Promise<number> {
 
 export function useStreamBridge() {
   const [tracks, setTracks] = useState<Track[]>(loadInitialTracks);
-  const [playlists, setPlaylists] = useState<Playlist[]>(() =>
-    loadJson(STORAGE_KEYS.playlists, DEFAULT_PLAYLISTS)
-  );
-  const [servers, setServers] = useState<ServerConnection[]>(() =>
-    loadJson(STORAGE_KEYS.servers, [])
-  );
+  const [playlists, setPlaylists] = useState<Playlist[]>(loadSanitizedPlaylists);
+  const [servers, setServers] = useState<ServerConnection[]>(loadSanitizedServers);
   const [favoriteIds, setFavoriteIds] = useState<string[]>(() =>
-    loadJson(STORAGE_KEYS.favorites, [])
+    loadSanitizedStringArray(STORAGE_KEYS.favorites)
   );
   const [recentIds, setRecentIds] = useState<string[]>(() =>
-    loadJson(STORAGE_KEYS.recent, [])
+    loadSanitizedStringArray(STORAGE_KEYS.recent)
   );
 
-  const [preferredFormat, setPreferredFormat] = useState<AudioQualityFormat>(() =>
-    loadJson(STORAGE_KEYS.qualityFormat, 'mp3')
-  );
-  const [preferredBitrate, setPreferredBitrate] = useState<AudioBitrate>(() =>
-    loadJson(STORAGE_KEYS.qualityBitrate, 320)
-  );
+  const [preferredFormat, setPreferredFormat] = useState<AudioQualityFormat>(() => {
+    const fmt = loadJson<string>(STORAGE_KEYS.qualityFormat, 'mp3');
+    return fmt === 'mp3' || fmt === 'wav' || fmt === 'mp4' ? fmt : 'mp3';
+  });
+  const [preferredBitrate, setPreferredBitrate] = useState<AudioBitrate>(() => {
+    const rate = loadJson<number>(STORAGE_KEYS.qualityBitrate, 320);
+    return rate === 320 || rate === 256 || rate === 192 ? rate : 320;
+  });
   const [cacheOptions, setCacheOptions] = useState<CacheOptions>(() =>
     loadJson(STORAGE_KEYS.cacheOptions, DEFAULT_CACHE_OPTIONS)
   );
@@ -312,15 +477,14 @@ export function useStreamBridge() {
   const [shuffle, setShuffle] = useState<boolean>(() =>
     loadJson(STORAGE_KEYS.shuffle, false)
   );
-  const [repeatMode, setRepeatMode] = useState<RepeatMode>(() =>
-    loadJson(STORAGE_KEYS.repeatMode, 'all')
-  );
+  const [repeatMode, setRepeatMode] = useState<RepeatMode>(() => {
+    const mode = loadJson<string>(STORAGE_KEYS.repeatMode, 'all');
+    return mode === 'off' || mode === 'all' || mode === 'one' ? mode : 'all';
+  });
   const [playbackRate, setPlaybackRateState] = useState(1);
   const [eqActive, setEqActive] = useState(true);
 
-  const [eqBands, setEqBandsState] = useState<EqBand[]>(() =>
-    loadJson(STORAGE_KEYS.eqBands, DEFAULT_EQ_BANDS)
-  );
+  const [eqBands, setEqBandsState] = useState<EqBand[]>(loadSanitizedEqBands);
   const [eqEnabled, setEqEnabledState] = useState<boolean>(() =>
     loadJson(STORAGE_KEYS.eqEnabled, true)
   );

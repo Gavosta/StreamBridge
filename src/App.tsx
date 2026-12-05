@@ -148,9 +148,9 @@ export function App() {
     if (!q) return player.tracks;
     return player.tracks.filter(
       (track) =>
-        track.title.toLowerCase().includes(q) ||
-        track.artist.toLowerCase().includes(q) ||
-        track.album.toLowerCase().includes(q) ||
+        (track.title || '').toLowerCase().includes(q) ||
+        (track.artist || '').toLowerCase().includes(q) ||
+        (track.album || '').toLowerCase().includes(q) ||
         (track.genre && track.genre.toLowerCase().includes(q)) ||
         (track.year && String(track.year).includes(q))
     );
@@ -168,7 +168,7 @@ export function App() {
     if (selectedPlaylistId === 'offline') {
       return player.offlineTracks;
     }
-    if (!activePlaylist) return [];
+    if (!activePlaylist || !Array.isArray(activePlaylist.trackIds)) return [];
     return activePlaylist.trackIds
       .map((id) => tracksById.get(id))
       .filter((t): t is Track => Boolean(t));
