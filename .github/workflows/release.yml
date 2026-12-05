@@ -150,27 +150,108 @@ jobs:
               cp public/pwa-512x512.png "$dir/ic_launcher_foreground.png" || true
             fi
           done
-      - name: Configure Android Version Metadata
+      - name: Restore Persistent Android Signing Keystore
+        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 == '' }}
+        uses: actions/cache@v4
+        with:
+          path: ~/.streambridge-signing
+          key: streambridge-android-signing-v1-${{ github.run_id }}
+          restore-keys: |
+            streambridge-android-signing-v1-
+      - name: Prepare Android Signing Configuration
+        env:
+          SECRET_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          SECRET_STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          SECRET_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          KEYSTORE_DEST="$GITHUB_WORKSPACE/android/app/streambridge-release.jks"
+          if [ -n "$SECRET_KEYSTORE_B64" ]; then
+            printf '%s' "$SECRET_KEYSTORE_B64" | base64 -d > "$KEYSTORE_DEST"
+            STORE_PASS="$SECRET_STORE_PASS"
+            KEY_ALIAS="${SECRET_KEY_ALIAS:-streambridge}"
+            KEY_PASS="${SECRET_KEY_PASS:-$SECRET_STORE_PASS}"
+          else
+            SIGN_DIR="$HOME/.streambridge-signing"
+            mkdir -p "$SIGN_DIR"
+            JKS_PATH="$SIGN_DIR/release.jks"
+            ENV_PATH="$SIGN_DIR/signing.env"
+            if [ ! -f "$JKS_PATH" ] || [ ! -f "$ENV_PATH" ]; then
+              GEN_PASS=$(openssl rand -hex 16)
+              rm -f "$JKS_PATH" "$ENV_PATH"
+              keytool -genkeypair -v \
+                -keystore "$JKS_PATH" \
+                -storetype PKCS12 \
+                -storepass "$GEN_PASS" \
+                -keypass "$GEN_PASS" \
+                -alias streambridge \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=StreamBridge, OU=Mobile, O=Gavosta, C=CA"
+              {
+                echo "SIGNING_STORE_PASSWORD=$GEN_PASS"
+                echo "SIGNING_KEY_ALIAS=streambridge"
+                echo "SIGNING_KEY_PASSWORD=$GEN_PASS"
+              } > "$ENV_PATH"
+              chmod 600 "$JKS_PATH" "$ENV_PATH"
+            fi
+            # shellcheck disable=SC1090
+            source "$ENV_PATH"
+            cp "$JKS_PATH" "$KEYSTORE_DEST"
+            STORE_PASS="$SIGNING_STORE_PASSWORD"
+            KEY_ALIAS="$SIGNING_KEY_ALIAS"
+            KEY_PASS="$SIGNING_KEY_PASSWORD"
+          fi
+          echo "::add-mask::$STORE_PASS"
+          echo "::add-mask::$KEY_PASS"
+          {
+            echo "SIGNING_STORE_FILE=$KEYSTORE_DEST"
+            echo "SIGNING_STORE_PASSWORD=$STORE_PASS"
+            echo "SIGNING_KEY_ALIAS=$KEY_ALIAS"
+            echo "SIGNING_KEY_PASSWORD=$KEY_PASS"
+          } >> "$GITHUB_ENV"
+      - name: Configure Android Version & Signing Metadata
         run: |
           node -e '
             const fs = require("fs");
             const gradlePath = "android/app/build.gradle";
-            if (fs.existsSync(gradlePath)) {
-              let g = fs.readFileSync(gradlePath, "utf8");
-              g = g.replace(/versionCode\s+\d+/, `versionCode ${process.env.VER_CODE}`);
-              g = g.replace(/versionName\s+"[^"]+"/, `versionName "${process.env.VER_NAME}"`);
-              fs.writeFileSync(gradlePath, g);
+            if (!fs.existsSync(gradlePath)) {
+              throw new Error("android/app/build.gradle introuvable");
             }
+            let g = fs.readFileSync(gradlePath, "utf8");
+            g = g.replace(/versionCode\s*=?\s*\d+/, `versionCode ${process.env.VER_CODE}`);
+            g = g.replace(/versionName\s*=?\s*"[^"]+"/, `versionName "${process.env.VER_NAME}"`);
+            if (!g.includes("signingConfigs")) {
+              const releaseBlockPattern = /buildTypes\s*\{\s*release\s*\{/;
+              if (!releaseBlockPattern.test(g)) {
+                throw new Error("Bloc buildTypes.release introuvable dans android/app/build.gradle");
+              }
+              g = g.replace(
+                releaseBlockPattern,
+                `signingConfigs {\n        release {\n            storeFile file(System.getenv("SIGNING_STORE_FILE") ?: "streambridge-release.jks")\n            storePassword System.getenv("SIGNING_STORE_PASSWORD")\n            keyAlias System.getenv("SIGNING_KEY_ALIAS")\n            keyPassword System.getenv("SIGNING_KEY_PASSWORD")\n        }\n    }\n    lint {\n        checkReleaseBuilds false\n        abortOnError false\n    }\n    buildTypes {\n        release {\n            signingConfig signingConfigs.release`
+              );
+            }
+            fs.writeFileSync(gradlePath, g);
           '
         env:
           VER_CODE: ${{ needs.prepare-release-meta.outputs.version_code }}
           VER_NAME: ${{ needs.prepare-release-meta.outputs.version }}
-      - name: Build Android APK
+      - name: Build Signed Release Android APK
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --stacktrace || ./gradlew assembleDebug --no-daemon --stacktrace
-          cp app/build/outputs/apk/debug/app-debug.apk ../StreamBridge-android.apk
+          ./gradlew assembleRelease --no-daemon --stacktrace || ./gradlew assembleRelease --no-daemon --stacktrace
+          RELEASE_APK="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$RELEASE_APK" ]; then
+            echo "APK release introuvable: $RELEASE_APK"
+            exit 1
+          fi
+          cp "$RELEASE_APK" ../StreamBridge-android.apk
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name "apksigner" -type f 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --verbose --print-certs ../StreamBridge-android.apk
+          fi
       - uses: actions/upload-artifact@v7
         with:
           name: android-apk
