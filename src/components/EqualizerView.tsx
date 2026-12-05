@@ -1,4 +1,4 @@
-import { Power, RotateCcw, Clock } from 'lucide-react';
+import { Clock, Power, RotateCcw } from 'lucide-react';
 import { EQ_PRESETS } from '../data/defaultCatalog';
 import { EqBand, Track } from '../types/audio';
 import { formatDuration } from '../utils/formatters';
@@ -13,6 +13,7 @@ interface EqualizerViewProps {
   playbackRate: number;
   sleepTimerMinutes: number | null;
   sleepRemainingSec: number;
+  compact?: boolean;
   onUpdateBand: (index: number, gain: number) => void;
   onApplyPreset: (presetId: string) => void;
   onToggleEq: () => void;
@@ -32,6 +33,7 @@ export function EqualizerView({
   playbackRate,
   sleepTimerMinutes,
   sleepRemainingSec,
+  compact = false,
   onUpdateBand,
   onApplyPreset,
   onToggleEq,
@@ -39,59 +41,71 @@ export function EqualizerView({
   onSetSleepTimer,
 }: EqualizerViewProps) {
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-        <div>
-          <h1 className="font-display text-2xl font-semibold tracking-tight text-zinc-100">
-            Audio Equalizer & Output
-          </h1>
-          <p className="text-sm text-zinc-400 mt-1">
-            5-band Web Audio shelving and peaking filters with playback speed and sleep timer.
-          </p>
-        </div>
+    <div className={compact ? 'space-y-4' : 'space-y-6'}>
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+        {!compact ? (
+          <div>
+            <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-zinc-100">
+              Égaliseur & Sortie Audio
+            </h1>
+            <p className="text-sm text-zinc-400 mt-1">
+              Égaliseur Web Audio 5 bandes, préréglages acoustiques, vitesse de lecture et minuterie.
+            </p>
+          </div>
+        ) : (
+          <div className="text-sm font-semibold text-white">
+            Égaliseur 5 bandes
+          </div>
+        )}
 
         <div className="flex items-center gap-2">
           <button
             onClick={() => onApplyPreset('flat')}
-            className="px-3.5 py-2 rounded-lg border border-white/10 text-xs font-medium text-zinc-300 hover:bg-white/6 flex items-center gap-1.5 transition-colors whitespace-nowrap"
+            className="min-h-[36px] px-3 py-1.5 rounded-lg border border-white/12 text-xs font-medium text-zinc-200 hover:bg-white/10 flex items-center gap-1.5 transition-colors whitespace-nowrap"
           >
             <RotateCcw className="w-3.5 h-3.5" />
-            <span>Reset Flat</span>
+            <span>Réinitialiser</span>
           </button>
 
           <button
             onClick={onToggleEq}
-            className={`px-4 py-2 rounded-lg text-xs font-medium flex items-center gap-2 transition-colors whitespace-nowrap ${
+            className={`min-h-[36px] px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap ${
               eqEnabled
                 ? 'bg-amber-500 text-zinc-950'
                 : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'
             }`}
           >
             <Power className="w-3.5 h-3.5" />
-            <span>{eqEnabled ? 'EQ Active' : 'EQ Bypassed'}</span>
+            <span>{eqEnabled ? 'Égaliseur actif' : 'Contourné'}</span>
           </button>
         </div>
       </div>
 
       {/* Live Spectrum Readout */}
-      <div className="rounded-2xl border border-white/8 bg-[#11141A] p-5 space-y-3">
-        <div className="flex items-center justify-between text-xs text-zinc-400">
-          <span>
-            {currentTrack
-              ? `Output Spectrum · ${currentTrack.title}`
-              : 'Output Spectrum · Idle'}
-          </span>
-          <span className="font-mono-tabular text-zinc-500">
-            {eqActive
-              ? 'Web Audio DSP Engaged'
-              : 'Direct Stream Pass-Through (Non-CORS)'}
-          </span>
+      {!compact && (
+        <div className="rounded-2xl border border-white/8 bg-[#11141A] p-5 space-y-3">
+          <div className="flex items-center justify-between text-xs text-zinc-400">
+            <span>
+              {currentTrack
+                ? `Spectre de sortie · ${currentTrack.title}`
+                : 'Spectre de sortie · En attente'}
+            </span>
+            <span className="font-mono-tabular text-zinc-500">
+              {eqActive
+                ? 'Traitement Web Audio actif'
+                : 'Flux direct (sans filtrage CORS)'}
+            </span>
+          </div>
+          <SpectrumVisualizer isPlaying={isPlaying} eqActive={eqActive} height={76} barCount={56} />
         </div>
-        <SpectrumVisualizer isPlaying={isPlaying} eqActive={eqActive} height={76} barCount={56} />
-      </div>
+      )}
 
       {/* 5-Band EQ Console */}
-      <div className="rounded-2xl border border-white/8 bg-[#11141A] p-6 space-y-6">
+      <div
+        className={`rounded-2xl border border-white/10 ${
+          compact ? 'bg-black/25 p-4 space-y-4' : 'bg-[#11141A] p-6 space-y-6'
+        }`}
+      >
         <div className="flex flex-wrap items-center gap-2">
           {EQ_PRESETS.map((preset) => {
             const matches = bands.every(
@@ -101,10 +115,10 @@ export function EqualizerView({
               <button
                 key={preset.id}
                 onClick={() => onApplyPreset(preset.id)}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
                   matches && eqEnabled
-                    ? 'bg-amber-500/18 text-amber-300 border border-amber-500/40'
-                    : 'bg-white/[0.04] text-zinc-400 hover:text-zinc-100 border border-white/8'
+                    ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                    : 'bg-white/[0.06] text-zinc-300 hover:text-white border border-white/8'
                 }`}
               >
                 {preset.name}
@@ -113,17 +127,17 @@ export function EqualizerView({
           })}
         </div>
 
-        <div className="grid grid-cols-5 gap-3 sm:gap-6 pt-2">
+        <div className="grid grid-cols-5 gap-2 sm:gap-5 pt-1">
           {bands.map((band, idx) => (
             <div
               key={band.frequency}
-              className="flex flex-col items-center gap-3 py-3 rounded-xl bg-black/25 border border-white/6"
+              className="flex flex-col items-center gap-2.5 py-3 rounded-xl bg-black/30 border border-white/6"
             >
-              <span className="font-mono-tabular text-xs font-medium text-amber-400">
+              <span className="font-mono-tabular text-[11px] font-medium text-amber-400">
                 {band.gain > 0 ? `+${band.gain.toFixed(1)}` : band.gain.toFixed(1)} dB
               </span>
 
-              <div className="h-36 flex items-center justify-center">
+              <div className={`${compact ? 'h-28' : 'h-36'} flex items-center justify-center`}>
                 <input
                   type="range"
                   min={-12}
@@ -132,16 +146,16 @@ export function EqualizerView({
                   value={band.gain}
                   disabled={!eqEnabled}
                   onChange={(e) => onUpdateBand(idx, Number(e.target.value))}
-                  aria-label={`${band.label} gain`}
+                  aria-label={`Gain ${band.label}`}
                   style={{
                     writingMode: 'vertical-lr',
                     direction: 'rtl',
                   }}
-                  className="h-32 accent-amber-500 cursor-pointer disabled:opacity-40"
+                  className={`${compact ? 'h-24' : 'h-32'} accent-amber-500 cursor-pointer disabled:opacity-40`}
                 />
               </div>
 
-              <span className="font-mono-tabular text-xs text-zinc-400">
+              <span className="font-mono-tabular text-xs text-zinc-300">
                 {band.label}
               </span>
             </div>
@@ -150,14 +164,14 @@ export function EqualizerView({
       </div>
 
       {/* Speed & Sleep Timer Row */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div className="rounded-2xl border border-white/8 bg-[#11141A] p-5 space-y-3">
+      <div className={`grid grid-cols-1 ${compact ? '' : 'md:grid-cols-2'} gap-3`}>
+        <div className="rounded-2xl border border-white/8 bg-[#11141A]/90 p-4 space-y-3">
           <div className="flex items-center justify-between">
             <h2 className="font-display text-sm font-semibold text-zinc-100">
-              Playback Speed
+              Vitesse de lecture
             </h2>
             <span className="font-mono-tabular text-xs text-zinc-400">
-              {currentTrack?.isLive ? 'Locked (Live Stream)' : `${playbackRate}x`}
+              {currentTrack?.isLive ? 'Verrouillée (Direct)' : `${playbackRate}x`}
             </span>
           </div>
           <div className="grid grid-cols-4 gap-2">
@@ -168,8 +182,8 @@ export function EqualizerView({
                 onClick={() => onChangePlaybackRate(rate)}
                 className={`py-2 rounded-lg font-mono-tabular text-xs font-medium transition-colors disabled:opacity-40 ${
                   playbackRate === rate
-                    ? 'bg-amber-500 text-zinc-950'
-                    : 'bg-white/[0.04] text-zinc-300 hover:bg-white/8 border border-white/8'
+                    ? 'bg-amber-500 text-zinc-950 font-semibold'
+                    : 'bg-white/[0.06] text-zinc-300 hover:bg-white/10 border border-white/8'
                 }`}
               >
                 {rate}x
@@ -178,15 +192,15 @@ export function EqualizerView({
           </div>
         </div>
 
-        <div className="rounded-2xl border border-white/8 bg-[#11141A] p-5 space-y-3">
+        <div className="rounded-2xl border border-white/8 bg-[#11141A]/90 p-4 space-y-3">
           <div className="flex items-center justify-between">
             <h2 className="font-display text-sm font-semibold text-zinc-100 flex items-center gap-2">
               <Clock className="w-4 h-4 text-zinc-400" />
-              <span>Sleep Timer</span>
+              <span>Minuterie de sommeil</span>
             </h2>
             {sleepTimerMinutes !== null && (
               <span className="font-mono-tabular text-xs text-amber-400">
-                {formatDuration(sleepRemainingSec)} remaining
+                {formatDuration(sleepRemainingSec)} restant
               </span>
             )}
           </div>
@@ -196,7 +210,7 @@ export function EqualizerView({
               className={`py-2 rounded-lg text-xs font-medium transition-colors ${
                 sleepTimerMinutes === null
                   ? 'bg-zinc-700 text-zinc-100'
-                  : 'bg-white/[0.04] text-zinc-400 hover:bg-white/8 border border-white/8'
+                  : 'bg-white/[0.06] text-zinc-400 hover:bg-white/10 border border-white/8'
               }`}
             >
               Off
@@ -207,8 +221,8 @@ export function EqualizerView({
                 onClick={() => onSetSleepTimer(mins)}
                 className={`py-2 rounded-lg font-mono-tabular text-xs font-medium transition-colors ${
                   sleepTimerMinutes === mins
-                    ? 'bg-amber-500 text-zinc-950'
-                    : 'bg-white/[0.04] text-zinc-300 hover:bg-white/8 border border-white/8'
+                    ? 'bg-amber-500 text-zinc-950 font-semibold'
+                    : 'bg-white/[0.06] text-zinc-300 hover:bg-white/10 border border-white/8'
                 }`}
               >
                 {mins}m

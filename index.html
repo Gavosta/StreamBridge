@@ -1,18 +1,25 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="fr" class="dark">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>StreamBridge — Multi-Source Music Player</title>
     <meta
       name="description"
-      content="Unified multi-source music player bridging local audio files, remote stream URLs, live radio, and built-in studio tracks."
+      content="Unified multi-source music player bridging Plex, Kodi, Amazon Music, local audio files, remote stream URLs, and offline playback."
     />
     <meta property="og:title" content="StreamBridge — Multi-Source Music Player" />
     <meta
       property="og:description"
-      content="Unified multi-source music player bridging local audio files, remote stream URLs, live radio, and built-in studio tracks."
+      content="Unified multi-source music player bridging Plex, Kodi, Amazon Music, local audio files, remote stream URLs, and offline playback."
     />
+    <meta name="theme-color" content="#090A0D" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="StreamBridge" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -20,7 +27,7 @@
       rel="stylesheet"
     />
   </head>
-  <body class="bg-[#0B0D10] text-zinc-100 antialiased selection:bg-amber-500/30 selection:text-amber-200">
+  <body class="bg-[#090A0D] text-zinc-100 antialiased selection:bg-amber-500/30 selection:text-amber-200">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

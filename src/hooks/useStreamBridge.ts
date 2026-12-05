@@ -7,47 +7,163 @@ import {
 } from '../data/defaultCatalog';
 import { audioEngine } from '../services/audioEngine';
 import {
+  cacheTrackForOffline,
+  clearAllOfflineTracks,
+  deleteOfflineTrack,
+  getAllOfflineSnapshot,
+  getOfflineArtworkUrl,
+  lookupOnlineLyrics,
+  saveOfflineBlob,
+  saveOfflineLyrics,
+} from '../services/offlineStore';
+import {
+  applyInAppOtaUpdate,
+  fetchGitHubUpdates,
+} from '../services/githubOta';
+import {
+  downloadTextFile,
+  parsePlaylistFile,
+  pushPlaylistToServer,
+  serializePlaylistToJson,
+  serializePlaylistToM3u8,
+  ServerSyncResult,
+} from '../services/serverSync';
+import {
+  AudioBitrate,
+  AudioQualityFormat,
   AudioSourceType,
+  CacheOptions,
   EqBand,
+  GitHubOtaState,
+  GitHubUpdateInfo,
+  HomeDisplaySettings,
   Playlist,
   RadioStation,
   RepeatMode,
+  ServerConnection,
   ToastMessage,
   Track,
 } from '../types/audio';
 import { extractFilenameMeta } from '../utils/formatters';
 
 const STORAGE_KEYS = {
-  tracks: 'streambridge_tracks_v1',
-  playlists: 'streambridge_playlists_v1',
-  favorites: 'streambridge_favorites_v1',
-  eqBands: 'streambridge_eq_bands_v1',
-  eqEnabled: 'streambridge_eq_enabled_v1',
-  volume: 'streambridge_volume_v1',
-  recent: 'streambridge_recent_v1',
+  tracks: 'streambridge_tracks_v2',
+  playlists: 'streambridge_playlists_v2',
+  favorites: 'streambridge_favorites_v2',
+  eqBands: 'streambridge_eq_bands_v2',
+  eqEnabled: 'streambridge_eq_enabled_v2',
+  volume: 'streambridge_volume_v2',
+  recent: 'streambridge_recent_v2',
+  servers: 'streambridge_servers_v2',
+  qualityFormat: 'streambridge_quality_format_v2',
+  qualityBitrate: 'streambridge_quality_bitrate_v2',
+  cacheOptions: 'streambridge_cache_options_v2',
+  homeSettings: 'streambridge_home_settings_v2',
+  lyricsScrollEnabled: 'streambridge_lyrics_scroll_v2',
+  lyricsScrollSpeed: 'streambridge_lyrics_speed_v2',
+  githubRepo: 'streambridge_github_repo_v1',
+  otaAutoCheck: 'streambridge_ota_autocheck_v1',
+  otaState: 'streambridge_ota_state_v1',
 };
 
+const DEFAULT_CACHE_OPTIONS: CacheOptions = {
+  cacheAudio: true,
+  cacheLyrics: true,
+  cacheArtwork: true,
+  enforce320Kbps: true,
+};
+
+const DEFAULT_HOME_SETTINGS: HomeDisplaySettings = {
+  showQuickTiles: true,
+  showGenres: true,
+  showPlaylists: true,
+  showRecentlyPlayed: true,
+  showServers: true,
+  showLibrary: true,
+};
+
+const LEGACY_DEFAULT_TRACK_IDS = new Set([
+  'lib-analog-drift',
+  'lib-nordic-echo',
+  'lib-studio-session',
+  'lib-midnight-pulse',
+  'radio-somafm-groove',
+  'radio-somafm-drone',
+  'radio-radioparadise-mellow',
+  'radio-nightride-chillsynth',
+]);
+
+const LEGACY_DEFAULT_PLAYLIST_IDS = new Set(['pl-late-night', 'pl-studio-mix']);
+const PURGE_FLAG_KEY = 'streambridge_defaults_purged_v1';
+
+function purgeLegacyDefaultsOnce(): void {
+  try {
+    if (localStorage.getItem(PURGE_FLAG_KEY) === '1') return;
+
+    const rawTracks = localStorage.getItem(STORAGE_KEYS.tracks);
+    if (rawTracks) {
+      const parsed = JSON.parse(rawTracks);
+      if (Array.isArray(parsed)) {
+        const cleaned = parsed.filter(
+          (t: Track) => t && !LEGACY_DEFAULT_TRACK_IDS.has(t.id)
+        );
+        localStorage.setItem(STORAGE_KEYS.tracks, JSON.stringify(cleaned));
+      }
+    }
+
+    const rawPlaylists = localStorage.getItem(STORAGE_KEYS.playlists);
+    if (rawPlaylists) {
+      const parsed = JSON.parse(rawPlaylists);
+      if (Array.isArray(parsed)) {
+        const cleaned = parsed
+          .filter((p: Playlist) => p && !LEGACY_DEFAULT_PLAYLIST_IDS.has(p.id))
+          .map((p: Playlist) => ({
+            ...p,
+            trackIds: Array.isArray(p.trackIds)
+              ? p.trackIds.filter((id) => !LEGACY_DEFAULT_TRACK_IDS.has(id))
+              : [],
+          }));
+        localStorage.setItem(STORAGE_KEYS.playlists, JSON.stringify(cleaned));
+      }
+    }
+
+    for (const key of [STORAGE_KEYS.favorites, STORAGE_KEYS.recent]) {
+      const rawIds = localStorage.getItem(key);
+      if (rawIds) {
+        const parsed = JSON.parse(rawIds);
+        if (Array.isArray(parsed)) {
+          localStorage.setItem(
+            key,
+            JSON.stringify(parsed.filter((id: string) => !LEGACY_DEFAULT_TRACK_IDS.has(id)))
+          );
+        }
+      }
+    }
+
+    localStorage.setItem(PURGE_FLAG_KEY, '1');
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 function loadInitialTracks(): Track[] {
+  purgeLegacyDefaultsOnce();
   try {
     const raw = localStorage.getItem(STORAGE_KEYS.tracks);
     if (!raw) return DEFAULT_TRACKS;
     const parsed = JSON.parse(raw) as Track[];
-    if (!Array.isArray(parsed) || parsed.length === 0) return DEFAULT_TRACKS;
+    if (!Array.isArray(parsed) || parsed.length === 0) return [];
 
-    // Merge default artwork references for built-in tracks and mark session-only blob URLs for relink
-    const defaultMap = new Map(DEFAULT_TRACKS.map((t) => [t.id, t]));
-    return parsed.map((t) => {
-      const def = defaultMap.get(t.id);
-      if (def) {
-        return { ...def };
-      }
-      if (t.sourceType === 'local') {
-        return { ...t, streamUrl: '', needsRelink: true };
-      }
-      return t;
-    });
+    return parsed
+      .filter((t) => t && !LEGACY_DEFAULT_TRACK_IDS.has(t.id))
+      .map((t) => {
+        if (t.sourceType === 'local' && !t.isOffline) {
+          return { ...t, streamUrl: '', needsRelink: true };
+        }
+        return t;
+      });
   } catch {
-    return DEFAULT_TRACKS;
+    return [];
   }
 }
 
@@ -93,21 +209,41 @@ export function useStreamBridge() {
   const [playlists, setPlaylists] = useState<Playlist[]>(() =>
     loadJson(STORAGE_KEYS.playlists, DEFAULT_PLAYLISTS)
   );
+  const [servers, setServers] = useState<ServerConnection[]>(() =>
+    loadJson(STORAGE_KEYS.servers, [])
+  );
   const [favoriteIds, setFavoriteIds] = useState<string[]>(() =>
-    loadJson(STORAGE_KEYS.favorites, ['lib-analog-drift', 'radio-somafm-groove'])
+    loadJson(STORAGE_KEYS.favorites, [])
   );
   const [recentIds, setRecentIds] = useState<string[]>(() =>
     loadJson(STORAGE_KEYS.recent, [])
   );
 
+  const [preferredFormat, setPreferredFormat] = useState<AudioQualityFormat>(() =>
+    loadJson(STORAGE_KEYS.qualityFormat, 'mp3')
+  );
+  const [preferredBitrate, setPreferredBitrate] = useState<AudioBitrate>(() =>
+    loadJson(STORAGE_KEYS.qualityBitrate, 320)
+  );
+  const [cacheOptions, setCacheOptions] = useState<CacheOptions>(() =>
+    loadJson(STORAGE_KEYS.cacheOptions, DEFAULT_CACHE_OPTIONS)
+  );
+  const [homeSettings, setHomeSettings] = useState<HomeDisplaySettings>(() =>
+    loadJson(STORAGE_KEYS.homeSettings, DEFAULT_HOME_SETTINGS)
+  );
+  const [lyricsAutoScroll, setLyricsAutoScroll] = useState<boolean>(() =>
+    loadJson(STORAGE_KEYS.lyricsScrollEnabled, true)
+  );
+  const [lyricsScrollSpeed, setLyricsScrollSpeed] = useState<number>(() =>
+    loadJson(STORAGE_KEYS.lyricsScrollSpeed, 1)
+  );
+
+  const [downloadingIds, setDownloadingIds] = useState<Record<string, boolean>>({});
+
   const [currentTrackId, setCurrentTrackId] = useState<string | null>(
     () => loadInitialTracks()[0]?.id ?? null
   );
-  const [queueIds, setQueueIds] = useState<string[]>(() =>
-    loadInitialTracks()
-      .slice(1, 5)
-      .map((t) => t.id)
-  );
+  const [queueIds, setQueueIds] = useState<string[]>([]);
   const [historyIds, setHistoryIds] = useState<string[]>([]);
 
   const [isPlaying, setIsPlaying] = useState(false);
@@ -134,6 +270,59 @@ export function useStreamBridge() {
   const [sleepRemainingSec, setSleepRemainingSec] = useState<number>(0);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
+  const [githubRepo, setGithubRepo] = useState<string>(() =>
+    loadJson(STORAGE_KEYS.githubRepo, 'Gavosta/StreamBridge')
+  );
+  const [otaAutoCheck, setOtaAutoCheck] = useState<boolean>(() =>
+    loadJson(STORAGE_KEYS.otaAutoCheck, true)
+  );
+  const [otaState, setOtaState] = useState<GitHubOtaState>(() =>
+    loadJson(STORAGE_KEYS.otaState, {
+      syncedVersion: '1.2.0',
+      syncedSha: null,
+      lastSyncedAt: null,
+    })
+  );
+  const [githubUpdateInfo, setGithubUpdateInfo] = useState<GitHubUpdateInfo | null>(null);
+  const [checkingOta, setCheckingOta] = useState(false);
+  const [applyingOta, setApplyingOta] = useState(false);
+
+  // Hydrate offline IndexedDB status (audio, artwork, lyrics) on mount
+  useEffect(() => {
+    let active = true;
+    void getAllOfflineSnapshot().then(async ({ audioBytes, artworkIds, lyricsMap }) => {
+      if (!active) return;
+
+      const resolvedArt: Record<string, string> = {};
+      for (const tid of artworkIds) {
+        const url = await getOfflineArtworkUrl(tid);
+        if (url) resolvedArt[tid] = url;
+      }
+      if (!active) return;
+
+      setTracks((prev) =>
+        prev.map((t) => {
+          const cachedBytes = audioBytes[t.id];
+          const cachedLyric = lyricsMap[t.id];
+          const cachedArt = resolvedArt[t.id];
+          return {
+            ...t,
+            isOffline: cachedBytes !== undefined,
+            offlineSizeBytes: cachedBytes,
+            needsRelink: cachedBytes !== undefined ? false : t.needsRelink,
+            hasCachedArtwork: Boolean(cachedArt),
+            artworkUrl: cachedArt || t.artworkUrl,
+            hasCachedLyrics: Boolean(cachedLyric),
+            lyrics: cachedLyric || t.lyrics,
+          };
+        })
+      );
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const currentTrack = useMemo(
     () => tracks.find((t) => t.id === currentTrackId) ?? null,
     [tracks, currentTrackId]
@@ -144,7 +333,7 @@ export function useStreamBridge() {
     setToasts((prev) => [...prev.slice(-2), { id, text, tone }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((item) => item.id !== id));
-    }, 3600);
+    }, 3800);
   }, []);
 
   const dismissToast = useCallback((id: string) => {
@@ -173,6 +362,14 @@ export function useStreamBridge() {
 
   useEffect(() => {
     try {
+      localStorage.setItem(STORAGE_KEYS.servers, JSON.stringify(servers));
+    } catch {
+      // Ignore
+    }
+  }, [servers]);
+
+  useEffect(() => {
+    try {
       localStorage.setItem(STORAGE_KEYS.favorites, JSON.stringify(favoriteIds));
     } catch {
       // Ignore
@@ -186,6 +383,32 @@ export function useStreamBridge() {
       // Ignore
     }
   }, [recentIds]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.qualityFormat, JSON.stringify(preferredFormat));
+      localStorage.setItem(STORAGE_KEYS.qualityBitrate, JSON.stringify(preferredBitrate));
+      localStorage.setItem(STORAGE_KEYS.cacheOptions, JSON.stringify(cacheOptions));
+      localStorage.setItem(STORAGE_KEYS.homeSettings, JSON.stringify(homeSettings));
+      localStorage.setItem(STORAGE_KEYS.lyricsScrollEnabled, JSON.stringify(lyricsAutoScroll));
+      localStorage.setItem(STORAGE_KEYS.lyricsScrollSpeed, JSON.stringify(lyricsScrollSpeed));
+      localStorage.setItem(STORAGE_KEYS.githubRepo, JSON.stringify(githubRepo));
+      localStorage.setItem(STORAGE_KEYS.otaAutoCheck, JSON.stringify(otaAutoCheck));
+      localStorage.setItem(STORAGE_KEYS.otaState, JSON.stringify(otaState));
+    } catch {
+      // Ignore
+    }
+  }, [
+    preferredFormat,
+    preferredBitrate,
+    cacheOptions,
+    homeSettings,
+    lyricsAutoScroll,
+    lyricsScrollSpeed,
+    githubRepo,
+    otaAutoCheck,
+    otaState,
+  ]);
 
   useEffect(() => {
     try {
@@ -206,7 +429,6 @@ export function useStreamBridge() {
     audioEngine.setVolume(volume);
   }, [volume]);
 
-  // Ref for latest state in engine callbacks
   const stateRef = useRef({
     tracks,
     currentTrackId,
@@ -216,24 +438,26 @@ export function useStreamBridge() {
   });
   stateRef.current = { tracks, currentTrackId, queueIds, shuffle, repeatMode };
 
-  const playTrackInternal = useCallback(
-    (track: Track, pushToHistory = true) => {
-      const prevId = stateRef.current.currentTrackId;
-      if (pushToHistory && prevId && prevId !== track.id) {
-        setHistoryIds((prev) => [...prev.slice(-29), prevId]);
-      }
-      setCurrentTrackId(track.id);
-      setCurrentTime(0);
-      setDuration(track.duration || 0);
-      setRecentIds((prev) => [track.id, ...prev.filter((id) => id !== track.id)].slice(0, 20));
-      void audioEngine.loadAndPlay(track, true);
-    },
-    []
-  );
+  const playTrackInternal = useCallback((track: Track, pushToHistory = true) => {
+    const prevId = stateRef.current.currentTrackId;
+    if (pushToHistory && prevId && prevId !== track.id) {
+      setHistoryIds((prev) => [...prev.slice(-29), prevId]);
+    }
+    setCurrentTrackId(track.id);
+    setCurrentTime(0);
+    setDuration(track.duration || 0);
+    setRecentIds((prev) => [track.id, ...prev.filter((id) => id !== track.id)].slice(0, 20));
+    void audioEngine.loadAndPlay(track, true);
+  }, []);
 
   const playNext = useCallback(() => {
-    const { tracks: allTracks, currentTrackId: currId, queueIds: qIds, shuffle: isShuffle, repeatMode: repeat } =
-      stateRef.current;
+    const {
+      tracks: allTracks,
+      currentTrackId: currId,
+      queueIds: qIds,
+      shuffle: isShuffle,
+      repeatMode: repeat,
+    } = stateRef.current;
 
     if (repeat === 'one' && currId) {
       const curr = allTracks.find((t) => t.id === currId);
@@ -244,12 +468,11 @@ export function useStreamBridge() {
       }
     }
 
-    // Play from Up Next queue first
     if (qIds.length > 0) {
       const nextId = isShuffle
         ? qIds[Math.floor(Math.random() * qIds.length)]
         : qIds[0];
-      const nextTrack = allTracks.find((t) => t.id === nextId && !t.needsRelink);
+      const nextTrack = allTracks.find((t) => t.id === nextId && (!t.needsRelink || t.isOffline));
       setQueueIds((prev) => prev.filter((id) => id !== nextId));
       if (nextTrack) {
         playTrackInternal(nextTrack);
@@ -257,8 +480,7 @@ export function useStreamBridge() {
       }
     }
 
-    // Fallback to sequential / shuffled library wrap
-    const playable = allTracks.filter((t) => !t.needsRelink);
+    const playable = allTracks.filter((t) => !t.needsRelink || t.isOffline);
     if (playable.length === 0) return;
 
     if (isShuffle) {
@@ -297,14 +519,13 @@ export function useStreamBridge() {
       }
     }
 
-    const playable = tracks.filter((t) => !t.needsRelink);
+    const playable = tracks.filter((t) => !t.needsRelink || t.isOffline);
     if (playable.length === 0) return;
     const currIdx = playable.findIndex((t) => t.id === currentTrackId);
     const prevIdx = currIdx > 0 ? currIdx - 1 : playable.length - 1;
     playTrackInternal(playable[prevIdx], false);
   }, [currentTime, currentTrack, historyIds, tracks, currentTrackId, playTrackInternal]);
 
-  // Bind engine callbacks once
   useEffect(() => {
     audioEngine.setCallbacks({
       onTimeUpdate: (time, dur) => {
@@ -329,7 +550,6 @@ export function useStreamBridge() {
     });
   }, [playNext, pushToast]);
 
-  // Sleep timer countdown
   useEffect(() => {
     if (sleepTimerMinutes === null) return;
     const interval = setInterval(() => {
@@ -338,7 +558,7 @@ export function useStreamBridge() {
           audioEngine.pause();
           setIsPlaying(false);
           setSleepTimerMinutes(null);
-          pushToast('Sleep timer ended — playback paused.', 'info');
+          pushToast('Minuterie terminée — lecture mise en pause.', 'info');
           return 0;
         }
         return prev - 1;
@@ -352,9 +572,9 @@ export function useStreamBridge() {
       setSleepTimerMinutes(minutes);
       setSleepRemainingSec(minutes ? minutes * 60 : 0);
       if (minutes) {
-        pushToast(`Sleep timer set for ${minutes} minutes.`, 'success');
+        pushToast(`Minuterie définie sur ${minutes} minutes.`, 'success');
       } else {
-        pushToast('Sleep timer cancelled.', 'info');
+        pushToast('Minuterie annulée.', 'info');
       }
     },
     [pushToast]
@@ -362,8 +582,8 @@ export function useStreamBridge() {
 
   const playTrack = useCallback(
     (track: Track, contextTracks?: Track[]) => {
-      if (track.needsRelink) {
-        pushToast(`Re-import "${track.title}" from your device to resume playback.`, 'error');
+      if (track.needsRelink && !track.isOffline) {
+        pushToast(`Réimportez "${track.title}" depuis votre appareil pour lire.`, 'error');
         return;
       }
       if (contextTracks && contextTracks.length > 1) {
@@ -371,7 +591,7 @@ export function useStreamBridge() {
         if (idx > -1) {
           const upcoming = contextTracks
             .slice(idx + 1)
-            .filter((t) => !t.needsRelink)
+            .filter((t) => !t.needsRelink || t.isOffline)
             .map((t) => t.id);
           setQueueIds(upcoming);
         }
@@ -383,7 +603,7 @@ export function useStreamBridge() {
 
   const togglePlayPause = useCallback(async () => {
     if (!currentTrack) {
-      const first = tracks.find((t) => !t.needsRelink);
+      const first = tracks.find((t) => !t.needsRelink || t.isOffline);
       if (first) playTrackInternal(first, false);
       return;
     }
@@ -399,13 +619,16 @@ export function useStreamBridge() {
     setCurrentTime(seconds);
   }, []);
 
-  const setVolume = useCallback((val: number) => {
-    setVolumeState(val);
-    if (val > 0 && isMuted) {
-      setIsMuted(false);
-      audioEngine.setMuted(false);
-    }
-  }, [isMuted]);
+  const setVolume = useCallback(
+    (val: number) => {
+      setVolumeState(val);
+      if (val > 0 && isMuted) {
+        setIsMuted(false);
+        audioEngine.setMuted(false);
+      }
+    },
+    [isMuted]
+  );
 
   const toggleMute = useCallback(() => {
     setIsMuted((prev) => {
@@ -440,8 +663,8 @@ export function useStreamBridge() {
       });
       pushToast(
         playNextPos
-          ? `"${target.title}" will play next.`
-          : `Added "${target.title}" to queue.`,
+          ? `"${target.title}" sera lu ensuite.`
+          : `"${target.title}" ajouté à la file.`,
         'success'
       );
     },
@@ -454,7 +677,7 @@ export function useStreamBridge() {
 
   const clearQueue = useCallback(() => {
     setQueueIds([]);
-    pushToast('Playback queue cleared.', 'info');
+    pushToast("File d'attente vidée.", 'info');
   }, [pushToast]);
 
   const importLocalFiles = useCallback(
@@ -462,11 +685,12 @@ export function useStreamBridge() {
       const fileArray = Array.from(files).filter(
         (f) =>
           f.type.startsWith('audio/') ||
-          /\.(mp3|wav|ogg|flac|m4a|aac|opus|webm)$/i.test(f.name)
+          f.type === 'video/mp4' ||
+          /\.(mp3|wav|mp4|m4a|ogg|flac|aac|opus|webm)$/i.test(f.name)
       );
 
       if (fileArray.length === 0) {
-        pushToast('No supported audio files found (.mp3, .wav, .flac, .m4a, .ogg).', 'error');
+        pushToast('Aucun fichier supporté (.mp3, .wav, .mp4, .m4a, .flac, .ogg).', 'error');
         return;
       }
 
@@ -474,17 +698,32 @@ export function useStreamBridge() {
       let relinkedCount = 0;
 
       for (const file of fileArray) {
-        const objectUrl = URL.createObjectURL(file);
         const meta = extractFilenameMeta(file.name);
-        const probedDuration = await probeAudioDuration(objectUrl);
+        const tempUrl = URL.createObjectURL(file);
+        const probedDuration = await probeAudioDuration(tempUrl);
+        URL.revokeObjectURL(tempUrl);
 
-        // Check if an offline/relink-pending local track matches by title & size
         const existingRelink = tracks.find(
           (t) =>
             t.sourceType === 'local' &&
             t.needsRelink &&
             t.title.toLowerCase() === meta.title.toLowerCase()
         );
+
+        const trackId =
+          existingRelink?.id || `local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+        let offlineUrl = '';
+        let offlineSize = file.size;
+        let savedOffline = false;
+        try {
+          const saved = await saveOfflineBlob(trackId, file, meta.format, 320);
+          offlineUrl = saved.objectUrl;
+          offlineSize = saved.sizeBytes;
+          savedOffline = true;
+        } catch {
+          offlineUrl = URL.createObjectURL(file);
+        }
 
         if (existingRelink) {
           relinkedCount++;
@@ -493,8 +732,10 @@ export function useStreamBridge() {
               t.id === existingRelink.id
                 ? {
                     ...t,
-                    streamUrl: objectUrl,
+                    streamUrl: offlineUrl,
                     needsRelink: false,
+                    isOffline: savedOffline,
+                    offlineSizeBytes: offlineSize,
                     duration: probedDuration || t.duration,
                     fileSize: file.size,
                   }
@@ -503,17 +744,21 @@ export function useStreamBridge() {
           );
         } else {
           const newTrack: Track = {
-            id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            id: trackId,
             title: meta.title,
             artist: meta.artist,
-            album: 'Local Device Storage',
+            album: 'Appareil local',
             duration: probedDuration,
             sourceType: 'local',
-            streamUrl: objectUrl,
+            streamUrl: offlineUrl,
             format: meta.format,
+            bitrate: meta.format === 'WAV' ? '1411 kbps' : '320 kbps',
             fileSize: file.size,
-            genre: 'Local File',
+            genre: 'Fichier local',
+            year: new Date().getFullYear(),
             addedAt: Date.now(),
+            isOffline: savedOffline,
+            offlineSizeBytes: savedOffline ? offlineSize : undefined,
           };
           addedTracks.push(newTrack);
         }
@@ -524,11 +769,9 @@ export function useStreamBridge() {
       }
 
       const totalMsg =
-        addedTracks.length > 0 && relinkedCount > 0
-          ? `Imported ${addedTracks.length} track(s) and relinked ${relinkedCount}.`
-          : relinkedCount > 0
-          ? `Relinked ${relinkedCount} local track(s).`
-          : `Imported ${addedTracks.length} local audio file${addedTracks.length === 1 ? '' : 's'}.`;
+        relinkedCount > 0
+          ? `${addedTracks.length} importé(s), ${relinkedCount} reconnecté(s) hors ligne.`
+          : `${addedTracks.length} fichier(s) enregistré(s) en hors ligne.`;
 
       pushToast(totalMsg, 'success');
 
@@ -539,6 +782,451 @@ export function useStreamBridge() {
     [tracks, isPlaying, playTrackInternal, pushToast]
   );
 
+  const downloadTrackOffline = useCallback(
+    async (track: Track, customOptions?: CacheOptions) => {
+      if (track.isLive) {
+        pushToast('Les flux radio en direct ne peuvent pas être mis hors ligne.', 'error');
+        return;
+      }
+      const opts = customOptions || cacheOptions;
+      if (!opts.cacheAudio && !opts.cacheLyrics && !opts.cacheArtwork) {
+        pushToast('Activez au moins un élément à mettre en cache (Audio, Paroles ou Image).', 'error');
+        return;
+      }
+      setDownloadingIds((prev) => ({ ...prev, [track.id]: true }));
+      try {
+        const res = await cacheTrackForOffline(track, preferredFormat, {
+          ...opts,
+          enforce320Kbps: true,
+        });
+        setTracks((prev) =>
+          prev.map((t) =>
+            t.id === track.id
+              ? {
+                  ...t,
+                  isOffline: opts.cacheAudio ? true : t.isOffline,
+                  offlineSizeBytes: opts.cacheAudio ? res.sizeBytes : t.offlineSizeBytes,
+                  bitrate: opts.cacheAudio ? '320 kbps' : t.bitrate,
+                  needsRelink: false,
+                  streamUrl: t.sourceType === 'local' && res.objectUrl ? res.objectUrl : t.streamUrl,
+                  artworkUrl: res.cachedArtworkUrl || t.artworkUrl,
+                  hasCachedArtwork: Boolean(res.cachedArtworkUrl) || t.hasCachedArtwork,
+                  lyrics: res.cachedLyrics || t.lyrics,
+                  hasCachedLyrics: Boolean(res.cachedLyrics) || t.hasCachedLyrics,
+                }
+              : t
+          )
+        );
+        pushToast(`"${track.title}" mis en cache hors ligne (320 kbps).`, 'success');
+      } catch (err) {
+        pushToast(
+          err instanceof Error ? err.message : `Échec mise hors ligne de "${track.title}".`,
+          'error'
+        );
+      } finally {
+        setDownloadingIds((prev) => {
+          const next = { ...prev };
+          delete next[track.id];
+          return next;
+        });
+      }
+    },
+    [cacheOptions, preferredFormat, pushToast]
+  );
+
+  const batchDownloadOffline = useCallback(
+    async (trackIds: string[]) => {
+      const targets = tracks.filter((t) => trackIds.includes(t.id) && !t.isLive);
+      if (targets.length === 0) {
+        pushToast('Aucun titre compatible sélectionné pour le cache hors ligne.', 'info');
+        return;
+      }
+      pushToast(`Mise en cache hors ligne (${targets.length} titre(s) · 320 kbps)...`, 'info');
+      let okCount = 0;
+      for (const tr of targets) {
+        setDownloadingIds((prev) => ({ ...prev, [tr.id]: true }));
+        try {
+          const res = await cacheTrackForOffline(tr, preferredFormat, {
+            ...cacheOptions,
+            enforce320Kbps: true,
+          });
+          okCount++;
+          setTracks((prev) =>
+            prev.map((t) =>
+              t.id === tr.id
+                ? {
+                    ...t,
+                    isOffline: cacheOptions.cacheAudio ? true : t.isOffline,
+                    offlineSizeBytes: cacheOptions.cacheAudio ? res.sizeBytes : t.offlineSizeBytes,
+                    bitrate: cacheOptions.cacheAudio ? '320 kbps' : t.bitrate,
+                    artworkUrl: res.cachedArtworkUrl || t.artworkUrl,
+                    hasCachedArtwork: Boolean(res.cachedArtworkUrl) || t.hasCachedArtwork,
+                    lyrics: res.cachedLyrics || t.lyrics,
+                    hasCachedLyrics: Boolean(res.cachedLyrics) || t.hasCachedLyrics,
+                  }
+                : t
+            )
+          );
+        } catch {
+          // Continue remaining
+        } finally {
+          setDownloadingIds((prev) => {
+            const next = { ...prev };
+            delete next[tr.id];
+            return next;
+          });
+        }
+      }
+      pushToast(
+        `${okCount}/${targets.length} titre(s) mis en cache (320 kbps + paroles/images).`,
+        okCount > 0 ? 'success' : 'error'
+      );
+    },
+    [tracks, cacheOptions, preferredFormat, pushToast]
+  );
+
+  const batchRemoveOffline = useCallback(
+    async (trackIds: string[]) => {
+      for (const id of trackIds) {
+        await deleteOfflineTrack(id);
+      }
+      setTracks((prev) =>
+        prev.map((t) =>
+          trackIds.includes(t.id)
+            ? {
+                ...t,
+                isOffline: false,
+                offlineSizeBytes: undefined,
+                hasCachedArtwork: false,
+                hasCachedLyrics: false,
+              }
+            : t
+        )
+      );
+      pushToast(`${trackIds.length} titre(s) retiré(s) du cache hors ligne.`, 'info');
+    },
+    [pushToast]
+  );
+
+  const removeTrackOffline = useCallback(
+    async (trackId: string) => {
+      await deleteOfflineTrack(trackId);
+      setTracks((prev) =>
+        prev.map((t) =>
+          t.id === trackId
+            ? {
+                ...t,
+                isOffline: false,
+                offlineSizeBytes: undefined,
+                hasCachedArtwork: false,
+                hasCachedLyrics: false,
+              }
+            : t
+        )
+      );
+      pushToast('Supprimé du cache hors ligne.', 'info');
+    },
+    [pushToast]
+  );
+
+  const downloadPlaylistOffline = useCallback(
+    async (playlistId: string) => {
+      const targetIds =
+        playlistId === 'favorites'
+          ? tracks.filter((t) => favoriteIds.includes(t.id) && !t.isLive && !t.isOffline).map((t) => t.id)
+          : (() => {
+              const pl = playlists.find((p) => p.id === playlistId);
+              if (!pl) return [];
+              return pl.trackIds.filter((id) => {
+                const tr = tracks.find((t) => t.id === id);
+                return Boolean(tr && !tr.isLive && !tr.isOffline);
+              });
+            })();
+
+      if (targetIds.length === 0) {
+        pushToast('Tous les titres compatibles sont déjà hors ligne.', 'info');
+        return;
+      }
+      await batchDownloadOffline(targetIds);
+    },
+    [tracks, playlists, favoriteIds, batchDownloadOffline, pushToast]
+  );
+
+  const clearOfflineCache = useCallback(async () => {
+    await clearAllOfflineTracks();
+    setTracks((prev) =>
+      prev.map((t) => ({
+        ...t,
+        isOffline: false,
+        offlineSizeBytes: undefined,
+        hasCachedArtwork: false,
+        hasCachedLyrics: false,
+      }))
+    );
+    pushToast('Cache hors ligne vidé.', 'info');
+  }, [pushToast]);
+
+  const updateTrackLyrics = useCallback(
+    async (trackId: string, lyrics: string) => {
+      const clean = lyrics.trim();
+      setTracks((prev) =>
+        prev.map((t) =>
+          t.id === trackId
+            ? { ...t, lyrics: clean, hasCachedLyrics: Boolean(clean) }
+            : t
+        )
+      );
+      if (clean) {
+        await saveOfflineLyrics(trackId, clean);
+        pushToast('Paroles enregistrées et mises en cache.', 'success');
+      }
+    },
+    [pushToast]
+  );
+
+  const fetchTrackLyrics = useCallback(
+    async (track: Track) => {
+      const found = await lookupOnlineLyrics(track.title, track.artist);
+      if (!found) {
+        pushToast('Aucune parole trouvée automatiquement. Vous pouvez les coller manuellement.', 'info');
+        return null;
+      }
+      await updateTrackLyrics(track.id, found);
+      return found;
+    },
+    [updateTrackLyrics, pushToast]
+  );
+
+  const registerSyncedServer = useCallback(
+    (connection: ServerConnection, syncResult: ServerSyncResult) => {
+      setServers((prev) => {
+        const filtered = prev.filter((s) => s.id !== connection.id);
+        return [connection, ...filtered];
+      });
+
+      if (syncResult.tracks.length > 0) {
+        setTracks((prev) => {
+          const existingMap = new Map(prev.map((t) => [t.id, t]));
+          for (const tr of syncResult.tracks) {
+            const old = existingMap.get(tr.id);
+            existingMap.set(
+              tr.id,
+              old
+                ? {
+                    ...tr,
+                    isOffline: old.isOffline,
+                    offlineSizeBytes: old.offlineSizeBytes,
+                    hasCachedArtwork: old.hasCachedArtwork,
+                    hasCachedLyrics: old.hasCachedLyrics,
+                    lyrics: old.lyrics || tr.lyrics,
+                  }
+                : tr
+            );
+          }
+          return Array.from(existingMap.values());
+        });
+      }
+
+      if (syncResult.playlists.length > 0) {
+        setPlaylists((prev) => {
+          const existingMap = new Map(prev.map((p) => [p.id, p]));
+          for (const pl of syncResult.playlists) {
+            existingMap.set(pl.id, pl);
+          }
+          return Array.from(existingMap.values());
+        });
+      }
+
+      pushToast(
+        `${connection.name} synchronisé : ${syncResult.playlists.length} playlist(s), ${syncResult.tracks.length} titre(s).`,
+        'success'
+      );
+    },
+    [pushToast]
+  );
+
+  const removeServer = useCallback(
+    (serverId: string) => {
+      setServers((prev) => prev.filter((s) => s.id !== serverId));
+      setPlaylists((prev) => prev.filter((p) => p.serverId !== serverId));
+      setTracks((prev) => prev.filter((t) => t.serverId !== serverId || t.isOffline));
+      pushToast('Serveur déconnecté.', 'info');
+    },
+    [pushToast]
+  );
+
+  const importPlaylistContent = useCallback(
+    async (content: string, filenameOrTitle: string) => {
+      const result = parsePlaylistFile(
+        content,
+        filenameOrTitle,
+        preferredFormat,
+        preferredBitrate
+      );
+      if (result.tracks.length === 0) {
+        pushToast(
+          'Aucune piste audio valide détectée dans cette playlist (.m3u8, .pls, .json).',
+          'error'
+        );
+        return false;
+      }
+      setTracks((prev) => {
+        const map = new Map(prev.map((t) => [t.id, t]));
+        for (const t of result.tracks) map.set(t.id, t);
+        return Array.from(map.values());
+      });
+      setPlaylists((prev) => [...result.playlists, ...prev]);
+      pushToast(
+        `Playlist "${result.playlists[0]?.name}" importée (${result.tracks.length} titre(s)).`,
+        'success'
+      );
+      return true;
+    },
+    [preferredFormat, preferredBitrate, pushToast]
+  );
+
+  const importPlaylistFile = useCallback(
+    async (file: File) => {
+      try {
+        const text = await file.text();
+        return await importPlaylistContent(text, file.name);
+      } catch {
+        pushToast('Impossible de lire le fichier playlist.', 'error');
+        return false;
+      }
+    },
+    [importPlaylistContent, pushToast]
+  );
+
+  const exportPlaylistAsFile = useCallback(
+    (playlistId: string, format: 'm3u8' | 'json') => {
+      const targetPlaylist: Playlist | null =
+        playlistId === 'favorites'
+          ? {
+              id: 'favorites',
+              name: 'Titres likés',
+              description: 'Favoris StreamBridge',
+              trackIds: favoriteIds,
+              createdAt: Date.now(),
+              updatedAt: Date.now(),
+            }
+          : playlists.find((p) => p.id === playlistId) || null;
+
+      if (!targetPlaylist) {
+        pushToast('Playlist introuvable.', 'error');
+        return;
+      }
+
+      const plTracks = targetPlaylist.trackIds
+        .map((id) => tracks.find((t) => t.id === id))
+        .filter((t): t is Track => Boolean(t));
+
+      const safeSlug = targetPlaylist.name
+        .toLowerCase()
+        .replace(/[^a-z0-9-_]+/gi, '_')
+        .replace(/^_+|_+$/g, '') || 'playlist';
+
+      if (format === 'm3u8') {
+        const content = serializePlaylistToM3u8(targetPlaylist, plTracks);
+        downloadTextFile(`${safeSlug}.m3u8`, content, 'application/vnd.apple.mpegurl');
+      } else {
+        const content = serializePlaylistToJson(targetPlaylist, plTracks);
+        downloadTextFile(`${safeSlug}.json`, content, 'application/json');
+      }
+      pushToast(`Playlist "${targetPlaylist.name}" exportée en .${format}.`, 'success');
+    },
+    [playlists, favoriteIds, tracks, pushToast]
+  );
+
+  const pushPlaylistToConnectedServer = useCallback(
+    async (playlistId: string, serverId: string) => {
+      const srv = servers.find((s) => s.id === serverId);
+      if (!srv) {
+        pushToast('Serveur cible introuvable.', 'error');
+        return false;
+      }
+      const pl =
+        playlistId === 'favorites'
+          ? { name: 'Titres likés', trackIds: favoriteIds }
+          : playlists.find((p) => p.id === playlistId);
+
+      if (!pl) {
+        pushToast('Playlist introuvable.', 'error');
+        return false;
+      }
+
+      const plTracks = pl.trackIds
+        .map((id) => tracks.find((t) => t.id === id))
+        .filter((t): t is Track => Boolean(t));
+
+      const res = await pushPlaylistToServer({
+        connectionId: srv.connectionId || srv.id,
+        playlistName: pl.name,
+        tracks: plTracks,
+      });
+      pushToast(res.message, 'success');
+      return true;
+    },
+    [servers, playlists, favoriteIds, tracks, pushToast]
+  );
+
+  const checkGitHubUpdates = useCallback(
+    async (silent = false) => {
+      setCheckingOta(true);
+      try {
+        const info = await fetchGitHubUpdates(githubRepo);
+        setGithubUpdateInfo(info);
+        if (!silent) {
+          pushToast(
+            info.updateAvailable
+              ? `Mise à jour GitHub disponible (${info.latestRelease?.tagName}).`
+              : `GitHub synchronisé (${info.latestCommit?.shortSha || info.currentVersion}).`,
+            info.updateAvailable ? 'success' : 'info'
+          );
+        }
+        return info;
+      } catch (err) {
+        if (!silent) {
+          pushToast(
+            err instanceof Error ? err.message : 'Erreur vérification GitHub.',
+            'error'
+          );
+        }
+        return null;
+      } finally {
+        setCheckingOta(false);
+      }
+    },
+    [githubRepo, pushToast]
+  );
+
+  const applyGitHubOta = useCallback(async () => {
+    setApplyingOta(true);
+    try {
+      const info = githubUpdateInfo || (await fetchGitHubUpdates(githubRepo));
+      setGithubUpdateInfo(info);
+      const result = await applyInAppOtaUpdate(info);
+      setOtaState(result.nextState);
+      pushToast(result.message, 'success');
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : 'Échec de mise à jour OTA GitHub.',
+        'error'
+      );
+    } finally {
+      setApplyingOta(false);
+    }
+  }, [githubUpdateInfo, githubRepo, pushToast]);
+
+  useEffect(() => {
+    if (!otaAutoCheck) return;
+    const timer = setTimeout(() => {
+      void checkGitHubUpdates(true);
+    }, 1500);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const addRemoteUrlTrack = useCallback(
     async (input: {
       url: string;
@@ -548,10 +1236,11 @@ export function useStreamBridge() {
       sourceType: AudioSourceType;
       isLive: boolean;
       genre?: string;
+      year?: number;
     }) => {
       const cleanUrl = input.url.trim();
       if (!/^https?:\/\/.+/i.test(cleanUrl)) {
-        pushToast('Please enter a valid HTTP or HTTPS audio stream URL.', 'error');
+        pushToast('Veuillez entrer une URL HTTP ou HTTPS valide.', 'error');
         return null;
       }
 
@@ -561,29 +1250,31 @@ export function useStreamBridge() {
           ? guessedExt
           : input.isLive
           ? 'STREAM'
-          : 'MP3';
+          : preferredFormat.toUpperCase();
 
       const durationGuess = input.isLive ? 0 : await probeAudioDuration(cleanUrl);
 
       const track: Track = {
         id: `${input.sourceType}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        title: input.title.trim() || 'Remote Audio Stream',
-        artist: input.artist.trim() || 'HTTP Source',
-        album: input.album?.trim() || (input.isLive ? 'Live Broadcast' : 'Remote Stream'),
+        title: input.title.trim() || 'Flux audio distant',
+        artist: input.artist.trim() || 'Source HTTP',
+        album: input.album?.trim() || (input.isLive ? 'Radio Live' : 'Flux Web'),
         duration: durationGuess,
         sourceType: input.sourceType,
         streamUrl: cleanUrl,
         format,
-        genre: input.genre?.trim() || (input.isLive ? 'Live Radio' : 'Web Stream'),
+        bitrate: input.isLive ? undefined : `${preferredBitrate} kbps`,
+        genre: input.genre?.trim() || (input.isLive ? 'Radio Live' : 'Web Stream'),
+        year: input.year || new Date().getFullYear(),
         isLive: input.isLive,
         addedAt: Date.now(),
       };
 
       setTracks((prev) => [track, ...prev]);
-      pushToast(`Added "${track.title}" to library.`, 'success');
+      pushToast(`"${track.title}" ajouté à la bibliothèque.`, 'success');
       return track;
     },
-    [pushToast]
+    [preferredFormat, preferredBitrate, pushToast]
   );
 
   const addRadioStation = useCallback(
@@ -593,22 +1284,26 @@ export function useStreamBridge() {
       );
       if (existing) {
         if (autoPlay) playTrackInternal(existing);
-        else pushToast(`"${station.name}" is already in your library.`, 'info');
+        else pushToast(`"${station.name}" est déjà dans votre bibliothèque.`, 'info');
         return existing;
       }
 
       const newTrack: Track = {
         id: `radio-${station.stationuuid}`,
         title: station.name,
-        artist: station.country || 'Internet Radio',
-        album: station.tags ? station.tags.split(',').slice(0, 2).join(' / ') : 'Live Radio',
+        artist: station.country || 'Radio Internet',
+        album: station.tags ? station.tags.split(',').slice(0, 2).join(' / ') : 'Radio Live',
         duration: 0,
         sourceType: 'radio',
         streamUrl: station.url_resolved,
-        artworkUrl: station.favicon && station.favicon.startsWith('https://') ? station.favicon : undefined,
+        artworkUrl:
+          station.favicon && station.favicon.startsWith('https://')
+            ? station.favicon
+            : undefined,
         format: station.codec || 'MP3',
-        bitrate: station.bitrate ? `${station.bitrate} kbps` : undefined,
-        genre: station.tags ? station.tags.split(',')[0]?.trim() : 'Live Radio',
+        bitrate: station.bitrate ? `${station.bitrate} kbps` : '320 kbps',
+        genre: station.tags ? station.tags.split(',')[0]?.trim() : 'Radio Live',
+        year: new Date().getFullYear(),
         isLive: true,
         addedAt: Date.now(),
       };
@@ -617,7 +1312,7 @@ export function useStreamBridge() {
       if (autoPlay) {
         playTrackInternal(newTrack);
       } else {
-        pushToast(`Saved "${station.name}" to Live Radio.`, 'success');
+        pushToast(`"${station.name}" enregistré dans Radio Live.`, 'success');
       }
       return newTrack;
     },
@@ -626,6 +1321,7 @@ export function useStreamBridge() {
 
   const removeTrack = useCallback(
     (trackId: string) => {
+      void deleteOfflineTrack(trackId);
       setTracks((prev) => prev.filter((t) => t.id !== trackId));
       setPlaylists((prev) =>
         prev.map((pl) => ({
@@ -640,10 +1336,26 @@ export function useStreamBridge() {
         setIsPlaying(false);
         setCurrentTrackId(null);
       }
-      pushToast('Removed track from library.', 'info');
+      pushToast('Titre supprimé de la bibliothèque.', 'info');
     },
     [currentTrackId, pushToast]
   );
+
+  const clearAllTracks = useCallback(async () => {
+    await clearAllOfflineTracks();
+    audioEngine.pause();
+    setIsPlaying(false);
+    setCurrentTrackId(null);
+    setCurrentTime(0);
+    setDuration(0);
+    setTracks([]);
+    setQueueIds([]);
+    setHistoryIds([]);
+    setFavoriteIds([]);
+    setRecentIds([]);
+    setPlaylists((prev) => prev.map((pl) => ({ ...pl, trackIds: [] })));
+    pushToast('Toutes les chansons ont été supprimées.', 'info');
+  }, [pushToast]);
 
   const createPlaylist = useCallback(
     (name: string, description: string, initialTrackId?: string) => {
@@ -653,13 +1365,13 @@ export function useStreamBridge() {
       const playlist: Playlist = {
         id: `pl-${now}-${Math.random().toString(36).slice(2, 6)}`,
         name: cleanName,
-        description: description.trim() || 'Multi-source custom playlist',
+        description: description.trim() || 'Playlist multi-sources',
         trackIds: initialTrackId ? [initialTrackId] : [],
         createdAt: now,
         updatedAt: now,
       };
       setPlaylists((prev) => [playlist, ...prev]);
-      pushToast(`Created playlist "${cleanName}".`, 'success');
+      pushToast(`Playlist "${cleanName}" créée.`, 'success');
       return playlist;
     },
     [pushToast]
@@ -668,7 +1380,7 @@ export function useStreamBridge() {
   const deletePlaylist = useCallback(
     (playlistId: string) => {
       setPlaylists((prev) => prev.filter((p) => p.id !== playlistId));
-      pushToast('Playlist deleted.', 'info');
+      pushToast('Playlist supprimée.', 'info');
     },
     [pushToast]
   );
@@ -678,7 +1390,7 @@ export function useStreamBridge() {
       const pl = playlists.find((p) => p.id === playlistId);
       if (!pl) return;
       if (pl.trackIds.includes(trackId)) {
-        pushToast(`Track is already in "${pl.name}".`, 'info');
+        pushToast(`Déjà présent dans "${pl.name}".`, 'info');
         return;
       }
       setPlaylists((prev) =>
@@ -688,7 +1400,7 @@ export function useStreamBridge() {
             : p
         )
       );
-      pushToast(`Added to "${pl.name}".`, 'success');
+      pushToast(`Ajouté à "${pl.name}".`, 'success');
     },
     [playlists, pushToast]
   );
@@ -742,12 +1454,36 @@ export function useStreamBridge() {
     [recentIds, tracks]
   );
 
+  const offlineTracks = useMemo(
+    () => tracks.filter((t) => t.isOffline),
+    [tracks]
+  );
+
+  const offlineTotalBytes = useMemo(
+    () =>
+      offlineTracks.reduce(
+        (acc, t) => acc + (t.offlineSizeBytes || t.fileSize || 0),
+        0
+      ),
+    [offlineTracks]
+  );
+
   return {
     tracks,
     playlists,
+    servers,
     favoriteIds,
     recentTracks,
     queueTracks,
+    offlineTracks,
+    offlineTotalBytes,
+    downloadingIds,
+    preferredFormat,
+    preferredBitrate,
+    cacheOptions,
+    homeSettings,
+    lyricsAutoScroll,
+    lyricsScrollSpeed,
     currentTrack,
     isPlaying,
     isBuffering,
@@ -764,6 +1500,20 @@ export function useStreamBridge() {
     sleepTimerMinutes,
     sleepRemainingSec,
     toasts,
+    githubRepo,
+    otaAutoCheck,
+    otaState,
+    githubUpdateInfo,
+    checkingOta,
+    applyingOta,
+    setPreferredFormat,
+    setPreferredBitrate,
+    setCacheOptions,
+    setHomeSettings,
+    setLyricsAutoScroll,
+    setLyricsScrollSpeed,
+    setGithubRepo,
+    setOtaAutoCheck,
     dismissToast,
     playTrack,
     togglePlayPause,
@@ -780,9 +1530,26 @@ export function useStreamBridge() {
     removeFromQueue,
     clearQueue,
     importLocalFiles,
+    downloadTrackOffline,
+    batchDownloadOffline,
+    batchRemoveOffline,
+    removeTrackOffline,
+    downloadPlaylistOffline,
+    clearOfflineCache,
+    updateTrackLyrics,
+    fetchTrackLyrics,
+    registerSyncedServer,
+    removeServer,
+    importPlaylistContent,
+    importPlaylistFile,
+    exportPlaylistAsFile,
+    pushPlaylistToConnectedServer,
+    checkGitHubUpdates,
+    applyGitHubOta,
     addRemoteUrlTrack,
     addRadioStation,
     removeTrack,
+    clearAllTracks,
     createPlaylist,
     deletePlaylist,
     addTrackToPlaylist,

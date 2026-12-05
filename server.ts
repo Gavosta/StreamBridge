@@ -1,0 +1,1480 @@
+import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
+import net from 'node:net';
+import path from 'node:path';
+import { Readable } from 'node:stream';
+import express from 'express';
+import type { Request, Response } from 'express';
+
+const PORT = 3000;
+const HOST = '0.0.0.0';
+
+interface RegisteredConnection {
+  id: string;
+  provider: 'plex' | 'kodi' | 'amazon' | 'jellyfin' | 'subsonic';
+  baseUrl: string;
+  headers: Record<string, string>;
+  queryAuth?: Record<string, string>;
+  createdAt: number;
+}
+
+const connectionRegistry = new Map<string, RegisteredConnection>();
+
+function isPrivateOrBlockedIp(ip: string): boolean {
+  const clean = ip.replace(/^::ffff:/i, '');
+  if (net.isIPv4(clean)) {
+    const parts = clean.split('.').map((n) => Number(n));
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    return false;
+  }
+  if (net.isIPv6(clean)) {
+    const lower = clean.toLowerCase();
+    if (
+      lower === '::1' ||
+      lower === '::' ||
+      lower.startsWith('fe80:') ||
+      lower.startsWith('fc') ||
+      lower.startsWith('fd')
+    ) {
+      return true;
+    }
+    return false;
+  }
+  return true;
+}
+
+async function assertSafeExternalUrl(rawUrl: string): Promise<URL> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    throw new Error('URL de serveur invalide.');
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Seuls les protocoles HTTP et HTTPS sont autorisés.');
+  }
+
+  const hostname = parsed.hostname.toLowerCase();
+  if (
+    hostname === 'localhost' ||
+    hostname === 'metadata.google.internal' ||
+    hostname.endsWith('.local') ||
+    hostname.endsWith('.internal')
+  ) {
+    throw new Error(
+      'Adresse locale ou privée détectée. Depuis le cloud, utilisez une URL HTTPS publique (Plex Relay, Cloudflare Tunnel, Tailscale Funnel) ou activez la connexion directe navigateur.'
+    );
+  }
+
+  if (net.isIP(hostname)) {
+    if (isPrivateOrBlockedIp(hostname)) {
+      throw new Error(
+        'Adresse IP privée/locale bloquée côté serveur cloud. Utilisez un tunnel HTTPS public ou la connexion directe navigateur sur votre réseau local.'
+      );
+    }
+    return parsed;
+  }
+
+  try {
+    const records = await dns.lookup(hostname, { all: true });
+    for (const rec of records) {
+      if (isPrivateOrBlockedIp(rec.address)) {
+        throw new Error(
+          'Ce nom de domaine pointe vers une adresse IP privée. Utilisez un accès HTTPS public ou la connexion directe navigateur.'
+        );
+      }
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('adresse IP')) {
+      throw err;
+    }
+    throw new Error(`Impossible de résoudre le domaine "${hostname}".`);
+  }
+
+  return parsed;
+}
+
+function registerConnection(conn: Omit<RegisteredConnection, 'id' | 'createdAt'>): string {
+  const id = crypto.randomBytes(12).toString('hex');
+  connectionRegistry.set(id, {
+    ...conn,
+    id,
+    createdAt: Date.now(),
+  });
+  return id;
+}
+
+function getAppBaseUrl(req: Request): string {
+  if (process.env.APP_URL) {
+    return process.env.APP_URL.replace(/\/$/, '');
+  }
+  const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'https';
+  const host = (req.headers['x-forwarded-host'] as string) || req.get('host') || `localhost:${PORT}`;
+  return `${proto}://${host}`;
+}
+
+function buildStreamProxyUrl(connId: string, trackPath: string): string {
+  return `/api/proxy/stream?conn=${encodeURIComponent(connId)}&path=${encodeURIComponent(trackPath)}`;
+}
+
+async function fetchJsonWithTimeout(url: string, init: RequestInit = {}, timeoutMs = 12000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { ...init, signal: controller.signal });
+    if (!res.ok) {
+      const txt = await res.text().catch(() => '');
+      throw new Error(`HTTP ${res.status} ${res.statusText}${txt ? ` — ${txt.slice(0, 140)}` : ''}`);
+    }
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function createApp() {
+  const app = express();
+  app.set('trust proxy', true);
+  app.use(express.json({ limit: '2mb' }));
+
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.json({ ok: true });
+  });
+
+  // ---------------------------------------------------------------------------
+  // 1. PLEX BROWSER OAUTH (PIN FLOW) & SERVER SYNC
+  // ---------------------------------------------------------------------------
+  app.post('/api/plex/pin', async (req: Request, res: Response) => {
+    try {
+      const clientId =
+        typeof req.body?.clientId === 'string' && req.body.clientId.trim()
+          ? req.body.clientId.trim()
+          : `streambridge-${crypto.randomUUID()}`;
+
+      const pinData = (await fetchJsonWithTimeout('https://plex.tv/api/v2/pins?strong=true', {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'X-Plex-Product': 'StreamBridge',
+          'X-Plex-Version': '2.0.0',
+          'X-Plex-Client-Identifier': clientId,
+          'X-Plex-Platform': 'Web',
+          'X-Plex-Device': 'Browser',
+        },
+      })) as { id: number; code: string; expiresIn?: number };
+
+      const params = new URLSearchParams({
+        clientID: clientId,
+        code: pinData.code,
+        'context[device][product]': 'StreamBridge',
+        'context[device][platform]': 'Web',
+      });
+
+      const authUrl = `https://app.plex.tv/auth#?${params.toString()}`;
+      res.json({
+        id: pinData.id,
+        code: pinData.code,
+        clientId,
+        authUrl,
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Erreur lors de la création du PIN Plex.',
+      });
+    }
+  });
+
+  app.get('/api/plex/pin/:id', async (req: Request, res: Response) => {
+    try {
+      const pinId = String(req.params.id || '');
+      const clientId = String(req.query.clientId || '');
+      const code = String(req.query.code || '');
+      if (!pinId || !clientId) {
+        return res.status(400).json({ error: 'Paramètres Plex manquants.' });
+      }
+
+      const url = new URL(`https://plex.tv/api/v2/pins/${encodeURIComponent(pinId)}`);
+      if (code) url.searchParams.set('code', code);
+
+      const data = (await fetchJsonWithTimeout(url.toString(), {
+        headers: {
+          Accept: 'application/json',
+          'X-Plex-Client-Identifier': clientId,
+        },
+      })) as { authToken?: string | null };
+
+      res.json({
+        authorized: Boolean(data.authToken),
+        authToken: data.authToken || null,
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Échec de vérification Plex.',
+      });
+    }
+  });
+
+  app.post('/api/plex/resources', async (req: Request, res: Response) => {
+    try {
+      const authToken = String(req.body?.authToken || '').trim();
+      const clientId = String(req.body?.clientId || 'streambridge-web').trim();
+      if (!authToken) {
+        return res.status(400).json({ error: 'Jeton Plex requis.' });
+      }
+
+      const resources = (await fetchJsonWithTimeout(
+        'https://plex.tv/api/v2/resources?includeHttps=1&includeRelay=1',
+        {
+          headers: {
+            Accept: 'application/json',
+            'X-Plex-Token': authToken,
+            'X-Plex-Client-Identifier': clientId,
+          },
+        }
+      )) as Array<{
+        name: string;
+        clientIdentifier: string;
+        provides: string;
+        accessToken?: string;
+        connections?: Array<{
+          uri: string;
+          local: boolean;
+          relay: boolean;
+          protocol: string;
+        }>;
+      }>;
+
+      const servers = resources
+        .filter((r) => r.provides?.includes('server'))
+        .map((srv) => ({
+          name: srv.name,
+          machineId: srv.clientIdentifier,
+          accessToken: srv.accessToken || authToken,
+          connections: (srv.connections || []).map((c) => ({
+            uri: c.uri,
+            local: c.local,
+            relay: c.relay,
+            protocol: c.protocol,
+          })),
+        }));
+
+      res.json({ servers });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Impossible de lister les serveurs Plex.',
+      });
+    }
+  });
+
+  app.post('/api/plex/sync', async (req: Request, res: Response) => {
+    try {
+      const serverUrl = String(req.body?.serverUrl || '').trim();
+      const authToken = String(req.body?.authToken || '').trim();
+      const clientId = String(req.body?.clientId || 'streambridge-web').trim();
+      const preferredFormat = String(req.body?.preferredFormat || 'mp3').toLowerCase();
+      const preferredBitrate = Number(req.body?.preferredBitrate || 320);
+      if (!serverUrl || !authToken) {
+        return res.status(400).json({ error: 'URL du serveur Plex et jeton requis.' });
+      }
+
+      const validated = await assertSafeExternalUrl(serverUrl);
+      const baseUrl = validated.toString().replace(/\/$/, '');
+
+      const headers = {
+        Accept: 'application/json',
+        'X-Plex-Token': authToken,
+        'X-Plex-Client-Identifier': clientId,
+        'X-Plex-Product': 'StreamBridge',
+      };
+
+      const connId = registerConnection({
+        provider: 'plex',
+        baseUrl,
+        headers: {
+          'X-Plex-Token': authToken,
+          'X-Plex-Client-Identifier': clientId,
+        },
+      });
+
+      const playlistsRes = (await fetchJsonWithTimeout(
+        `${baseUrl}/playlists?playlistType=audio`,
+        { headers }
+      )) as {
+        MediaContainer?: {
+          friendlyName?: string;
+          Metadata?: Array<{
+            ratingKey: string;
+            title: string;
+            summary?: string;
+            leafCount?: number;
+            composite?: string;
+          }>;
+        };
+      };
+
+      const rawPlaylists = playlistsRes.MediaContainer?.Metadata || [];
+      const tracksMap = new Map<string, Record<string, unknown>>();
+      const syncedPlaylists: Array<{
+        id: string;
+        name: string;
+        description: string;
+        trackIds: string[];
+      }> = [];
+
+      const mapPlexTrack = (item: {
+        ratingKey: string;
+        title?: string;
+        grandparentTitle?: string;
+        originalTitle?: string;
+        parentTitle?: string;
+        year?: number;
+        parentYear?: number;
+        duration?: number;
+        thumb?: string;
+        Media?: Array<{
+          audioCodec?: string;
+          bitrate?: number;
+          Part?: Array<{ key?: string; size?: number; container?: string }>;
+        }>;
+      }) => {
+        const part = item.Media?.[0]?.Part?.[0];
+        if (!part?.key) return null;
+        const id = `plex-${connId.slice(0, 6)}-${item.ratingKey}`;
+        const streamUrl = buildStreamProxyUrl(connId, part.key);
+        const artworkUrl = item.thumb ? buildStreamProxyUrl(connId, item.thumb) : undefined;
+        const rawFormat = (item.Media?.[0]?.audioCodec || part.container || preferredFormat).toUpperCase();
+        const normalizedFormat = rawFormat === 'M4A' || rawFormat === 'AAC' ? 'MP4' : rawFormat;
+        const trackObj = {
+          id,
+          externalId: String(item.ratingKey),
+          title: item.title || 'Piste Plex',
+          artist: item.grandparentTitle || item.originalTitle || 'Artiste Plex',
+          album: item.parentTitle || 'Plex Music',
+          duration: item.duration ? Math.round(item.duration / 1000) : 0,
+          sourceType: 'plex',
+          streamUrl,
+          artworkUrl,
+          format: normalizedFormat,
+          bitrate: item.Media?.[0]?.bitrate
+            ? `${Math.max(item.Media[0].bitrate, preferredBitrate)} kbps`
+            : `${preferredBitrate} kbps`,
+          fileSize: part.size,
+          genre: 'Plex Server',
+          year: item.parentYear || item.year,
+          addedAt: Date.now(),
+          serverName: 'Plex',
+        };
+        tracksMap.set(id, trackObj);
+        return id;
+      };
+
+      for (const pl of rawPlaylists.slice(0, 12)) {
+        try {
+          const itemsRes = (await fetchJsonWithTimeout(
+            `${baseUrl}/playlists/${encodeURIComponent(pl.ratingKey)}/items`,
+            { headers }
+          )) as {
+            MediaContainer?: { Metadata?: Array<Parameters<typeof mapPlexTrack>[0]> };
+          };
+          const trackIds: string[] = [];
+          for (const item of itemsRes.MediaContainer?.Metadata || []) {
+            const id = mapPlexTrack(item);
+            if (id) trackIds.push(id);
+          }
+          syncedPlaylists.push({
+            id: `pl-plex-${pl.ratingKey}`,
+            name: pl.title,
+            description: pl.summary || `Playlist Plex (${trackIds.length} titres)`,
+            trackIds,
+          });
+        } catch {
+          // Skip unreadable playlist
+        }
+      }
+
+      // If no playlists found or to supplement, fetch recent music library tracks
+      if (tracksMap.size === 0) {
+        const sectionsRes = (await fetchJsonWithTimeout(`${baseUrl}/library/sections`, {
+          headers,
+        })) as {
+          MediaContainer?: {
+            Directory?: Array<{ key: string; type: string; title: string }>;
+          };
+        };
+        const musicSection = sectionsRes.MediaContainer?.Directory?.find((d) => d.type === 'artist');
+        if (musicSection) {
+          const tracksRes = (await fetchJsonWithTimeout(
+            `${baseUrl}/library/sections/${encodeURIComponent(musicSection.key)}/all?type=10&X-Plex-Container-Start=0&X-Plex-Container-Size=60`,
+            { headers }
+          )) as {
+            MediaContainer?: { Metadata?: Array<Parameters<typeof mapPlexTrack>[0]> };
+          };
+          const trackIds: string[] = [];
+          for (const item of tracksRes.MediaContainer?.Metadata || []) {
+            const id = mapPlexTrack(item);
+            if (id) trackIds.push(id);
+          }
+          if (trackIds.length > 0) {
+            syncedPlaylists.push({
+              id: `pl-plex-lib-${musicSection.key}`,
+              name: `Plex · ${musicSection.title}`,
+              description: `Bibliothèque musicale synchronisée depuis Plex`,
+              trackIds,
+            });
+          }
+        }
+      }
+
+      res.json({
+        connectionId: connId,
+        serverName: playlistsRes.MediaContainer?.friendlyName || validated.hostname,
+        playlists: syncedPlaylists,
+        tracks: Array.from(tracksMap.values()),
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Erreur de synchronisation Plex.',
+      });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 2. KODI (19+) JSON-RPC SERVER SYNC
+  // ---------------------------------------------------------------------------
+  app.post('/api/kodi/sync', async (req: Request, res: Response) => {
+    try {
+      const serverUrl = String(req.body?.serverUrl || '').trim();
+      const username = String(req.body?.username || '').trim();
+      const password = String(req.body?.password || '').trim();
+
+      if (!serverUrl) {
+        return res.status(400).json({ error: 'URL du serveur Kodi requise.' });
+      }
+
+      const validated = await assertSafeExternalUrl(serverUrl);
+      const baseUrl = validated.toString().replace(/\/$/, '');
+      const rpcUrl = baseUrl.endsWith('/jsonrpc') ? baseUrl : `${baseUrl}/jsonrpc`;
+      const rootBase = baseUrl.replace(/\/jsonrpc$/, '');
+
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      };
+      const authHeaders: Record<string, string> = {};
+      if (username || password) {
+        const encoded = Buffer.from(`${username}:${password}`).toString('base64');
+        headers.Authorization = `Basic ${encoded}`;
+        authHeaders.Authorization = `Basic ${encoded}`;
+      }
+
+      const connId = registerConnection({
+        provider: 'kodi',
+        baseUrl: rootBase,
+        headers: authHeaders,
+      });
+
+      // Verify Kodi JSON-RPC connectivity
+      const versionResp = (await fetchJsonWithTimeout(rpcUrl, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ jsonrpc: '2.0', method: 'JSONRPC.Version', id: 1 }),
+      })) as { result?: { version?: { major: number; minor: number } }; error?: { message: string } };
+
+      if (versionResp.error) {
+        throw new Error(versionResp.error.message || 'Erreur JSON-RPC Kodi');
+      }
+
+      const songsResp = (await fetchJsonWithTimeout(rpcUrl, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          method: 'AudioLibrary.GetSongs',
+          params: {
+            properties: ['title', 'artist', 'album', 'duration', 'file', 'thumbnail', 'genre', 'year'],
+            limits: { start: 0, end: 120 },
+          },
+          id: 2,
+        }),
+      })) as {
+        result?: {
+          songs?: Array<{
+            songid: number;
+            title?: string;
+            label?: string;
+            artist?: string[];
+            album?: string;
+            duration?: number;
+            file?: string;
+            thumbnail?: string;
+            genre?: string[];
+            year?: number;
+          }>;
+        };
+      };
+
+      const songs = songsResp.result?.songs || [];
+      const tracks = songs
+        .filter((s) => Boolean(s.file))
+        .map((s) => {
+          const vfsPath = `/vfs/${encodeURIComponent(s.file!)}`;
+          const thumbPath = s.thumbnail ? `/image/${encodeURIComponent(s.thumbnail)}` : undefined;
+          const ext = s.file!.split('.').pop()?.toUpperCase();
+          return {
+            id: `kodi-${connId.slice(0, 6)}-${s.songid}`,
+            externalId: String(s.songid),
+            title: s.title || s.label || 'Piste Kodi',
+            artist: Array.isArray(s.artist) && s.artist.length > 0 ? s.artist.join(', ') : 'Artiste Kodi',
+            album: s.album || 'Kodi AudioLibrary',
+            duration: s.duration || 0,
+            sourceType: 'kodi',
+            streamUrl: buildStreamProxyUrl(connId, vfsPath),
+            artworkUrl: thumbPath ? buildStreamProxyUrl(connId, thumbPath) : undefined,
+            format: ext && ext.length <= 5 ? ext : 'FLAC',
+            genre: Array.isArray(s.genre) && s.genre[0] ? s.genre[0] : 'Kodi',
+            year: s.year && s.year > 0 ? s.year : undefined,
+            addedAt: Date.now(),
+            serverName: 'Kodi',
+          };
+        });
+
+      // Group into album/library playlists + check music playlists dir
+      const playlists: Array<{
+        id: string;
+        name: string;
+        description: string;
+        trackIds: string[];
+      }> = [];
+
+      if (tracks.length > 0) {
+        playlists.push({
+          id: `pl-kodi-all-${connId.slice(0, 6)}`,
+          name: `Kodi · Bibliothèque (${tracks.length})`,
+          description: `Synchronisé via Kodi JSON-RPC (${validated.hostname})`,
+          trackIds: tracks.map((t) => t.id),
+        });
+
+        const byAlbum = new Map<string, string[]>();
+        for (const t of tracks) {
+          const list = byAlbum.get(t.album) || [];
+          list.push(t.id);
+          byAlbum.set(t.album, list);
+        }
+        let albumCount = 0;
+        for (const [albumName, ids] of byAlbum.entries()) {
+          if (ids.length >= 2 && albumCount < 6) {
+            albumCount++;
+            playlists.push({
+              id: `pl-kodi-alb-${albumCount}-${connId.slice(0, 4)}`,
+              name: albumName,
+              description: `Album Kodi · ${ids.length} titres`,
+              trackIds: ids,
+            });
+          }
+        }
+      }
+
+      res.json({
+        connectionId: connId,
+        serverName: `Kodi (${validated.hostname})`,
+        version: versionResp.result?.version,
+        playlists,
+        tracks,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Erreur de connexion Kodi JSON-RPC.',
+      });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 3. OPEN SUBSONIC / NAVIDROME & JELLYFIN / EMBY SYNC
+  // ---------------------------------------------------------------------------
+  app.post('/api/subsonic/sync', async (req: Request, res: Response) => {
+    try {
+      const serverUrl = String(req.body?.serverUrl || '').trim();
+      const username = String(req.body?.username || '').trim();
+      const password = String(req.body?.password || '').trim();
+
+      if (!serverUrl || !username || !password) {
+        return res.status(400).json({ error: 'URL, identifiant et mot de passe requis.' });
+      }
+
+      const validated = await assertSafeExternalUrl(serverUrl);
+      const baseUrl = validated.toString().replace(/\/$/, '');
+
+      const salt = crypto.randomBytes(6).toString('hex');
+      const token = crypto.createHash('md5').update(`${password}${salt}`).digest('hex');
+
+      const queryAuth: Record<string, string> = {
+        u: username,
+        t: token,
+        s: salt,
+        v: '1.16.1',
+        c: 'StreamBridge',
+        f: 'json',
+      };
+
+      const connId = registerConnection({
+        provider: 'subsonic',
+        baseUrl,
+        headers: {},
+        queryAuth,
+      });
+
+      const buildSubUrl = (endpoint: string, extra: Record<string, string> = {}) => {
+        const u = new URL(`${baseUrl}/rest/${endpoint}`);
+        for (const [k, v] of Object.entries({ ...queryAuth, ...extra })) {
+          u.searchParams.set(k, v);
+        }
+        return u.toString();
+      };
+
+      const plResp = (await fetchJsonWithTimeout(buildSubUrl('getPlaylists.view'))) as {
+        'subsonic-response'?: {
+          status: string;
+          error?: { message: string };
+          playlists?: { playlist?: Array<{ id: string; name: string; songCount?: number }> };
+        };
+      };
+
+      if (plResp['subsonic-response']?.status === 'failed') {
+        throw new Error(plResp['subsonic-response'].error?.message || 'Authentification Subsonic refusée.');
+      }
+
+      const tracksMap = new Map<string, Record<string, unknown>>();
+      const playlists: Array<{ id: string; name: string; description: string; trackIds: string[] }> = [];
+
+      const rawPlaylists = plResp['subsonic-response']?.playlists?.playlist || [];
+      for (const pl of rawPlaylists.slice(0, 10)) {
+        const detail = (await fetchJsonWithTimeout(buildSubUrl('getPlaylist.view', { id: pl.id }))) as {
+          'subsonic-response'?: {
+            playlist?: {
+              entry?: Array<{
+                id: string;
+                title: string;
+                artist?: string;
+                album?: string;
+                duration?: number;
+                suffix?: string;
+                bitRate?: number;
+                size?: number;
+                coverArt?: string;
+              }>;
+            };
+          };
+        };
+        const trackIds: string[] = [];
+        for (const entry of detail['subsonic-response']?.playlist?.entry || []) {
+          const tid = `sub-${connId.slice(0, 6)}-${entry.id}`;
+          tracksMap.set(tid, {
+            id: tid,
+            title: entry.title,
+            artist: entry.artist || 'Artiste Subsonic',
+            album: entry.album || pl.name,
+            duration: entry.duration || 0,
+            sourceType: 'subsonic',
+            streamUrl: buildStreamProxyUrl(connId, `/rest/stream.view?id=${encodeURIComponent(entry.id)}`),
+            artworkUrl: entry.coverArt
+              ? buildStreamProxyUrl(connId, `/rest/getCoverArt.view?id=${encodeURIComponent(entry.coverArt)}`)
+              : undefined,
+            format: (entry.suffix || 'MP3').toUpperCase(),
+            bitrate: entry.bitRate ? `${entry.bitRate} kbps` : undefined,
+            fileSize: entry.size,
+            genre: 'Subsonic',
+            addedAt: Date.now(),
+            serverName: 'Subsonic',
+          });
+          trackIds.push(tid);
+        }
+        playlists.push({
+          id: `pl-sub-${pl.id}`,
+          name: pl.name,
+          description: `Playlist Subsonic (${trackIds.length} titres)`,
+          trackIds,
+        });
+      }
+
+      res.json({
+        connectionId: connId,
+        serverName: `Subsonic (${validated.hostname})`,
+        playlists,
+        tracks: Array.from(tracksMap.values()),
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Erreur de connexion Subsonic.',
+      });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 4. AMAZON MUSIC BROWSER OAUTH + SERVER BRIDGE / PLAYLIST SYNC
+  // ---------------------------------------------------------------------------
+  app.get('/api/amazon/auth-url', (req: Request, res: Response) => {
+    const clientId = process.env.AMAZON_CLIENT_ID || '';
+    const appBase = getAppBaseUrl(req);
+    const redirectUri = `${appBase}/auth/amazon/callback`;
+
+    if (!clientId) {
+      return res.json({
+        configured: false,
+        authUrl: null,
+        webPlayerUrl: 'https://music.amazon.com',
+        callbackUrl: redirectUri,
+      });
+    }
+
+    const params = new URLSearchParams({
+      client_id: clientId,
+      scope: 'profile',
+      response_type: 'code',
+      redirect_uri: redirectUri,
+    });
+
+    res.json({
+      configured: true,
+      authUrl: `https://www.amazon.com/ap/oa?${params.toString()}`,
+      webPlayerUrl: 'https://music.amazon.com',
+      callbackUrl: redirectUri,
+    });
+  });
+
+  const amazonCallbackHandler = async (req: Request, res: Response) => {
+    const code = String(req.query.code || '');
+    const clientId = process.env.AMAZON_CLIENT_ID || '';
+    const clientSecret = process.env.AMAZON_CLIENT_SECRET || '';
+    const redirectUri = `${getAppBaseUrl(req)}/auth/amazon/callback`;
+
+    let profileName = 'Amazon Music';
+    let connected = false;
+
+    if (code && clientId && clientSecret) {
+      try {
+        const tokenResp = (await fetchJsonWithTimeout('https://api.amazon.com/auth/o2/token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            grant_type: 'authorization_code',
+            code,
+            redirect_uri: redirectUri,
+            client_id: clientId,
+            client_secret: clientSecret,
+          }),
+        })) as { access_token?: string };
+
+        if (tokenResp.access_token) {
+          connected = true;
+          const profile = (await fetchJsonWithTimeout('https://api.amazon.com/user/profile', {
+            headers: { Authorization: `Bearer ${tokenResp.access_token}` },
+          })) as { name?: string };
+          if (profile.name) profileName = profile.name;
+        }
+      } catch {
+        connected = false;
+      }
+    }
+
+    res.send(`
+      <!doctype html>
+      <html>
+        <body style="background:#0B0D10;color:#f4f4f5;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;">
+          <div style="text-align:center;padding:24px;">
+            <p>${connected ? 'Connexion Amazon réussie.' : 'Session Amazon terminée.'}</p>
+            <script>
+              if (window.opener) {
+                window.opener.postMessage(${JSON.stringify({
+                  type: 'AMAZON_OAUTH_SUCCESS',
+                  connected,
+                  profileName,
+                })}, '*');
+                window.close();
+              } else {
+                window.location.href = '/';
+              }
+            </script>
+          </div>
+        </body>
+      </html>
+    `);
+  };
+
+  app.get(['/auth/amazon/callback', '/auth/amazon/callback/'], amazonCallbackHandler);
+
+  app.post('/api/amazon/sync', async (req: Request, res: Response) => {
+    try {
+      const bridgeUrl = String(req.body?.serverUrl || '').trim();
+      const bearerToken = String(req.body?.token || '').trim();
+      if (!bridgeUrl) {
+        return res.status(400).json({ error: 'URL du serveur bridge Amazon Music requise.' });
+      }
+
+      const validated = await assertSafeExternalUrl(bridgeUrl);
+      const baseUrl = validated.toString().replace(/\/$/, '');
+      const headers: Record<string, string> = { Accept: 'application/json' };
+      if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
+
+      const connId = registerConnection({
+        provider: 'amazon',
+        baseUrl,
+        headers: bearerToken ? { Authorization: `Bearer ${bearerToken}` } : {},
+      });
+
+      const payload = (await fetchJsonWithTimeout(`${baseUrl}/playlists`, { headers })) as {
+        playlists?: Array<{
+          id?: string;
+          name: string;
+          description?: string;
+          tracks?: Array<{
+            id?: string;
+            title: string;
+            artist?: string;
+            album?: string;
+            duration?: number;
+            streamUrl: string;
+            artworkUrl?: string;
+            format?: string;
+          }>;
+        }>;
+      };
+
+      const tracks: Array<Record<string, unknown>> = [];
+      const playlists: Array<{ id: string; name: string; description: string; trackIds: string[] }> = [];
+
+      for (const pl of payload.playlists || []) {
+        const trackIds: string[] = [];
+        for (const tr of pl.tracks || []) {
+          const tid = `amz-${connId.slice(0, 6)}-${tr.id || crypto.randomBytes(4).toString('hex')}`;
+          const isRelative = tr.streamUrl.startsWith('/');
+          tracks.push({
+            id: tid,
+            title: tr.title,
+            artist: tr.artist || 'Amazon Music',
+            album: tr.album || pl.name,
+            duration: tr.duration || 0,
+            sourceType: 'amazon',
+            streamUrl: isRelative ? buildStreamProxyUrl(connId, tr.streamUrl) : tr.streamUrl,
+            artworkUrl: tr.artworkUrl,
+            format: tr.format || 'AAC',
+            genre: 'Amazon Music',
+            addedAt: Date.now(),
+            serverName: 'Amazon Music',
+          });
+          trackIds.push(tid);
+        }
+        playlists.push({
+          id: `pl-amz-${pl.id || crypto.randomBytes(4).toString('hex')}`,
+          name: pl.name,
+          description: pl.description || `Synchronisé depuis Amazon Music (${trackIds.length} titres)`,
+          trackIds,
+        });
+      }
+
+      res.json({
+        connectionId: connId,
+        serverName: `Amazon Music (${validated.hostname})`,
+        playlists,
+        tracks,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Erreur de synchronisation Amazon Music.',
+      });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 5. LYRICS LOOKUP (LRCLIB OPEN API)
+  // ---------------------------------------------------------------------------
+  app.get('/api/lyrics', async (req: Request, res: Response) => {
+    try {
+      const trackName = String(req.query.title || '').trim();
+      const artistName = String(req.query.artist || '').trim();
+      if (!trackName) {
+        return res.status(400).json({ error: 'Titre requis.' });
+      }
+      const url = new URL('https://lrclib.net/api/get');
+      url.searchParams.set('track_name', trackName);
+      if (artistName) url.searchParams.set('artist_name', artistName);
+
+      const upstream = await fetch(url.toString(), {
+        headers: { 'User-Agent': 'StreamBridge/2.0' },
+      });
+      if (!upstream.ok) {
+        return res.json({ lyrics: null });
+      }
+      const data = (await upstream.json()) as {
+        syncedLyrics?: string | null;
+        plainLyrics?: string | null;
+      };
+      res.json({
+        lyrics: data.syncedLyrics || data.plainLyrics || null,
+        synced: Boolean(data.syncedLyrics),
+      });
+    } catch {
+      res.json({ lyrics: null });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 5B. BIDIRECTIONAL PLAYLIST EXPORT / SYNC TO PLEX, KODI, SUBSONIC, AMAZON
+  // ---------------------------------------------------------------------------
+  app.post('/api/servers/export-playlist', async (req: Request, res: Response) => {
+    try {
+      const connectionId = String(req.body?.connectionId || '').trim();
+      const playlistName = String(req.body?.playlistName || '').trim().slice(0, 120);
+      const rawTracks = Array.isArray(req.body?.tracks) ? req.body.tracks : [];
+
+      if (!connectionId || !playlistName) {
+        return res.status(400).json({ error: 'Connexion serveur et nom de playlist requis.' });
+      }
+
+      const conn = connectionRegistry.get(connectionId);
+      if (!conn) {
+        return res.status(404).json({
+          error:
+            'Session serveur expirée côté proxy. Reconnectez le serveur depuis l’onglet Serveurs puis réessayez.',
+        });
+      }
+
+      interface IncomingTrack {
+        title?: string;
+        artist?: string;
+        album?: string;
+        externalId?: string;
+        streamUrl?: string;
+      }
+      const tracks: IncomingTrack[] = rawTracks.slice(0, 250);
+
+      if (conn.provider === 'plex') {
+        const headers = { Accept: 'application/json', ...conn.headers };
+        const rootInfo = (await fetchJsonWithTimeout(`${conn.baseUrl}/`, { headers })) as {
+          MediaContainer?: { machineIdentifier?: string };
+        };
+        const machineId = rootInfo.MediaContainer?.machineIdentifier;
+        if (!machineId) {
+          throw new Error('Identifiant machine Plex introuvable.');
+        }
+
+        const ratingKeys: string[] = [];
+        for (const tr of tracks) {
+          if (tr.externalId && /^\d+$/.test(String(tr.externalId))) {
+            ratingKeys.push(String(tr.externalId));
+            continue;
+          }
+          if (tr.title) {
+            try {
+              const searchRes = (await fetchJsonWithTimeout(
+                `${conn.baseUrl}/search?query=${encodeURIComponent(tr.title)}&type=10`,
+                { headers }
+              )) as {
+                MediaContainer?: {
+                  Metadata?: Array<{ ratingKey?: string; grandparentTitle?: string }>;
+                };
+              };
+              const candidate = searchRes.MediaContainer?.Metadata?.[0];
+              if (candidate?.ratingKey) {
+                ratingKeys.push(String(candidate.ratingKey));
+              }
+            } catch {
+              // Skip unsearchable item
+            }
+          }
+        }
+
+        if (ratingKeys.length === 0) {
+          return res.status(400).json({
+            error:
+              'Aucun titre correspondant trouvé dans la bibliothèque Plex. Exportez en .m3u8 ou synchronisez d’abord les titres Plex.',
+          });
+        }
+
+        const plexUri = `server://${machineId}/com.plexapp.plugins.library/library/metadata/${ratingKeys.join(',')}`;
+        const createUrl = `${conn.baseUrl}/playlists?type=audio&title=${encodeURIComponent(
+          playlistName
+        )}&smart=0&uri=${encodeURIComponent(plexUri)}`;
+
+        await fetchJsonWithTimeout(createUrl, { method: 'POST', headers });
+        return res.json({
+          ok: true,
+          provider: 'plex',
+          pushedCount: ratingKeys.length,
+          message: `Playlist "${playlistName}" synchronisée vers Plex (${ratingKeys.length} titre(s)).`,
+        });
+      }
+
+      if (conn.provider === 'kodi') {
+        const rpcUrl = `${conn.baseUrl}/jsonrpc`;
+        const headers = {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          ...conn.headers,
+        };
+
+        let kodiSongs: Array<{ songid: number; title?: string; label?: string }> = [];
+        const needsLookup = tracks.some((t) => !t.externalId || !/^\d+$/.test(String(t.externalId)));
+        if (needsLookup) {
+          const allResp = (await fetchJsonWithTimeout(rpcUrl, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              jsonrpc: '2.0',
+              method: 'AudioLibrary.GetSongs',
+              params: { properties: ['title'], limits: { start: 0, end: 500 } },
+              id: 10,
+            }),
+          })) as { result?: { songs?: Array<{ songid: number; title?: string; label?: string }> } };
+          kodiSongs = allResp.result?.songs || [];
+        }
+
+        await fetchJsonWithTimeout(rpcUrl, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            method: 'Playlist.Clear',
+            params: { playlistid: 0 },
+            id: 11,
+          }),
+        });
+
+        let pushedCount = 0;
+        for (const tr of tracks) {
+          let item: Record<string, unknown> | null = null;
+          if (tr.externalId && /^\d+$/.test(String(tr.externalId))) {
+            item = { songid: Number(tr.externalId) };
+          } else if (tr.title) {
+            const match = kodiSongs.find(
+              (s) => (s.title || s.label || '').toLowerCase() === tr.title!.toLowerCase()
+            );
+            if (match) {
+              item = { songid: match.songid };
+            } else if (tr.streamUrl && /^https?:\/\//i.test(tr.streamUrl)) {
+              item = { file: tr.streamUrl };
+            }
+          }
+          if (item) {
+            await fetchJsonWithTimeout(rpcUrl, {
+              method: 'POST',
+              headers,
+              body: JSON.stringify({
+                jsonrpc: '2.0',
+                method: 'Playlist.Add',
+                params: { playlistid: 0, item },
+                id: 12 + pushedCount,
+              }),
+            });
+            pushedCount++;
+          }
+        }
+
+        return res.json({
+          ok: true,
+          provider: 'kodi',
+          pushedCount,
+          message: `Playlist "${playlistName}" envoyée vers Kodi (${pushedCount} titre(s)).`,
+        });
+      }
+
+      if (conn.provider === 'subsonic') {
+        const buildSubUrl = (endpoint: string, pairs: Array<[string, string]>) => {
+          const u = new URL(`${conn.baseUrl}/rest/${endpoint}`);
+          for (const [k, v] of Object.entries(conn.queryAuth || {})) {
+            u.searchParams.set(k, v);
+          }
+          for (const [k, v] of pairs) {
+            u.searchParams.append(k, v);
+          }
+          return u.toString();
+        };
+
+        const songIds: string[] = [];
+        for (const tr of tracks) {
+          if (tr.externalId) {
+            songIds.push(String(tr.externalId));
+          } else if (tr.title) {
+            try {
+              const sResp = (await fetchJsonWithTimeout(
+                buildSubUrl('search3.view', [['query', tr.title], ['songCount', '1']])
+              )) as {
+                'subsonic-response'?: { searchResult3?: { song?: Array<{ id: string }> } };
+              };
+              const sid = sResp['subsonic-response']?.searchResult3?.song?.[0]?.id;
+              if (sid) songIds.push(sid);
+            } catch {
+              // Skip
+            }
+          }
+        }
+
+        if (songIds.length === 0) {
+          return res.status(400).json({
+            error: 'Aucun morceau correspondant trouvé sur Subsonic.',
+          });
+        }
+
+        const pairs: Array<[string, string]> = [['name', playlistName]];
+        for (const id of songIds) pairs.push(['songId', id]);
+        await fetchJsonWithTimeout(buildSubUrl('createPlaylist.view', pairs));
+
+        return res.json({
+          ok: true,
+          provider: 'subsonic',
+          pushedCount: songIds.length,
+          message: `Playlist "${playlistName}" créée sur Subsonic (${songIds.length} titre(s)).`,
+        });
+      }
+
+      if (conn.provider === 'amazon') {
+        await fetchJsonWithTimeout(`${conn.baseUrl}/playlists`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...conn.headers },
+          body: JSON.stringify({
+            name: playlistName,
+            tracks: tracks.map((t) => ({
+              title: t.title,
+              artist: t.artist,
+              album: t.album,
+              streamUrl: t.streamUrl,
+            })),
+          }),
+        });
+        return res.json({
+          ok: true,
+          provider: 'amazon',
+          pushedCount: tracks.length,
+          message: `Playlist "${playlistName}" exportée vers le serveur Bridge Amazon Music.`,
+        });
+      }
+
+      return res.status(400).json({ error: 'Fournisseur non pris en charge pour l’export.' });
+    } catch (err) {
+      res.status(400).json({
+        error:
+          err instanceof Error ? err.message : 'Erreur lors de la synchronisation vers le serveur.',
+      });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 5C. GITHUB OTA UPDATES & RELEASE MANIFEST (APK / WINDOWS EXE / WEB BUNDLE)
+  // ---------------------------------------------------------------------------
+  app.get('/api/ota/manifest', async (_req: Request, res: Response) => {
+    try {
+      const fs = await import('node:fs/promises');
+      const manifestPath = path.resolve(process.cwd(), 'public', 'ota-manifest.json');
+      const raw = await fs.readFile(manifestPath, 'utf8');
+      res.json(JSON.parse(raw));
+    } catch {
+      res.json({
+        name: 'StreamBridge',
+        version: '1.2.0',
+        buildId: '2026.12.05-ota',
+        githubRepo: 'Gavosta/StreamBridge',
+        otaChannel: 'stable',
+      });
+    }
+  });
+
+  app.get('/api/github/updates', async (req: Request, res: Response) => {
+    try {
+      const repoParam = String(req.query.repo || 'Gavosta/StreamBridge').trim();
+      if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repoParam)) {
+        return res.status(400).json({ error: 'Format du dépôt GitHub invalide (ex: Gavosta/StreamBridge).' });
+      }
+
+      const fs = await import('node:fs/promises');
+      let currentVersion = '1.2.0';
+      let currentBuildId = '2026.12.05-ota';
+      try {
+        const pkgRaw = await fs.readFile(path.resolve(process.cwd(), 'package.json'), 'utf8');
+        const pkg = JSON.parse(pkgRaw) as { version?: string };
+        if (pkg.version) currentVersion = pkg.version;
+        const manifestRaw = await fs.readFile(
+          path.resolve(process.cwd(), 'public', 'ota-manifest.json'),
+          'utf8'
+        );
+        const m = JSON.parse(manifestRaw) as { buildId?: string };
+        if (m.buildId) currentBuildId = m.buildId;
+      } catch {
+        // Fallback defaults
+      }
+
+      const ghHeaders: Record<string, string> = {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'StreamBridge-OTA/1.2',
+      };
+      if (process.env.GITHUB_TOKEN) {
+        ghHeaders.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
+      }
+
+      const [releaseRes, commitRes] = await Promise.all([
+        fetch(`https://api.github.com/repos/${repoParam}/releases/latest`, { headers: ghHeaders }),
+        fetch(`https://api.github.com/repos/${repoParam}/commits/main`, { headers: ghHeaders }),
+      ]);
+
+      let latestRelease: {
+        tagName: string;
+        name: string;
+        publishedAt: string;
+        notes: string;
+        htmlUrl: string;
+        apkAsset: { name: string; url: string; size: number } | null;
+        exeAsset: { name: string; url: string; size: number } | null;
+        otaBundleAsset: { name: string; url: string; size: number } | null;
+      } | null = null;
+
+      if (releaseRes.ok) {
+        const rel = (await releaseRes.json()) as {
+          tag_name: string;
+          name?: string;
+          published_at?: string;
+          body?: string;
+          html_url: string;
+          assets?: Array<{ name: string; browser_download_url: string; size: number }>;
+        };
+        const assets = rel.assets || [];
+        const apk = assets.find((a) => a.name.toLowerCase().endsWith('.apk')) || null;
+        const exe = assets.find((a) => a.name.toLowerCase().endsWith('.exe')) || null;
+        const otaZip =
+          assets.find(
+            (a) =>
+              a.name.toLowerCase().includes('ota') ||
+              a.name.toLowerCase().includes('web-bundle') ||
+              a.name.toLowerCase().endsWith('.zip')
+          ) || null;
+
+        latestRelease = {
+          tagName: rel.tag_name,
+          name: rel.name || rel.tag_name,
+          publishedAt: rel.published_at || '',
+          notes: rel.body || '',
+          htmlUrl: rel.html_url,
+          apkAsset: apk
+            ? { name: apk.name, url: apk.browser_download_url, size: apk.size }
+            : null,
+          exeAsset: exe
+            ? { name: exe.name, url: exe.browser_download_url, size: exe.size }
+            : null,
+          otaBundleAsset: otaZip
+            ? { name: otaZip.name, url: otaZip.browser_download_url, size: otaZip.size }
+            : null,
+        };
+      }
+
+      let latestCommit: {
+        sha: string;
+        shortSha: string;
+        message: string;
+        date: string;
+        htmlUrl: string;
+      } | null = null;
+
+      if (commitRes.ok) {
+        const c = (await commitRes.json()) as {
+          sha: string;
+          html_url: string;
+          commit?: { message?: string; author?: { date?: string } };
+        };
+        latestCommit = {
+          sha: c.sha,
+          shortSha: c.sha.slice(0, 7),
+          message: (c.commit?.message || '').split('\n')[0],
+          date: c.commit?.author?.date || '',
+          htmlUrl: c.html_url,
+        };
+      }
+
+      const normalizedRemoteTag = latestRelease?.tagName?.replace(/^v/i, '') || '';
+      const updateAvailable = Boolean(
+        normalizedRemoteTag && normalizedRemoteTag !== currentVersion
+      );
+
+      res.json({
+        repo: repoParam,
+        currentVersion,
+        currentBuildId,
+        checkedAt: Date.now(),
+        updateAvailable,
+        latestRelease,
+        latestCommit,
+        repoUrl: `https://github.com/${repoParam}`,
+        releasesUrl: `https://github.com/${repoParam}/releases`,
+      });
+    } catch (err) {
+      res.status(502).json({
+        error:
+          err instanceof Error ? err.message : 'Impossible de contacter GitHub pour les mises à jour.',
+      });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 6. REGISTERED-CONNECTION STREAM & ARTWORK PROXY (NO SSRF / NO SECRET LEAK)
+  // ---------------------------------------------------------------------------
+  app.get('/api/proxy/stream', async (req: Request, res: Response) => {
+    try {
+      const connId = String(req.query.conn || '');
+      const relPath = String(req.query.path || '');
+      const conn = connectionRegistry.get(connId);
+      if (!conn) {
+        return res.status(404).json({ error: 'Connexion serveur expirée. Veuillez resynchroniser le serveur.' });
+      }
+      if (!relPath.startsWith('/') || relPath.startsWith('//')) {
+        return res.status(400).json({ error: 'Chemin média invalide.' });
+      }
+
+      const baseOrigin = new URL(conn.baseUrl).origin;
+      const target = new URL(`${conn.baseUrl}${relPath}`);
+      if (target.origin !== baseOrigin) {
+        return res.status(400).json({ error: 'Origine média non autorisée.' });
+      }
+      if (conn.queryAuth) {
+        for (const [k, v] of Object.entries(conn.queryAuth)) {
+          if (!target.searchParams.has(k)) {
+            target.searchParams.set(k, v);
+          }
+        }
+      }
+
+      const forwardHeaders: Record<string, string> = { ...conn.headers };
+      if (typeof req.headers.range === 'string') {
+        forwardHeaders.Range = req.headers.range;
+      }
+
+      const upstream = await fetch(target.toString(), { headers: forwardHeaders });
+      if (!upstream.ok && upstream.status !== 206) {
+        return res.status(upstream.status).end();
+      }
+
+      res.status(upstream.status);
+      const copyHeaders = ['content-type', 'content-length', 'content-range', 'accept-ranges', 'cache-control'];
+      for (const h of copyHeaders) {
+        const val = upstream.headers.get(h);
+        if (val) res.setHeader(h, val);
+      }
+
+      if (!upstream.body) {
+        return res.end();
+      }
+
+      const nodeStream = Readable.fromWeb(upstream.body as unknown as import('node:stream/web').ReadableStream);
+      nodeStream.pipe(res);
+    } catch {
+      if (!res.headersSent) {
+        res.status(502).json({ error: 'Impossible de streamer le flux depuis le serveur.' });
+      }
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // VITE DEV MIDDLEWARE OR PRODUCTION STATIC SERVING
+  // ---------------------------------------------------------------------------
+  if (process.env.NODE_ENV !== 'production') {
+    app.get('/@vite/client', (_req: Request, res: Response) => {
+      res.type('application/javascript; charset=utf-8').send(`
+const sheetsMap = new Map();
+if ("document" in globalThis) {
+  document.querySelectorAll("style[data-vite-dev-id]").forEach((el) => {
+    sheetsMap.set(el.getAttribute("data-vite-dev-id"), el);
+  });
+}
+const cspNonce = "document" in globalThis
+  ? document.querySelector("meta[property=csp-nonce]")?.nonce
+  : undefined;
+let lastInsertedStyle;
+
+export function updateStyle(id, content) {
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement("style");
+    style.setAttribute("type", "text/css");
+    style.setAttribute("data-vite-dev-id", id);
+    style.textContent = content;
+    if (cspNonce) {
+      style.setAttribute("nonce", cspNonce);
+    }
+    if (!lastInsertedStyle) {
+      document.head.appendChild(style);
+      setTimeout(() => {
+        lastInsertedStyle = undefined;
+      }, 0);
+    } else {
+      lastInsertedStyle.insertAdjacentElement("afterend", style);
+    }
+    lastInsertedStyle = style;
+  } else {
+    style.textContent = content;
+  }
+  sheetsMap.set(id, style);
+}
+
+export function removeStyle(id) {
+  const style = sheetsMap.get(id);
+  if (style) {
+    document.head.removeChild(style);
+    sheetsMap.delete(id);
+  }
+}
+
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    invalidate() {},
+    decline() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+
+export function injectQuery(url, queryToInject) {
+  if (url[0] !== "." && url[0] !== "/") {
+    return url;
+  }
+  const pathname = url.replace(/[?#].*$/, "");
+  const { search, hash } = new URL(url, "http://vite.dev");
+  return \`\${pathname}?\${queryToInject}\${search ? "&" + search.slice(1) : ""}\${hash || ""}\`;
+}
+
+export class ErrorOverlay {
+  constructor() {}
+}
+`);
+    });
+
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: false,
+      },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('/{*splat}', (_req: Request, res: Response) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, HOST, () => {
+    console.log(`StreamBridge server listening on http://${HOST}:${PORT}`);
+  });
+}
+
+void createApp();

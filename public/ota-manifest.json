@@ -1,0 +1,13 @@
+{
+  "name": "StreamBridge",
+  "version": "1.2.0",
+  "buildId": "2026.12.05-ota",
+  "githubRepo": "Gavosta/StreamBridge",
+  "otaChannel": "stable",
+  "platforms": {
+    "web": true,
+    "androidApk": "StreamBridge-android.apk",
+    "windowsExe": "StreamBridge-Setup.exe",
+    "otaBundle": "streambridge-web-bundle.zip"
+  }
+}

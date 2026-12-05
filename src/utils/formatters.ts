@@ -26,11 +26,19 @@ export function formatSourceLabel(sourceType: AudioSourceType): string {
     case 'library':
       return 'Studio Audio';
     case 'local':
-      return 'Local File';
+      return 'Appareil local';
     case 'url':
-      return 'Stream URL';
+      return 'Flux HTTP';
     case 'radio':
-      return 'Live Radio';
+      return 'Radio Live';
+    case 'plex':
+      return 'Plex';
+    case 'kodi':
+      return 'Kodi';
+    case 'amazon':
+      return 'Amazon Music';
+    case 'subsonic':
+      return 'Subsonic';
   }
 }
 
@@ -40,20 +48,20 @@ export function extractFilenameMeta(filename: string): {
   format: string;
 } {
   const lastDot = filename.lastIndexOf('.');
-  const ext = lastDot > -1 ? filename.slice(lastDot + 1).toUpperCase() : 'AUDIO';
+  const ext = lastDot > -1 ? filename.slice(lastDot + 1).toUpperCase() : 'MP3';
   const base = lastDot > -1 ? filename.slice(0, lastDot) : filename;
   const cleaned = base.replace(/_/g, ' ').trim();
   const dashSplit = cleaned.split(' - ');
   if (dashSplit.length >= 2) {
     return {
-      artist: dashSplit[0].trim() || 'Local Artist',
+      artist: dashSplit[0].trim() || 'Artiste local',
       title: dashSplit.slice(1).join(' - ').trim() || cleaned,
       format: ext,
     };
   }
   return {
-    artist: 'Local Library',
-    title: cleaned || 'Untitled Audio',
+    artist: 'Appareil local',
+    title: cleaned || 'Audio sans titre',
     format: ext,
   };
 }
@@ -63,7 +71,14 @@ export function generateTrackGradient(seed: string): string {
   for (let i = 0; i < seed.length; i++) {
     hash = seed.charCodeAt(i) + ((hash << 5) - hash);
   }
-  const hue1 = Math.abs(hash % 35) + 22; // warm amber/slate spectrum
-  const hue2 = Math.abs((hash >> 4) % 40) + 205; // deep slate/cobalt
+  const hue1 = Math.abs(hash % 35) + 22;
+  const hue2 = Math.abs((hash >> 4) % 40) + 205;
   return `linear-gradient(135deg, hsl(${hue2}, 22%, 16%) 0%, hsl(${hue1}, 45%, 24%) 100%)`;
+}
+
+export function getTimeGreeting(): string {
+  const hour = new Date().getHours();
+  if (hour >= 18 || hour < 5) return 'Bonsoir';
+  if (hour >= 12) return 'Bon après-midi';
+  return 'Bonjour';
 }

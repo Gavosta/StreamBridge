@@ -1,8 +1,71 @@
-export type AudioSourceType = 'library' | 'local' | 'url' | 'radio';
+export type AudioSourceType =
+  | 'library'
+  | 'local'
+  | 'url'
+  | 'radio'
+  | 'plex'
+  | 'kodi'
+  | 'amazon'
+  | 'subsonic';
+
+export type AudioQualityFormat = 'mp3' | 'wav' | 'mp4';
+
+export type AudioBitrate = 320 | 256 | 192 | 128;
 
 export type RepeatMode = 'off' | 'all' | 'one';
 
-export type NavSection = 'library' | 'sources' | 'playlists' | 'radio' | 'equalizer';
+export type NavSection =
+  | 'home'
+  | 'search'
+  | 'library'
+  | 'servers'
+  | 'playlists'
+  | 'radio'
+  | 'equalizer'
+  | 'settings';
+
+export type ServerProviderId =
+  | 'local'
+  | 'plex'
+  | 'kodi'
+  | 'amazon'
+  | 'subsonic'
+  | 'jellyfin'
+  | 'emby'
+  | 'url'
+  | 'radio';
+
+export interface ServerConnection {
+  id: string;
+  connectionId?: string;
+  provider: 'plex' | 'kodi' | 'amazon' | 'subsonic';
+  name: string;
+  serverUrl: string;
+  connectedAt: number;
+  lastSyncedAt: number;
+  trackCount: number;
+  playlistCount: number;
+  status: 'connected' | 'error';
+  connectionMode: 'proxy' | 'browser';
+  preferredFormat: AudioQualityFormat;
+  preferredBitrate: AudioBitrate;
+}
+
+export interface CacheOptions {
+  cacheAudio: boolean;
+  cacheLyrics: boolean;
+  cacheArtwork: boolean;
+  enforce320Kbps: boolean;
+}
+
+export interface HomeDisplaySettings {
+  showQuickTiles: boolean;
+  showGenres: boolean;
+  showPlaylists: boolean;
+  showRecentlyPlayed: boolean;
+  showServers: boolean;
+  showLibrary: boolean;
+}
 
 export interface Track {
   id: string;
@@ -16,11 +79,20 @@ export interface Track {
   format?: string;
   bitrate?: string;
   genre?: string;
+  year?: number;
+  lyrics?: string;
   addedAt: number;
   isLive?: boolean;
   fileSize?: number;
   synthPreset?: 'drift' | 'nordic' | 'session' | 'pulse';
   needsRelink?: boolean;
+  isOffline?: boolean;
+  offlineSizeBytes?: number;
+  hasCachedLyrics?: boolean;
+  hasCachedArtwork?: boolean;
+  serverName?: string;
+  serverId?: string;
+  externalId?: string;
 }
 
 export interface Playlist {
@@ -30,6 +102,9 @@ export interface Playlist {
   trackIds: string[];
   createdAt: number;
   updatedAt: number;
+  sourceProvider?: AudioSourceType;
+  serverId?: string;
+  artworkUrl?: string;
 }
 
 export interface EqBand {
@@ -60,4 +135,43 @@ export interface ToastMessage {
   id: string;
   text: string;
   tone: 'info' | 'success' | 'error';
+}
+
+export interface GitHubReleaseAsset {
+  name: string;
+  url: string;
+  size: number;
+}
+
+export interface GitHubUpdateInfo {
+  repo: string;
+  currentVersion: string;
+  currentBuildId: string;
+  checkedAt: number;
+  updateAvailable: boolean;
+  repoUrl: string;
+  releasesUrl: string;
+  latestRelease: {
+    tagName: string;
+    name: string;
+    publishedAt: string;
+    notes: string;
+    htmlUrl: string;
+    apkAsset: GitHubReleaseAsset | null;
+    exeAsset: GitHubReleaseAsset | null;
+    otaBundleAsset: GitHubReleaseAsset | null;
+  } | null;
+  latestCommit: {
+    sha: string;
+    shortSha: string;
+    message: string;
+    date: string;
+    htmlUrl: string;
+  } | null;
+}
+
+export interface GitHubOtaState {
+  syncedVersion: string;
+  syncedSha: string | null;
+  lastSyncedAt: number | null;
 }

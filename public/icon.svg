@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="sbBg" x1="40" y1="40" x2="472" y2="472" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF7247"/>
+      <stop offset="50%" stop-color="#F03D64"/>
+      <stop offset="100%" stop-color="#C61175"/>
+    </linearGradient>
+    <radialGradient id="sbGlow" cx="50%" cy="52%" r="36%">
+      <stop offset="0%" stop-color="#2563EB" stop-opacity="0.95"/>
+      <stop offset="55%" stop-color="#3B82F6" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#3B82F6" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Rounded app tile -->
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#sbBg)"/>
+  <circle cx="256" cy="264" r="168" fill="url(#sbGlow)"/>
+
+  <!-- Headphones outer headband & earcups -->
+  <path
+    d="M126 244C126 169 184 114 256 114C328 114 386 169 386 244"
+    stroke="#FFFFFF"
+    stroke-width="18"
+    stroke-linecap="round"
+  />
+  <path
+    d="M150 232C156 178 201 138 256 138C311 138 356 178 362 232"
+    stroke="#FFFFFF"
+    stroke-width="8"
+    stroke-linecap="round"
+    stroke-opacity="0.9"
+  />
+
+  <!-- Left & Right Earcups -->
+  <rect x="98" y="232" width="38" height="92" rx="16" fill="#FFFFFF"/>
+  <rect x="142" y="246" width="14" height="64" rx="7" fill="#FFFFFF"/>
+  <rect x="376" y="232" width="38" height="92" rx="16" fill="#FFFFFF"/>
+  <rect x="356" y="246" width="14" height="64" rx="7" fill="#FFFFFF"/>
+
+  <!-- Fingerprint labyrinth & central music note -->
+  <g stroke="#FFFFFF" stroke-width="10" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M180 232C194 190 226 172 262 172C302 172 336 198 344 238"/>
+    <path d="M174 282C176 328 212 364 258 364C298 364 334 336 344 296"/>
+    <path d="M196 320C214 342 242 350 272 344C302 338 324 316 330 286"/>
+    <path d="M204 218C218 198 242 190 268 194C298 198 318 220 322 248"/>
+    <path d="M222 256C222 234 240 218 262 218C276 218 288 224 294 236"/>
+    <path d="M222 256C222 280 240 298 262 298C284 298 302 280 302 256"/>
+    <path d="M156 278H190L208 258"/>
+    <path d="M356 278H322L302 256"/>
+    <!-- Music note stem inside center -->
+    <path d="M276 210V268C276 280 266 288 254 288C242 288 234 279 234 268C234 257 244 248 256 248C264 248 271 251 276 256"/>
+    <path d="M276 210C292 214 304 224 310 238"/>
+  </g>
+</svg>

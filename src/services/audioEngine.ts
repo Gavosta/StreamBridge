@@ -1,6 +1,7 @@
 import { DEFAULT_EQ_BANDS } from '../data/defaultCatalog';
 import { EqBand, Track } from '../types/audio';
 import { getSynthTrackBlobUrl } from '../utils/synthTracks';
+import { getOfflineBlobUrl } from './offlineStore';
 
 export interface AudioEngineCallbacks {
   onTimeUpdate: (currentTime: number, duration: number) => void;
@@ -96,10 +97,12 @@ class StreamBridgeAudioEngine {
         isCorsEl &&
         !this.triedFallbackForCurrent &&
         this.currentTrack &&
-        (this.currentTrack.sourceType === 'url' || this.currentTrack.sourceType === 'radio')
+        ['url', 'radio', 'plex', 'kodi', 'amazon', 'subsonic'].includes(
+          this.currentTrack.sourceType
+        )
       ) {
         this.triedFallbackForCurrent = true;
-        this.switchToFallbackAndPlay();
+        void this.switchToFallbackAndPlay();
         return;
       }
 
@@ -153,7 +156,11 @@ class StreamBridgeAudioEngine {
     this.analyserNode = analyser;
   }
 
-  private resolvePlayableUrl(track: Track): string {
+  private async resolvePlayableUrlAsync(track: Track): Promise<string> {
+    if (track.isOffline || track.sourceType === 'local') {
+      const offlineUrl = await getOfflineBlobUrl(track.id);
+      if (offlineUrl) return offlineUrl;
+    }
     if (track.sourceType === 'library' && track.synthPreset) {
       return getSynthTrackBlobUrl(track.synthPreset, track.duration || 28);
     }
@@ -162,7 +169,7 @@ class StreamBridgeAudioEngine {
 
   private async switchToFallbackAndPlay() {
     if (!this.currentTrack) return;
-    const url = this.resolvePlayableUrl(this.currentTrack);
+    const url = await this.resolvePlayableUrlAsync(this.currentTrack);
     this.corsAudio.pause();
     this.corsAudio.removeAttribute('src');
 
@@ -179,7 +186,7 @@ class StreamBridgeAudioEngine {
       this.callbacks?.onBufferingChange(false);
       this.callbacks?.onPlayStateChange(false);
       this.callbacks?.onError(
-        `Stream "${this.currentTrack.title}" could not be reached or blocked by browser security.`
+        `Le flux "${this.currentTrack.title}" est inaccessible ou bloqué par le serveur.`
       );
     }
   }
@@ -188,14 +195,14 @@ class StreamBridgeAudioEngine {
     this.currentTrack = track;
     this.triedFallbackForCurrent = false;
 
-    if (track.needsRelink || (!track.streamUrl && track.sourceType !== 'library')) {
+    const url = await this.resolvePlayableUrlAsync(track);
+
+    if ((!url && track.sourceType !== 'library') || (track.needsRelink && !url)) {
       this.callbacks?.onError(
-        `"${track.title}" is a local file from a previous session. Re-import the file to play it.`
+        `"${track.title}" n'est pas en cache hors ligne. Réimportez le fichier ou resynchronisez.`
       );
       return;
     }
-
-    const url = this.resolvePlayableUrl(track);
 
     // Stop both before loading new source
     this.corsAudio.pause();
