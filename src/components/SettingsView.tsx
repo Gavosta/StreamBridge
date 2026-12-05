@@ -121,15 +121,17 @@ export const SettingsView = memo(function SettingsView({
       <section className="rounded-2xl border border-amber-500/25 bg-[#12151C] p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="space-y-1">
-            <div className="flex items-center gap-2 text-sm font-semibold text-white">
+            <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-white">
               <RefreshCw className="w-4 h-4 text-amber-400" />
               <span>Mises à jour de l’application</span>
               <span className="font-mono-tabular text-xs font-medium text-amber-300">
-                · v{otaState.syncedVersion || '1.2.0'}
+                · v{githubUpdateInfo?.currentVersion || otaState.syncedVersion || '1.2.0'}
               </span>
             </div>
             <p className="text-xs text-zinc-400">
-              Les mises à jour sont vérifiées et synchronisées automatiquement.
+              {githubUpdateInfo?.updateAvailable && githubUpdateInfo.latestRelease
+                ? `Nouvelle version disponible sur GitHub : ${githubUpdateInfo.latestRelease.tagName}.`
+                : 'Les mises à jour sont vérifiées automatiquement sur GitHub.'}
             </p>
           </div>
 
@@ -143,7 +145,11 @@ export const SettingsView = memo(function SettingsView({
             ) : (
               <Download className="w-4 h-4" />
             )}
-            <span>Mettre à jour</span>
+            <span>
+              {githubUpdateInfo?.updateAvailable && githubUpdateInfo.latestRelease
+                ? `Mettre à jour (${githubUpdateInfo.latestRelease.tagName})`
+                : 'Vérifier les mises à jour'}
+            </span>
           </button>
         </div>
 

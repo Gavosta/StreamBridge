@@ -1574,7 +1574,13 @@ async function createApp() {
   app.get('/api/ota/manifest', async (_req: Request, res: Response) => {
     try {
       const fs = await import('node:fs/promises');
-      const manifestPath = path.resolve(APP_ROOT, 'public', 'ota-manifest.json');
+      const otaManifestPath = process.env.OTA_DIST_DIR
+        ? path.resolve(process.env.OTA_DIST_DIR, 'ota-manifest.json')
+        : '';
+      const manifestPath =
+        otaManifestPath && fsSync.existsSync(otaManifestPath)
+          ? otaManifestPath
+          : path.resolve(APP_ROOT, 'public', 'ota-manifest.json');
       const raw = await fs.readFile(manifestPath, 'utf8');
       res.json(JSON.parse(raw));
     } catch {
@@ -1602,10 +1608,14 @@ async function createApp() {
         const pkgRaw = await fs.readFile(path.resolve(APP_ROOT, 'package.json'), 'utf8');
         const pkg = JSON.parse(pkgRaw) as { version?: string };
         if (pkg.version) currentVersion = pkg.version;
-        const manifestRaw = await fs.readFile(
-          path.resolve(APP_ROOT, 'public', 'ota-manifest.json'),
-          'utf8'
-        );
+        const otaManifestPath = process.env.OTA_DIST_DIR
+          ? path.resolve(process.env.OTA_DIST_DIR, 'ota-manifest.json')
+          : '';
+        const manifestPath =
+          otaManifestPath && fsSync.existsSync(otaManifestPath)
+            ? otaManifestPath
+            : path.resolve(APP_ROOT, 'public', 'ota-manifest.json');
+        const manifestRaw = await fs.readFile(manifestPath, 'utf8');
         const m = JSON.parse(manifestRaw) as { version?: string; buildId?: string };
         if (m.version) currentVersion = m.version;
         if (m.buildId) currentBuildId = m.buildId;

@@ -176,24 +176,177 @@ export async function fetchGitHubUpdates(repo = 'Gavosta/StreamBridge'): Promise
   return await fetchDirectGitHubUpdates(cleanRepo);
 }
 
-export async function applyInAppOtaUpdate(
-  info: GitHubUpdateInfo
-): Promise<{ nextState: GitHubOtaState; reloaded: boolean; message: string }> {
+function triggerBrowserDownload(url: string): void {
+  if (typeof document === 'undefined') return;
+  const a = document.createElement('a');
+  a.href = url;
+  a.target = '_blank';
+  a.rel = 'noopener noreferrer';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
+function isCapacitorNativeShell(): boolean {
+  if (typeof window === 'undefined') return false;
+  const cap = (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
+  if (cap?.isNativePlatform?.()) return true;
+  return (
+    /android/i.test(navigator.userAgent) &&
+    window.location.hostname === 'localhost' &&
+    !window.streamBridgeNative?.isDesktopExe
+  );
+}
+
+export async function applyInAppOtaUpdate(info: GitHubUpdateInfo): Promise<{
+  nextState: GitHubOtaState;
+  reloaded: boolean;
+  updated: boolean;
+  tone: 'success' | 'info';
+  message: string;
+}> {
   const nextVersion =
     info.latestRelease?.tagName?.replace(/^v/i, '') || info.currentVersion;
   const nextSha = info.latestCommit?.sha || null;
 
-  // 1. Windows (.exe) Electron Native Shell: hot-swap web bundle without re-downloading .exe
+  // 1. Windows (.exe) Electron Native Shell: hot-swap web bundle only if an update is actually available
   if (
     typeof window !== 'undefined' &&
     window.streamBridgeNative?.isDesktopExe &&
-    window.streamBridgeNative.applyGitHubOta &&
-    info.latestRelease?.otaBundleAsset?.url
+    window.streamBridgeNative.applyGitHubOta
   ) {
-    await window.streamBridgeNative.applyGitHubOta(
-      info.latestRelease.otaBundleAsset.url,
-      nextVersion
-    );
+    if (!info.updateAvailable) {
+      return {
+        nextState: {
+          syncedVersion: info.currentVersion,
+          syncedSha: nextSha,
+          lastSyncedAt: Date.now(),
+        },
+        reloaded: false,
+        updated: false,
+        tone: 'info',
+        message: `Application déjà à jour (v${info.currentVersion}).`,
+      };
+    }
+
+    if (info.latestRelease?.otaBundleAsset?.url) {
+      await window.streamBridgeNative.applyGitHubOta(
+        info.latestRelease.otaBundleAsset.url,
+        nextVersion
+      );
+      return {
+        nextState: {
+          syncedVersion: nextVersion,
+          syncedSha: nextSha,
+          lastSyncedAt: Date.now(),
+        },
+        reloaded: true,
+        updated: true,
+        tone: 'success',
+        message: `Mise à jour v${nextVersion} installée automatiquement.`,
+      };
+    }
+  }
+
+  // 2. Android Capacitor APK Shell: an APK cannot self-overwrite via Service Worker; launch real APK download
+  if (isCapacitorNativeShell()) {
+    if (!info.updateAvailable) {
+      return {
+        nextState: {
+          syncedVersion: info.currentVersion,
+          syncedSha: nextSha,
+          lastSyncedAt: Date.now(),
+        },
+        reloaded: false,
+        updated: false,
+        tone: 'info',
+        message: `Application déjà à jour (v${info.currentVersion}).`,
+      };
+    }
+
+    if (info.latestRelease?.apkAsset?.url) {
+      triggerBrowserDownload(info.latestRelease.apkAsset.url);
+      return {
+        nextState: {
+          syncedVersion: info.currentVersion,
+          syncedSha: null,
+          lastSyncedAt: Date.now(),
+        },
+        reloaded: false,
+        updated: false,
+        tone: 'info',
+        message: `Téléchargement de l’APK v${nextVersion} lancé — ouvrez le fichier téléchargé pour installer.`,
+      };
+    }
+
+    return {
+      nextState: {
+        syncedVersion: info.currentVersion,
+        syncedSha: null,
+        lastSyncedAt: Date.now(),
+      },
+      reloaded: false,
+      updated: false,
+      tone: 'info',
+      message: `Version v${nextVersion} disponible sur GitHub (installée : v${info.currentVersion}).`,
+    };
+  }
+
+  // 3. Web / PWA: only claim updated & reload if a genuinely new SW or manifest build is detected
+  let swActivatedNewWorker = false;
+  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (reg) {
+        const hadWaitingBefore = Boolean(reg.waiting);
+        await reg.update();
+        const hasNewWorker = hadWaitingBefore || Boolean(reg.waiting) || Boolean(reg.installing);
+        if (hasNewWorker) {
+          if (reg.waiting) {
+            reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+          }
+          swActivatedNewWorker = true;
+        }
+      }
+    } catch {
+      // Service worker optional
+    }
+  }
+
+  let serverBuildChanged = false;
+  try {
+    const manifestRes = await fetch(`/ota-manifest.json?ts=${Date.now()}`, { cache: 'no-store' });
+    if (manifestRes.ok) {
+      const fresh = await parseJsonSafe<{ version?: string; buildId?: string }>(manifestRes);
+      if (
+        (fresh?.version && fresh.version !== info.currentVersion) ||
+        (fresh?.buildId && fresh.buildId !== info.currentBuildId)
+      ) {
+        serverBuildChanged = true;
+      }
+    }
+  } catch {
+    // Ignore offline fallback
+  }
+
+  if (swActivatedNewWorker || serverBuildChanged) {
+    if (typeof caches !== 'undefined') {
+      try {
+        const keys = await caches.keys();
+        for (const k of keys) {
+          if (k.includes('workbox') || k.includes('vite-pwa')) {
+            await caches.delete(k);
+          }
+        }
+      } catch {
+        // Ignore cache API errors
+      }
+    }
+
+    setTimeout(() => {
+      window.location.reload();
+    }, 600);
+
     return {
       nextState: {
         syncedVersion: nextVersion,
@@ -201,55 +354,35 @@ export async function applyInAppOtaUpdate(
         lastSyncedAt: Date.now(),
       },
       reloaded: true,
-      message: `Mise à jour v${nextVersion} appliquée automatiquement.`,
+      updated: true,
+      tone: 'success',
+      message: `Nouvelle version chargée — rechargement de l’application...`,
     };
   }
 
-  // 2. PWA / Web / Android Capacitor Shell: refresh Service Worker & runtime asset cache in place
-  let swUpdated = false;
-  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
-    try {
-      const reg = await navigator.serviceWorker.getRegistration();
-      if (reg) {
-        await reg.update();
-        if (reg.waiting) {
-          reg.waiting.postMessage({ type: 'SKIP_WAITING' });
-        }
-        swUpdated = true;
-      }
-    } catch {
-      // Service worker optional
-    }
-  }
-
-  if (typeof caches !== 'undefined') {
-    try {
-      const keys = await caches.keys();
-      for (const k of keys) {
-        if (k.includes('workbox') || k.includes('vite-pwa')) {
-          await caches.delete(k);
-        }
-      }
-    } catch {
-      // Ignore cache API errors
-    }
-  }
-
-  try {
-    await fetch('/ota-manifest.json', { cache: 'no-store' });
-  } catch {
-    // Ignore offline fallback
+  if (!info.updateAvailable) {
+    return {
+      nextState: {
+        syncedVersion: info.currentVersion,
+        syncedSha: nextSha,
+        lastSyncedAt: Date.now(),
+      },
+      reloaded: false,
+      updated: false,
+      tone: 'info',
+      message: `Application déjà à jour (v${info.currentVersion}).`,
+    };
   }
 
   return {
     nextState: {
-      syncedVersion: nextVersion,
-      syncedSha: nextSha,
+      syncedVersion: info.currentVersion,
+      syncedSha: null,
       lastSyncedAt: Date.now(),
     },
     reloaded: false,
-    message: swUpdated
-      ? `Application mise à jour (v${nextVersion}).`
-      : `Application à jour (v${nextVersion}).`,
+    updated: false,
+    tone: 'info',
+    message: `Version v${nextVersion} disponible sur GitHub (installée : v${info.currentVersion}). Utilisez les boutons APK / EXE ci-dessous pour mettre à jour.`,
   };
 }

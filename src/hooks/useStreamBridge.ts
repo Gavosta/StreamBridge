@@ -1844,7 +1844,7 @@ export function useStreamBridge() {
       setGithubUpdateInfo(info);
       const result = await applyInAppOtaUpdate(info);
       setOtaState(result.nextState);
-      pushToast(result.message, 'success');
+      pushToast(result.message, result.tone);
     } catch (err) {
       pushToast(
         err instanceof Error ? err.message : 'Échec de mise à jour de l’application.',
@@ -1860,16 +1860,23 @@ export function useStreamBridge() {
       void (async () => {
         const info = await checkGitHubUpdates(true);
         if (!info) return;
-        const remoteSha = info.latestCommit?.sha || null;
-        const hasNewCommit = Boolean(remoteSha && remoteSha !== otaState.syncedSha);
-        if (info.updateAvailable || hasNewCommit) {
+
+        // Only desktop Electron supports silent background hot-swap OTA
+        if (window.streamBridgeNative?.isDesktopExe && info.updateAvailable) {
           try {
             const result = await applyInAppOtaUpdate(info);
             setOtaState(result.nextState);
           } catch {
             // Silent background sync retry next launch
           }
+          return;
         }
+
+        // Keep syncedVersion honest to the actually running bundle version
+        setOtaState((prev) => ({
+          ...prev,
+          syncedVersion: info.currentVersion || prev.syncedVersion,
+        }));
       })();
     }, 1200);
     return () => clearTimeout(timer);
