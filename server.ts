@@ -160,8 +160,13 @@ async function createApp() {
         typeof req.body?.clientId === 'string' && req.body.clientId.trim()
           ? req.body.clientId.trim()
           : `streambridge-${crypto.randomUUID()}`;
+      const strong = req.body?.strong !== false;
 
-      const pinData = (await fetchJsonWithTimeout('https://plex.tv/api/v2/pins?strong=true', {
+      const pinEndpoint = strong
+        ? 'https://plex.tv/api/v2/pins?strong=true'
+        : 'https://plex.tv/api/v2/pins';
+
+      const pinData = (await fetchJsonWithTimeout(pinEndpoint, {
         method: 'POST',
         headers: {
           Accept: 'application/json',
@@ -173,23 +178,99 @@ async function createApp() {
         },
       })) as { id: number; code: string; expiresIn?: number };
 
-      const params = new URLSearchParams({
-        clientID: clientId,
-        code: pinData.code,
-        'context[device][product]': 'StreamBridge',
-        'context[device][platform]': 'Web',
-      });
+      const authUrl = strong
+        ? (() => {
+            const params = new URLSearchParams({
+              clientID: clientId,
+              code: pinData.code,
+              'context[device][product]': 'StreamBridge',
+              'context[device][platform]': 'Web',
+            });
+            return `https://app.plex.tv/auth#?${params.toString()}`;
+          })()
+        : 'https://plex.tv/link';
 
-      const authUrl = `https://app.plex.tv/auth#?${params.toString()}`;
       res.json({
         id: pinData.id,
         code: pinData.code,
         clientId,
         authUrl,
+        strong,
       });
     } catch (err) {
       res.status(502).json({
         error: err instanceof Error ? err.message : 'Erreur lors de la création du PIN Plex.',
+      });
+    }
+  });
+
+  app.post('/api/plex/signin', async (req: Request, res: Response) => {
+    try {
+      const login = String(req.body?.login || '').trim();
+      const password = String(req.body?.password || '');
+      const verificationCode = String(req.body?.verificationCode || '').trim();
+      const clientId =
+        typeof req.body?.clientId === 'string' && req.body.clientId.trim()
+          ? req.body.clientId.trim()
+          : `streambridge-${crypto.randomUUID()}`;
+
+      if (!login || !password) {
+        return res.status(400).json({ error: 'Identifiant et mot de passe Plex requis.' });
+      }
+
+      const body = new URLSearchParams({ login, password });
+      if (verificationCode) body.set('verificationCode', verificationCode);
+
+      const signInRes = await fetch('https://plex.tv/api/v2/users/signin', {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'X-Plex-Product': 'StreamBridge',
+          'X-Plex-Version': '2.0.0',
+          'X-Plex-Client-Identifier': clientId,
+          'X-Plex-Platform': 'Web',
+          'X-Plex-Device': 'Browser',
+        },
+        body: body.toString(),
+      });
+
+      const rawText = await signInRes.text();
+      let payload: {
+        authToken?: string;
+        username?: string;
+        email?: string;
+        errors?: Array<{ code?: number; message?: string }>;
+      } = {};
+      try {
+        payload = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        // Ignore non-JSON body
+      }
+
+      if (!signInRes.ok || !payload.authToken) {
+        const firstErr = payload.errors?.[0];
+        if (firstErr?.code === 1029) {
+          return res.status(401).json({
+            error: 'Code de vérification à 2 facteurs (2FA) requis par votre compte Plex.',
+            requires2fa: true,
+          });
+        }
+        return res.status(signInRes.status === 401 ? 401 : 502).json({
+          error:
+            firstErr?.message ||
+            'Identifiants Plex invalides ou compte lié uniquement à Google sans mot de passe Plex.',
+        });
+      }
+
+      res.json({
+        authToken: payload.authToken,
+        clientId,
+        username: payload.username || payload.email || login,
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Échec de connexion directe Plex.',
       });
     }
   });

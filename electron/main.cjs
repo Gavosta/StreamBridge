@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain } = require('electron');
+const { app, BrowserWindow, ipcMain, shell } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
@@ -96,6 +96,23 @@ async function createWindow() {
   });
 
   mainWindow.setMenuBarVisibility(false);
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    try {
+      const parsed = new URL(url);
+      if (
+        (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
+        parsed.hostname !== '127.0.0.1' &&
+        parsed.hostname !== 'localhost'
+      ) {
+        void shell.openExternal(url);
+        return { action: 'deny' };
+      }
+    } catch {
+      // Ignore malformed URLs
+    }
+    return { action: 'allow' };
+  });
 
   const serverReady = await waitForLocalServer();
   if (serverReady) {

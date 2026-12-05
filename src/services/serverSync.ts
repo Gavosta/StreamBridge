@@ -5,6 +5,7 @@ export interface PlexPinSession {
   code: string;
   clientId: string;
   authUrl: string;
+  strong?: boolean;
 }
 
 export interface PlexResource {
@@ -53,12 +54,16 @@ async function tryBackendJson<T = Record<string, unknown>>(
   }
 }
 
-export async function createPlexPin(clientId?: string): Promise<PlexPinSession> {
+export async function createPlexPin(
+  clientId?: string,
+  options?: { strong?: boolean }
+): Promise<PlexPinSession> {
   const cid = clientId?.trim() || `streambridge-${crypto.randomUUID()}`;
+  const strong = options?.strong !== false;
   const backend = await tryBackendJson<PlexPinSession>('/api/plex/pin', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ clientId: cid }),
+    body: JSON.stringify({ clientId: cid, strong }),
   });
   if (backend.available) {
     if (!backend.ok || !backend.data) throw new Error(backend.error || 'Erreur PIN Plex');
@@ -66,7 +71,10 @@ export async function createPlexPin(clientId?: string): Promise<PlexPinSession> 
   }
 
   // Direct client-side Plex PIN OAuth (Android APK / static mode)
-  const pinRes = await fetch('https://plex.tv/api/v2/pins?strong=true', {
+  const pinEndpoint = strong
+    ? 'https://plex.tv/api/v2/pins?strong=true'
+    : 'https://plex.tv/api/v2/pins';
+  const pinRes = await fetch(pinEndpoint, {
     method: 'POST',
     headers: {
       Accept: 'application/json',
@@ -81,17 +89,108 @@ export async function createPlexPin(clientId?: string): Promise<PlexPinSession> 
     throw new Error(`Erreur PIN Plex (HTTP ${pinRes.status})`);
   }
   const pinData = (await pinRes.json()) as { id: number; code: string };
-  const params = new URLSearchParams({
-    clientID: cid,
-    code: pinData.code,
-    'context[device][product]': 'StreamBridge',
-    'context[device][platform]': 'Web',
-  });
+  const authUrl = strong
+    ? (() => {
+        const params = new URLSearchParams({
+          clientID: cid,
+          code: pinData.code,
+          'context[device][product]': 'StreamBridge',
+          'context[device][platform]': 'Web',
+        });
+        return `https://app.plex.tv/auth#?${params.toString()}`;
+      })()
+    : 'https://plex.tv/link';
+
   return {
     id: pinData.id,
     code: pinData.code,
     clientId: cid,
-    authUrl: `https://app.plex.tv/auth#?${params.toString()}`,
+    authUrl,
+    strong,
+  };
+}
+
+export async function signInPlexWithCredentials(params: {
+  login: string;
+  password: string;
+  verificationCode?: string;
+  clientId?: string;
+}): Promise<{ authToken: string; clientId: string; username: string }> {
+  const cid = params.clientId?.trim() || `streambridge-${crypto.randomUUID()}`;
+  const backend = await tryBackendJson<{
+    authToken: string;
+    clientId: string;
+    username: string;
+    requires2fa?: boolean;
+  }>('/api/plex/signin', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...params, clientId: cid }),
+  });
+  if (backend.available) {
+    if (!backend.ok || !backend.data) {
+      const err = new Error(backend.error || 'Connexion Plex refusée.');
+      if (backend.data?.requires2fa) {
+        (err as Error & { requires2fa?: boolean }).requires2fa = true;
+      }
+      throw err;
+    }
+    return backend.data;
+  }
+
+  // Direct client-side sign-in (Android APK / static mode)
+  const form = new URLSearchParams({
+    login: params.login.trim(),
+    password: params.password,
+  });
+  if (params.verificationCode?.trim()) {
+    form.set('verificationCode', params.verificationCode.trim());
+  }
+
+  const res = await fetch('https://plex.tv/api/v2/users/signin', {
+    method: 'POST',
+    headers: {
+      Accept: 'application/json',
+      'Content-Type': 'application/x-www-form-urlencoded',
+      'X-Plex-Product': 'StreamBridge',
+      'X-Plex-Version': '2.0.0',
+      'X-Plex-Client-Identifier': cid,
+      'X-Plex-Platform': 'Web',
+      'X-Plex-Device': 'Browser',
+    },
+    body: form.toString(),
+  });
+
+  const text = await res.text();
+  let payload: {
+    authToken?: string;
+    username?: string;
+    email?: string;
+    errors?: Array<{ code?: number; message?: string }>;
+  } = {};
+  try {
+    payload = text ? JSON.parse(text) : {};
+  } catch {
+    // Ignore non-JSON error
+  }
+
+  if (!res.ok || !payload.authToken) {
+    const firstErr = payload.errors?.[0];
+    if (firstErr?.code === 1029) {
+      const err = new Error('Code de vérification à 2 facteurs (2FA) requis par votre compte Plex.');
+      (err as Error & { requires2fa?: boolean }).requires2fa = true;
+      throw err;
+    }
+    throw new Error(
+      firstErr?.message ||
+        'Identifiants Plex invalides ou compte lié uniquement à Google sans mot de passe Plex.'
+    );
+  }
+
+  return {
+    authToken: payload.authToken,
+    clientId: cid,
+    username: payload.username || payload.email || params.login.trim(),
   };
 }
 

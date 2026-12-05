@@ -5,13 +5,6 @@ const config = {
   server: {
     androidScheme: 'https',
     cleartext: true,
-    allowNavigation: [
-      'app.plex.tv',
-      'plex.tv',
-      'music.amazon.com',
-      'www.amazon.com',
-      '*.plex.direct',
-    ],
   },
   android: {
     backgroundColor: '#090A0D',

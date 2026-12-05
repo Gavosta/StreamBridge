@@ -1,13 +1,17 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Check,
   CheckCircle2,
+  Copy,
   ExternalLink,
   FolderOpen,
   Globe,
+  KeyRound,
   Link2,
   Loader2,
   Radio,
+  RefreshCw,
   Smartphone,
   Upload,
   X,
@@ -27,6 +31,7 @@ import {
   PlexResource,
   pollPlexPin,
   ServerSyncResult,
+  signInPlexWithCredentials,
   syncAmazonBridgeServer,
   syncKodiServer,
   syncPlexServer,
@@ -175,7 +180,22 @@ export function AddProviderSheet({
   const [plexToken, setPlexToken] = useState('');
   const [plexServers, setPlexServers] = useState<PlexResource[]>([]);
   const [plexUrl, setPlexUrl] = useState('');
+  const [plexLinkCode, setPlexLinkCode] = useState('');
+  const [plexWaitingAuth, setPlexWaitingAuth] = useState(false);
+  const [showPlexCredentials, setShowPlexCredentials] = useState(false);
+  const [plexLoginInput, setPlexLoginInput] = useState('');
+  const [plexPasswordInput, setPlexPasswordInput] = useState('');
+  const [plex2faInput, setPlex2faInput] = useState('');
+  const [plexNeeds2fa, setPlexNeeds2fa] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<'url' | 'code' | null>(null);
   const plexPollRef = useRef<number | null>(null);
+  const plexActivePinRef = useRef<{
+    id: number;
+    clientId: string;
+    code: string;
+    startedAt: number;
+  } | null>(null);
+  const plexPollInFlightRef = useRef(false);
 
   // Kodi / Subsonic state
   const [kodiUrl, setKodiUrl] = useState('');
@@ -199,12 +219,73 @@ export function AddProviderSheet({
   const [directArtist, setDirectArtist] = useState('');
   const [directIsLive, setDirectIsLive] = useState(false);
 
+  const stopPlexPolling = useCallback(() => {
+    if (plexPollRef.current) {
+      window.clearInterval(plexPollRef.current);
+      plexPollRef.current = null;
+    }
+    plexActivePinRef.current = null;
+    plexPollInFlightRef.current = false;
+    setPlexWaitingAuth(false);
+  }, []);
+
+  const hydratePlexAfterToken = useCallback(async (authToken: string, clientId: string) => {
+    setPlexToken(authToken);
+    setPlexClientId(clientId);
+    setPlexLinkCode('');
+    setAuthFallbackUrl(null);
+    setStatusMsg('Connecté à Plex ! Recherche de vos serveurs...');
+    const resources = await fetchPlexResources(authToken, clientId);
+    setPlexServers(resources);
+    const firstBest =
+      resources[0]?.connections.find((c) => !c.local && c.protocol === 'https') ||
+      resources[0]?.connections.find((c) => c.protocol === 'https') ||
+      resources[0]?.connections[0];
+    if (firstBest) {
+      setPlexUrl(firstBest.uri);
+      setConnectionMode(firstBest.local ? 'browser' : 'proxy');
+    }
+    setStatusMsg(
+      resources.length > 0
+        ? `${resources.length} serveur(s) Plex détecté(s). Choisissez-en un puis synchronisez.`
+        : 'Compte Plex connecté. Saisissez l’URL de votre serveur Plex ci-dessous.'
+    );
+  }, []);
+
+  const checkPlexPinNow = useCallback(async () => {
+    const active = plexActivePinRef.current;
+    if (!active || plexPollInFlightRef.current) return;
+
+    if (Date.now() - active.startedAt > 5 * 60_000) {
+      stopPlexPolling();
+      setBusy(false);
+      setErrorMsg('Délai d’attente Plex expiré (5 min). Relancez la connexion ou utilisez le code rapide.');
+      return;
+    }
+
+    plexPollInFlightRef.current = true;
+    try {
+      const check = await pollPlexPin(active.id, active.clientId, active.code);
+      if (check.authorized && check.authToken) {
+        stopPlexPolling();
+        await hydratePlexAfterToken(check.authToken, active.clientId);
+        setBusy(false);
+      }
+    } catch {
+      // Keep polling on transient network errors while user switches apps
+    } finally {
+      plexPollInFlightRef.current = false;
+    }
+  }, [hydratePlexAfterToken, stopPlexPolling]);
+
   useEffect(() => {
     setSelected(initialProvider ?? null);
     setErrorMsg('');
     setStatusMsg('');
     setAuthFallbackUrl(null);
-  }, [initialProvider, isOpen]);
+    setPlexLinkCode('');
+    stopPlexPolling();
+  }, [initialProvider, isOpen, stopPlexPolling]);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -217,24 +298,53 @@ export function AddProviderSheet({
         }
       }
     };
+    const onReturnToApp = () => {
+      if (document.visibilityState !== 'hidden' && plexActivePinRef.current) {
+        void checkPlexPinNow();
+      }
+    };
     window.addEventListener('message', onMessage);
+    document.addEventListener('visibilitychange', onReturnToApp);
+    window.addEventListener('focus', onReturnToApp);
     return () => {
       window.removeEventListener('message', onMessage);
-      if (plexPollRef.current) window.clearInterval(plexPollRef.current);
+      document.removeEventListener('visibilitychange', onReturnToApp);
+      window.removeEventListener('focus', onReturnToApp);
+      stopPlexPolling();
     };
-  }, []);
+  }, [checkPlexPinNow, stopPlexPolling]);
 
   if (!isOpen) return null;
 
   const handleClose = () => {
-    if (plexPollRef.current) {
-      window.clearInterval(plexPollRef.current);
-      plexPollRef.current = null;
-    }
+    stopPlexPolling();
     onClose();
   };
 
+  const isNativeAndroid = () => {
+    const cap = (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
+    return (
+      Boolean(cap?.isNativePlatform?.()) ||
+      document.documentElement.classList.contains('is-android-shell')
+    );
+  };
+
   const openExternalAuthUrl = (url: string, name: string, features: string): boolean => {
+    if (isNativeAndroid()) {
+      // Trigger external system Chrome once via anchor so Capacitor hands off cleanly without double-launching
+      try {
+        const a = document.createElement('a');
+        a.href = url;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        return true;
+      } catch {
+        return false;
+      }
+    }
     try {
       const popup = window.open(url, name, features);
       if (popup) return true;
@@ -255,67 +365,101 @@ export function AddProviderSheet({
     }
   };
 
-  // --- PLEX BROWSER PIN OAUTH ---
-  const handlePlexBrowserLogin = async () => {
+  const copyText = async (value: string, key: 'url' | 'code') => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedKey(key);
+      window.setTimeout(() => setCopiedKey(null), 2000);
+    } catch {
+      // Clipboard unsupported
+    }
+  };
+
+  const startPlexPinFlow = async (mode: 'browser' | 'link_code') => {
     setErrorMsg('');
     setAuthFallbackUrl(null);
-    setStatusMsg('Ouverture de la connexion Plex dans le navigateur...');
+    setPlexLinkCode('');
+    stopPlexPolling();
+    setStatusMsg(
+      mode === 'browser'
+        ? 'Préparation de la connexion Plex dans Chrome...'
+        : 'Génération du code rapide Plex...'
+    );
     setBusy(true);
     try {
       const savedClientId =
         localStorage.getItem('streambridge_plex_cid') || `sb-${crypto.randomUUID()}`;
       localStorage.setItem('streambridge_plex_cid', savedClientId);
 
-      const pin = await createPlexPin(savedClientId);
+      const pin = await createPlexPin(savedClientId, { strong: mode === 'browser' });
       setPlexClientId(pin.clientId);
       setAuthFallbackUrl(pin.authUrl);
+      if (mode === 'link_code') {
+        setPlexLinkCode(pin.code);
+      } else {
+        openExternalAuthUrl(pin.authUrl, 'plex_oauth', 'width=560,height=700');
+      }
 
-      openExternalAuthUrl(pin.authUrl, 'plex_oauth', 'width=560,height=700');
+      plexActivePinRef.current = {
+        id: pin.id,
+        clientId: pin.clientId,
+        code: pin.code,
+        startedAt: Date.now(),
+      };
+      setPlexWaitingAuth(true);
+      setStatusMsg(
+        mode === 'browser'
+          ? 'Validez la connexion sur Plex dans Chrome puis revenez ici. Si Google charge en boucle dans Chrome, utilisez le code à 4 caractères ou vos identifiants ci-dessous.'
+          : 'Entrez ce code sur plex.tv/link (depuis Chrome ou un autre appareil), puis revenez ici.'
+      );
 
-      setStatusMsg('Validez la connexion sur app.plex.tv puis revenez dans StreamBridge...');
-
-      if (plexPollRef.current) window.clearInterval(plexPollRef.current);
-      let attempts = 0;
-      plexPollRef.current = window.setInterval(async () => {
-        attempts++;
-        if (attempts > 90) {
-          if (plexPollRef.current) window.clearInterval(plexPollRef.current);
-          setBusy(false);
-          setErrorMsg('Délai d’attente Plex expiré.');
-          return;
-        }
-        try {
-          const check = await pollPlexPin(pin.id, pin.clientId, pin.code);
-          if (check.authorized && check.authToken) {
-            if (plexPollRef.current) window.clearInterval(plexPollRef.current);
-            setAuthFallbackUrl(null);
-            setPlexToken(check.authToken);
-            setStatusMsg('Connecté à Plex ! Recherche de vos serveurs...');
-            const resources = await fetchPlexResources(check.authToken, pin.clientId);
-            setPlexServers(resources);
-            const firstBest =
-              resources[0]?.connections.find((c) => !c.local && c.protocol === 'https') ||
-              resources[0]?.connections[0];
-            if (firstBest) setPlexUrl(firstBest.uri);
-            setStatusMsg(
-              resources.length > 0
-                ? `${resources.length} serveur(s) Plex détecté(s). Choisissez-en un pour synchroniser.`
-                : 'Compte Plex connecté. Saisissez l’URL de votre serveur Plex ci-dessous.'
-            );
-            setBusy(false);
-          }
-        } catch {
-          // Keep polling
-        }
+      plexPollRef.current = window.setInterval(() => {
+        void checkPlexPinNow();
       }, 2000);
     } catch (err) {
+      stopPlexPolling();
       setBusy(false);
       setErrorMsg(err instanceof Error ? err.message : 'Erreur de connexion Plex.');
     }
   };
 
+  const handlePlexDirectSignIn = async () => {
+    if (!plexLoginInput.trim() || !plexPasswordInput) {
+      setErrorMsg('Saisissez votre e-mail/identifiant et votre mot de passe Plex.');
+      return;
+    }
+    setErrorMsg('');
+    stopPlexPolling();
+    setBusy(true);
+    setStatusMsg('Connexion directe à Plex.tv...');
+    try {
+      const savedClientId =
+        localStorage.getItem('streambridge_plex_cid') || `sb-${crypto.randomUUID()}`;
+      localStorage.setItem('streambridge_plex_cid', savedClientId);
+
+      const res = await signInPlexWithCredentials({
+        login: plexLoginInput.trim(),
+        password: plexPasswordInput,
+        verificationCode: plex2faInput.trim() || undefined,
+        clientId: savedClientId,
+      });
+      setPlexNeeds2fa(false);
+      setPlexPasswordInput('');
+      setPlex2faInput('');
+      await hydratePlexAfterToken(res.authToken, res.clientId);
+    } catch (err) {
+      if ((err as Error & { requires2fa?: boolean })?.requires2fa) {
+        setPlexNeeds2fa(true);
+      }
+      setErrorMsg(err instanceof Error ? err.message : 'Échec de connexion directe Plex.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleSyncPlex = async (e: React.FormEvent) => {
     e.preventDefault();
+    stopPlexPolling();
     setErrorMsg('');
     setBusy(true);
     try {
@@ -573,9 +717,13 @@ export function AddProviderSheet({
               {selected && (
                 <button
                   onClick={() => {
+                    stopPlexPolling();
+                    setBusy(false);
                     setSelected(null);
                     setErrorMsg('');
                     setStatusMsg('');
+                    setAuthFallbackUrl(null);
+                    setPlexLinkCode('');
                   }}
                   aria-label="Retour aux fournisseurs"
                   className="min-w-[38px] min-h-[38px] -ml-1 rounded-xl flex items-center justify-center text-zinc-300 hover:bg-white/10"
@@ -693,32 +841,160 @@ export function AddProviderSheet({
               </div>
             </div>
           ) : selected === 'plex' ? (
-            /* PLEX BROWSER AUTH + SYNC */
+            /* PLEX BROWSER AUTH + LINK CODE + DIRECT SIGN-IN + SYNC */
             <form onSubmit={(e) => void handleSyncPlex(e)} className="space-y-4">
               <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/25 space-y-3">
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <div className="text-sm font-semibold text-white">
-                      Connexion navigateur Plex.tv
-                    </div>
-                    <p className="text-xs text-zinc-300 mt-0.5">
-                      Ouvre app.plex.tv pour autoriser StreamBridge et récupérer vos serveurs et playlists.
-                    </p>
+                <div>
+                  <div className="text-sm font-semibold text-white">
+                    Connexion Plex.tv (Navigateur externe)
                   </div>
+                  <p className="text-xs text-zinc-300 mt-0.5">
+                    Ouvre app.plex.tv dans Chrome (hors de l’application) pour utiliser Google, Apple ou votre compte Plex sans blocage.
+                  </p>
                 </div>
+
                 <button
                   type="button"
-                  disabled={busy}
-                  onClick={() => void handlePlexBrowserLogin()}
-                  className="w-full py-2.5 px-4 rounded-xl bg-[#E5A00D] hover:bg-[#f0ae1e] text-zinc-950 font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
+                  disabled={busy && !plexWaitingAuth}
+                  onClick={() => void startPlexPinFlow('browser')}
+                  className="w-full py-2.5 px-4 rounded-xl bg-[#E5A00D] hover:bg-[#f0ae1e] text-zinc-950 font-semibold text-sm flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
                 >
-                  {busy && !plexToken ? (
+                  {plexWaitingAuth && !plexLinkCode ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
                   ) : (
                     <ExternalLink className="w-4 h-4" />
                   )}
-                  <span>Se connecter avec Plex (Navigateur)</span>
+                  <span>
+                    {plexWaitingAuth && !plexLinkCode
+                      ? 'En attente de validation Chrome...'
+                      : 'Se connecter avec Plex (Chrome)'}
+                  </span>
                 </button>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={busy && !plexWaitingAuth}
+                    onClick={() => void startPlexPinFlow('link_code')}
+                    className="py-2 px-3 rounded-xl bg-white/8 hover:bg-white/12 border border-white/10 text-zinc-200 text-xs font-medium flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <Link2 className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Code rapide (plex.tv/link)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowPlexCredentials((v) => !v)}
+                    className="py-2 px-3 rounded-xl bg-white/8 hover:bg-white/12 border border-white/10 text-zinc-200 text-xs font-medium flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <KeyRound className="w-3.5 h-3.5 text-amber-400" />
+                    <span>E-mail & mot de passe Plex</span>
+                  </button>
+                </div>
+
+                {plexLinkCode && (
+                  <div className="p-3 rounded-xl bg-black/45 border border-amber-500/35 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="text-[11px] text-zinc-400">
+                          Saisissez ce code sur plex.tv/link :
+                        </div>
+                        <div className="font-mono-tabular text-2xl font-bold tracking-[0.28em] text-amber-400 mt-0.5">
+                          {plexLinkCode}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void copyText(plexLinkCode, 'code')}
+                        className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-medium text-white flex items-center gap-1.5 shrink-0"
+                      >
+                        {copiedKey === 'code' ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                        <span>{copiedKey === 'code' ? 'Copié' : 'Copier'}</span>
+                      </button>
+                    </div>
+                    <a
+                      href="https://plex.tv/link"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="w-full py-2 px-3 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 text-xs font-semibold flex items-center justify-center gap-1.5"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Ouvrir plex.tv/link dans Chrome</span>
+                    </a>
+                  </div>
+                )}
+
+                {plexWaitingAuth && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => void checkPlexPinNow()}
+                      className="flex-1 py-2 px-3 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/35 text-emerald-200 text-xs font-semibold flex items-center justify-center gap-1.5"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>Vérifier maintenant</span>
+                    </button>
+                    {authFallbackUrl && (
+                      <button
+                        type="button"
+                        onClick={() => void copyText(authFallbackUrl, 'url')}
+                        className="py-2 px-3 rounded-xl bg-white/8 hover:bg-white/12 text-zinc-200 text-xs font-medium flex items-center gap-1.5"
+                      >
+                        {copiedKey === 'url' ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                        <span>{copiedKey === 'url' ? 'Copié' : 'Copier lien'}</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {showPlexCredentials && (
+                  <div className="p-3 rounded-xl bg-black/45 border border-white/10 space-y-2.5">
+                    <div className="text-xs font-medium text-zinc-200">
+                      Connexion directe avec votre compte Plex
+                    </div>
+                    <input
+                      type="text"
+                      value={plexLoginInput}
+                      onChange={(e) => setPlexLoginInput(e.target.value)}
+                      placeholder="E-mail ou nom d’utilisateur Plex"
+                      autoComplete="username"
+                      className="w-full px-3 py-2 rounded-lg bg-black/50 border border-white/12 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-amber-500"
+                    />
+                    <input
+                      type="password"
+                      value={plexPasswordInput}
+                      onChange={(e) => setPlexPasswordInput(e.target.value)}
+                      placeholder="Mot de passe Plex"
+                      autoComplete="current-password"
+                      className="w-full px-3 py-2 rounded-lg bg-black/50 border border-white/12 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-amber-500"
+                    />
+                    {plexNeeds2fa && (
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={plex2faInput}
+                        onChange={(e) => setPlex2faInput(e.target.value)}
+                        placeholder="Code 2FA (6 chiffres)"
+                        className="w-full px-3 py-2 rounded-lg bg-black/50 border border-amber-500/40 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-amber-500"
+                      />
+                    )}
+                    <button
+                      type="button"
+                      disabled={(busy && !plexWaitingAuth) || !plexLoginInput.trim() || !plexPasswordInput}
+                      onClick={() => void handlePlexDirectSignIn()}
+                      className="w-full py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold text-xs disabled:opacity-50"
+                    >
+                      Connexion directe Plex
+                    </button>
+                  </div>
+                )}
               </div>
 
               {plexServers.length > 0 && (
@@ -815,10 +1091,10 @@ export function AddProviderSheet({
 
               <button
                 type="submit"
-                disabled={busy || !plexUrl || !plexToken}
+                disabled={(busy && !plexWaitingAuth) || !plexUrl || !plexToken}
                 className="w-full py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold text-sm disabled:opacity-50"
               >
-                {busy ? 'Synchronisation...' : 'Synchroniser les playlists Plex'}
+                {busy && !plexWaitingAuth ? 'Synchronisation...' : 'Synchroniser les playlists Plex'}
               </button>
             </form>
           ) : selected === 'kodi' ? (
