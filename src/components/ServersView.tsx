@@ -36,7 +36,7 @@ interface ServersViewProps {
   onOpenPlaylistTransfer: (tab?: 'push' | 'export' | 'import') => void;
   onResyncServer: (serverId: string) => Promise<{ ok: boolean; needsReconnect?: boolean }>;
   onRemoveServer: (serverId: string, mode?: ServerRemoveMode) => void;
-  onDownloadPlaylistOffline: (playlistId: string) => void;
+  onBatchDownloadOffline: (trackIds: string[]) => void;
   onDownloadServerOffline: (serverId: string) => void;
   onClearOfflineCache: () => void;
 }
@@ -55,11 +55,17 @@ export const ServersView = memo(function ServersView({
   onOpenPlaylistTransfer,
   onResyncServer,
   onRemoveServer,
-  onDownloadPlaylistOffline,
+  onBatchDownloadOffline,
   onDownloadServerOffline,
   onClearOfflineCache,
 }: ServersViewProps) {
   const [confirmServerId, setConfirmServerId] = useState<string | null>(null);
+
+  const uncachedTrackIds = useMemo(
+    () => tracks.filter((t) => !t.isLive && !t.isOffline).map((t) => t.id),
+    [tracks]
+  );
+  const hasCacheableTracks = useMemo(() => tracks.some((t) => !t.isLive), [tracks]);
 
   const serverStatsMap = useMemo(() => {
     const map: Record<
@@ -209,20 +215,27 @@ export const ServersView = memo(function ServersView({
             </span>
           </div>
 
-          <div className="flex items-center justify-between pt-2 border-t border-white/6">
-            <button
-              onClick={() => {
-                if (playlists[0]) void onDownloadPlaylistOffline(playlists[0].id);
-              }}
-              className="text-xs font-medium text-amber-400 hover:text-amber-300 flex items-center gap-1.5"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Télécharger la 1ère playlist</span>
-            </button>
+          <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/6">
+            {uncachedTrackIds.length > 0 ? (
+              <button
+                onClick={() => void onBatchDownloadOffline(uncachedTrackIds)}
+                className="text-xs font-medium text-amber-400 hover:text-amber-300 flex items-center gap-1.5"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Tout mettre hors ligne ({uncachedTrackIds.length})</span>
+              </button>
+            ) : hasCacheableTracks ? (
+              <span className="text-xs font-medium text-emerald-400 flex items-center gap-1.5">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>Tous les titres sont en cache</span>
+              </span>
+            ) : (
+              <span className="text-xs text-zinc-500">Aucun média à mettre en cache</span>
+            )}
             {offlineTracks.length > 0 && (
               <button
                 onClick={() => void onClearOfflineCache()}
-                className="text-xs font-medium text-zinc-400 hover:text-red-400"
+                className="text-xs font-medium text-zinc-400 hover:text-red-400 shrink-0"
               >
                 Vider le cache
               </button>

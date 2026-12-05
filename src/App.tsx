@@ -498,7 +498,7 @@ export function App() {
                   onOpenPlaylistTransfer={openTransferModal}
                   onResyncServer={player.resyncServer}
                   onRemoveServer={player.removeServer}
-                  onDownloadPlaylistOffline={handleDownloadPlaylistOffline}
+                  onBatchDownloadOffline={handleBatchDownloadOffline}
                   onDownloadServerOffline={handleDownloadServerOffline}
                   onClearOfflineCache={handleClearOfflineCache}
                 />
