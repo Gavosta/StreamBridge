@@ -1,7 +1,7 @@
+import { memo } from 'react';
 import {
   Check,
   Download,
-  GitBranch,
   HardDrive,
   LayoutGrid,
   Loader2,
@@ -28,21 +28,15 @@ interface SettingsViewProps {
   preferredBitrate: AudioBitrate;
   offlineCount: number;
   offlineTotalBytes: number;
-  githubRepo: string;
-  otaAutoCheck: boolean;
   otaState: GitHubOtaState;
   githubUpdateInfo: GitHubUpdateInfo | null;
-  checkingOta: boolean;
   applyingOta: boolean;
   onChangeHomeSettings: (next: HomeDisplaySettings) => void;
   onChangeCacheOptions: (next: CacheOptions) => void;
   onChangeQuality: (format: AudioQualityFormat, bitrate: AudioBitrate) => void;
   onClearOfflineCache: () => void;
   onOpenEqualizer: () => void;
-  onChangeGithubRepo: (repo: string) => void;
-  onToggleOtaAutoCheck: () => void;
-  onCheckGitHubUpdates: () => void;
-  onApplyGitHubOta: () => void;
+  onApplyUpdate: () => void;
 }
 
 function ToggleRow({
@@ -81,28 +75,22 @@ function ToggleRow({
   );
 }
 
-export function SettingsView({
+export const SettingsView = memo(function SettingsView({
   homeSettings,
   cacheOptions,
   preferredFormat,
   preferredBitrate,
   offlineCount,
   offlineTotalBytes,
-  githubRepo,
-  otaAutoCheck,
   otaState,
   githubUpdateInfo,
-  checkingOta,
   applyingOta,
   onChangeHomeSettings,
   onChangeCacheOptions,
   onChangeQuality,
   onClearOfflineCache,
   onOpenEqualizer,
-  onChangeGithubRepo,
-  onToggleOtaAutoCheck,
-  onCheckGitHubUpdates,
-  onApplyGitHubOta,
+  onApplyUpdate,
 }: SettingsViewProps) {
   const toggleHome = (key: keyof HomeDisplaySettings) => {
     onChangeHomeSettings({
@@ -125,136 +113,65 @@ export function SettingsView({
           Paramètres
         </h1>
         <p className="text-sm text-zinc-400 mt-1">
-          Personnalisez l’écran d’accueil, les règles du cache hors ligne (320 kbps), la sortie audio et les mises à jour GitHub en direct.
+          Personnalisez l’écran d’accueil, le cache hors ligne (320 kbps) et la sortie audio.
         </p>
       </div>
 
-      {/* Section 0: GitHub OTA Updates + APK / Windows EXE Releases */}
+      {/* Section 0: Automatic Updates — Single Update Button Only */}
       <section className="rounded-2xl border border-amber-500/25 bg-[#12151C] p-5 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1">
             <div className="flex items-center gap-2 text-sm font-semibold text-white">
-              <GitBranch className="w-4 h-4 text-amber-400" />
-              <span>Mises à jour GitHub en direct (OTA) & Releases APK / .EXE</span>
+              <RefreshCw className="w-4 h-4 text-amber-400" />
+              <span>Mises à jour de l’application</span>
+              <span className="font-mono-tabular text-xs font-medium text-amber-300">
+                · v{otaState.syncedVersion || '1.2.0'}
+              </span>
             </div>
-            <p className="text-xs text-zinc-400 mt-1">
-              Synchronisez et appliquez les mises à jour directement dans l’application sans avoir à re-télécharger l’APK Android ou l’exécutable Windows.
+            <p className="text-xs text-zinc-400">
+              Les mises à jour sont vérifiées et synchronisées automatiquement.
             </p>
           </div>
-          <span className="font-mono-tabular text-xs font-semibold text-amber-300 shrink-0">
-            v{otaState.syncedVersion || '1.2.0'}
-            {otaState.syncedSha ? ` · ${otaState.syncedSha.slice(0, 7)}` : ''}
-          </span>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto_auto] gap-2">
-          <input
-            type="text"
-            value={githubRepo}
-            onChange={(e) => onChangeGithubRepo(e.target.value)}
-            placeholder="Gavosta/StreamBridge"
-            aria-label="Dépôt GitHub"
-            className="px-3.5 py-2.5 rounded-xl bg-[#0D1017] border border-white/12 text-xs sm:text-sm text-white font-mono-tabular focus:outline-none focus:border-amber-500"
-          />
 
           <button
-            onClick={onCheckGitHubUpdates}
-            disabled={checkingOta}
-            className="min-h-[40px] px-4 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] text-xs font-semibold text-white flex items-center justify-center gap-1.5 disabled:opacity-50 whitespace-nowrap"
-          >
-            {checkingOta ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <RefreshCw className="w-3.5 h-3.5" />
-            )}
-            <span>Vérifier GitHub</span>
-          </button>
-
-          <button
-            onClick={onApplyGitHubOta}
+            onClick={onApplyUpdate}
             disabled={applyingOta}
-            className="min-h-[40px] px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50 whitespace-nowrap"
+            className="min-h-[42px] px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-50 whitespace-nowrap shrink-0 transition-colors"
           >
             {applyingOta ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              <Loader2 className="w-4 h-4 animate-spin" />
             ) : (
-              <Download className="w-3.5 h-3.5" />
+              <Download className="w-4 h-4" />
             )}
-            <span>Mettre à jour dans l’app</span>
+            <span>Mettre à jour</span>
           </button>
         </div>
 
-        <ToggleRow
-          label="Synchronisation automatique avec GitHub au lancement"
-          description="Vérifie discrètement les nouvelles versions et correctifs GitHub au démarrage"
-          checked={otaAutoCheck}
-          onToggle={onToggleOtaAutoCheck}
-        />
-
-        {githubUpdateInfo && (
-          <div className="rounded-xl bg-black/30 border border-white/8 p-3.5 space-y-2.5 text-xs">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-zinc-300">
-                Dernier commit :{' '}
-                <strong className="text-white font-mono-tabular">
-                  {githubUpdateInfo.latestCommit?.shortSha || 'main'}
-                </strong>
-                {githubUpdateInfo.latestCommit?.message
-                  ? ` — ${githubUpdateInfo.latestCommit.message}`
-                  : ''}
-              </span>
-              {githubUpdateInfo.latestRelease && (
-                <span className="text-emerald-400 font-semibold font-mono-tabular">
-                  Release {githubUpdateInfo.latestRelease.tagName}
-                </span>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              {githubUpdateInfo.latestRelease?.apkAsset ? (
-                <a
-                  href={githubUpdateInfo.latestRelease.apkAsset.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 font-medium inline-flex items-center gap-1.5"
-                >
-                  <Smartphone className="w-3.5 h-3.5" />
-                  <span>Télécharger APK ({githubUpdateInfo.latestRelease.apkAsset.name})</span>
-                </a>
-              ) : (
-                <a
-                  href={githubUpdateInfo.releasesUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 font-medium inline-flex items-center gap-1.5"
-                >
-                  <Smartphone className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>Releases Android (.apk) sur GitHub</span>
-                </a>
-              )}
-
-              {githubUpdateInfo.latestRelease?.exeAsset ? (
-                <a
-                  href={githubUpdateInfo.latestRelease.exeAsset.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="px-3 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 font-medium inline-flex items-center gap-1.5"
-                >
-                  <Monitor className="w-3.5 h-3.5" />
-                  <span>Télécharger Windows (.exe)</span>
-                </a>
-              ) : (
-                <a
-                  href={githubUpdateInfo.releasesUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 font-medium inline-flex items-center gap-1.5"
-                >
-                  <Monitor className="w-3.5 h-3.5 text-sky-400" />
-                  <span>Releases Windows (.exe) sur GitHub</span>
-                </a>
-              )}
-            </div>
+        {(githubUpdateInfo?.latestRelease?.apkAsset ||
+          githubUpdateInfo?.latestRelease?.exeAsset) && (
+          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/6 text-xs">
+            {githubUpdateInfo.latestRelease.apkAsset && (
+              <a
+                href={githubUpdateInfo.latestRelease.apkAsset.url}
+                target="_blank"
+                rel="noreferrer"
+                className="px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 font-medium inline-flex items-center gap-1.5"
+              >
+                <Smartphone className="w-3.5 h-3.5" />
+                <span>Installer APK Android</span>
+              </a>
+            )}
+            {githubUpdateInfo.latestRelease.exeAsset && (
+              <a
+                href={githubUpdateInfo.latestRelease.exeAsset.url}
+                target="_blank"
+                rel="noreferrer"
+                className="px-3 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 font-medium inline-flex items-center gap-1.5"
+              >
+                <Monitor className="w-3.5 h-3.5" />
+                <span>Installer Windows (.exe)</span>
+              </a>
+            )}
           </div>
         )}
       </section>
@@ -272,7 +189,7 @@ export function SettingsView({
         <div className="space-y-2 pt-1">
           <ToggleRow
             label="Tuiles rapides"
-            description="Titres likés, Hors ligne et raccourcis de playlists en 2 colonnes"
+            description="Titres likés, Hors ligne, Radio Live et Égaliseur"
             checked={homeSettings.showQuickTiles}
             onToggle={() => toggleHome('showQuickTiles')}
           />
@@ -289,7 +206,7 @@ export function SettingsView({
             onToggle={() => toggleHome('showRecentlyPlayed')}
           />
           <ToggleRow
-            label="Playlists (« Conçu pour vous »)"
+            label="Playlists & Sources"
             description="Afficher vos playlists locales et synchronisées Plex / Kodi / Amazon"
             checked={homeSettings.showPlaylists}
             onToggle={() => toggleHome('showPlaylists')}
@@ -422,4 +339,4 @@ export function SettingsView({
       </section>
     </div>
   );
-}
+});

@@ -1,32 +1,61 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Download,
-  ListMusic,
   Play,
   Plus,
   Search,
-  Settings,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
-import { AddProviderSheet } from './components/AddProviderSheet';
-import { EqualizerView } from './components/EqualizerView';
 import { HomeView } from './components/HomeView';
-import { NowPlayingSheet } from './components/NowPlayingSheet';
 import { OfflineBanner } from './components/PWAControls';
 import { PlayerBar } from './components/PlayerBar';
-import { PlaylistModal } from './components/PlaylistModal';
-import { PlaylistTransferModal } from './components/PlaylistTransferModal';
-import { QueueDrawer } from './components/QueueDrawer';
-import { RadioBrowserView } from './components/RadioBrowserView';
-import { SearchView } from './components/SearchView';
-import { ServersView } from './components/ServersView';
-import { SettingsView } from './components/SettingsView';
 import { Sidebar } from './components/Sidebar';
 import { TrackList } from './components/TrackList';
 import { useStreamBridge } from './hooks/useStreamBridge';
-import { AudioSourceType, NavSection, ServerProviderId } from './types/audio';
+import {
+  AudioBitrate,
+  AudioQualityFormat,
+  AudioSourceType,
+  NavSection,
+  RadioStation,
+  ServerProviderId,
+  Track,
+} from './types/audio';
+
+const SearchView = lazy(() =>
+  import('./components/SearchView').then((m) => ({ default: m.SearchView }))
+);
+const ServersView = lazy(() =>
+  import('./components/ServersView').then((m) => ({ default: m.ServersView }))
+);
+const RadioBrowserView = lazy(() =>
+  import('./components/RadioBrowserView').then((m) => ({ default: m.RadioBrowserView }))
+);
+const EqualizerView = lazy(() =>
+  import('./components/EqualizerView').then((m) => ({ default: m.EqualizerView }))
+);
+const SettingsView = lazy(() =>
+  import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
+);
+const AddProviderSheet = lazy(() =>
+  import('./components/AddProviderSheet').then((m) => ({ default: m.AddProviderSheet }))
+);
+const NowPlayingSheet = lazy(() =>
+  import('./components/NowPlayingSheet').then((m) => ({ default: m.NowPlayingSheet }))
+);
+const PlaylistModal = lazy(() =>
+  import('./components/PlaylistModal').then((m) => ({ default: m.PlaylistModal }))
+);
+const PlaylistTransferModal = lazy(() =>
+  import('./components/PlaylistTransferModal').then((m) => ({
+    default: m.PlaylistTransferModal,
+  }))
+);
+const QueueDrawer = lazy(() =>
+  import('./components/QueueDrawer').then((m) => ({ default: m.QueueDrawer }))
+);
 
 type SourceFilter = 'all' | 'offline' | AudioSourceType;
 
@@ -40,6 +69,14 @@ const SOURCE_FILTERS: { id: SourceFilter; label: string }[] = [
   { id: 'library', label: 'Studio' },
   { id: 'radio', label: 'Radio' },
 ];
+
+function ViewFallback() {
+  return (
+    <div className="py-16 flex items-center justify-center">
+      <div className="w-6 h-6 rounded-full border-2 border-amber-500/30 border-t-amber-400 animate-spin" />
+    </div>
+  );
+}
 
 export function App() {
   const player = useStreamBridge();
@@ -60,6 +97,8 @@ export function App() {
   const [windowDragActive, setWindowDragActive] = useState(false);
 
   const relinkInputRef = useRef<HTMLInputElement | null>(null);
+  const playerRef = useRef(player);
+  playerRef.current = player;
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -73,21 +112,32 @@ export function App() {
         return;
       }
 
+      const p = playerRef.current;
       if (e.code === 'Space') {
         e.preventDefault();
-        void player.togglePlayPause();
+        void p.togglePlayPause();
       } else if (e.code === 'KeyM') {
-        player.toggleMute();
-      } else if (e.code === 'ArrowRight' && player.currentTrack && !player.currentTrack.isLive) {
-        player.seekTo(Math.min(player.duration, player.currentTime + 5));
-      } else if (e.code === 'ArrowLeft' && player.currentTrack && !player.currentTrack.isLive) {
-        player.seekTo(Math.max(0, player.currentTime - 5));
+        p.toggleMute();
+      } else if (e.code === 'ArrowRight' && p.currentTrack && !p.currentTrack.isLive) {
+        p.seekTo(Math.min(p.duration, p.currentTime + 5));
+      } else if (e.code === 'ArrowLeft' && p.currentTrack && !p.currentTrack.isLive) {
+        p.seekTo(Math.max(0, p.currentTime - 5));
       }
     };
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [player]);
+  }, []);
+
+  const tracksById = useMemo(
+    () => new Map(player.tracks.map((t) => [t.id, t])),
+    [player.tracks]
+  );
+
+  const favoriteIdSet = useMemo(
+    () => new Set(player.favoriteIds),
+    [player.favoriteIds]
+  );
 
   const filteredLibraryTracks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -116,37 +166,116 @@ export function App() {
 
   const playlistTracks = useMemo(() => {
     if (selectedPlaylistId === 'favorites') {
-      return player.tracks.filter((t) => player.favoriteIds.includes(t.id));
+      return player.tracks.filter((t) => favoriteIdSet.has(t.id));
     }
     if (selectedPlaylistId === 'offline') {
       return player.offlineTracks;
     }
     if (!activePlaylist) return [];
     return activePlaylist.trackIds
-      .map((id) => player.tracks.find((t) => t.id === id))
-      .filter((t): t is NonNullable<typeof t> => Boolean(t));
-  }, [selectedPlaylistId, activePlaylist, player.tracks, player.favoriteIds, player.offlineTracks]);
+      .map((id) => tracksById.get(id))
+      .filter((t): t is Track => Boolean(t));
+  }, [selectedPlaylistId, activePlaylist, player.tracks, favoriteIdSet, player.offlineTracks, tracksById]);
 
-  const handleSelectSection = (section: NavSection, playlistId?: string | null) => {
-    setActiveSection(section);
-    setSelectedPlaylistId(playlistId ?? null);
-  };
+  const handleSelectSection = useCallback(
+    (section: NavSection, playlistId?: string | null) => {
+      setActiveSection(section);
+      setSelectedPlaylistId(playlistId ?? null);
+    },
+    []
+  );
 
-  const handleSelectGenre = (genre: string) => {
+  const handleSelectGenre = useCallback((genre: string) => {
     setPendingSearchGenre(genre);
     setActiveSection('search');
     setSelectedPlaylistId(null);
-  };
+  }, []);
 
-  const openProviderSheet = (provider?: ServerProviderId) => {
+  const openProviderSheet = useCallback((provider?: ServerProviderId) => {
     setInitialProvider(provider ?? null);
     setIsProviderSheetOpen(true);
-  };
+  }, []);
 
-  const openTransferModal = (tab: 'push' | 'export' | 'import' = 'push') => {
+  const openTransferModal = useCallback((tab: 'push' | 'export' | 'import' = 'push') => {
     setTransferModalTab(tab);
     setTransferModalOpen(true);
-  };
+  }, []);
+
+  const handleOpenAddProviderDefault = useCallback(
+    () => openProviderSheet(),
+    [openProviderSheet]
+  );
+
+  const handleOpenCreatePlaylist = useCallback(() => setIsPlaylistModalOpen(true), []);
+  const handleRelinkFiles = useCallback(() => relinkInputRef.current?.click(), []);
+  const handleConsumeInitialGenre = useCallback(() => setPendingSearchGenre(null), []);
+  const handleOpenNowPlaying = useCallback(() => setIsNowPlayingOpen(true), []);
+  const handleCloseNowPlaying = useCallback(() => setIsNowPlayingOpen(false), []);
+  const handleOpenQueue = useCallback(() => setIsQueueOpen(true), []);
+  const handleCloseQueue = useCallback(() => setIsQueueOpen(false), []);
+  const handleToggleQueue = useCallback(() => setIsQueueOpen((o) => !o), []);
+  const handleOpenEqualizer = useCallback(() => handleSelectSection('equalizer'), [handleSelectSection]);
+
+  const handleChangeQuality = useCallback(
+    (fmt: AudioQualityFormat, rate: AudioBitrate) => {
+      playerRef.current.setPreferredFormat(fmt);
+      playerRef.current.setPreferredBitrate(rate);
+    },
+    []
+  );
+
+  const handleTogglePlayPause = useCallback(() => {
+    void playerRef.current.togglePlayPause();
+  }, []);
+
+  const handleDownloadOffline = useCallback((tr: Track) => {
+    void playerRef.current.downloadTrackOffline(tr);
+  }, []);
+
+  const handleRemoveOffline = useCallback((id: string) => {
+    void playerRef.current.removeTrackOffline(id);
+  }, []);
+
+  const handleBatchDownloadOffline = useCallback((ids: string[]) => {
+    void playerRef.current.batchDownloadOffline(ids);
+  }, []);
+
+  const handleBatchRemoveOffline = useCallback((ids: string[]) => {
+    void playerRef.current.batchRemoveOffline(ids);
+  }, []);
+
+  const handleDownloadPlaylistOffline = useCallback((id: string) => {
+    void playerRef.current.downloadPlaylistOffline(id);
+  }, []);
+
+  const handleClearOfflineCache = useCallback(() => {
+    void playerRef.current.clearOfflineCache();
+  }, []);
+
+  const handleToggleFavoriteCurrent = useCallback(() => {
+    const curr = playerRef.current.currentTrack;
+    if (curr) playerRef.current.toggleFavorite(curr.id);
+  }, []);
+
+  const handleToggleShuffle = useCallback(() => {
+    playerRef.current.setShuffle((s) => !s);
+  }, []);
+
+  const handleApplyUpdate = useCallback(() => {
+    void playerRef.current.applyGitHubOta();
+  }, []);
+
+  const handlePlayStation = useCallback((station: RadioStation) => {
+    playerRef.current.addRadioStation(station, true);
+  }, []);
+
+  const handleSaveStation = useCallback((station: RadioStation) => {
+    playerRef.current.addRadioStation(station, false);
+  }, []);
+
+  const isCurrentFavorite = player.currentTrack
+    ? favoriteIdSet.has(player.currentTrack.id)
+    : false;
 
   return (
     <div
@@ -209,14 +338,13 @@ export function App() {
         offlineCount={player.offlineTracks.length}
         totalTracks={player.tracks.length}
         onSelectSection={handleSelectSection}
-        onOpenAddSource={() => openProviderSheet()}
-        onOpenCreatePlaylist={() => setIsPlaylistModalOpen(true)}
+        onOpenCreatePlaylist={handleOpenCreatePlaylist}
       />
 
       <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden pt-[var(--safe-top)] lg:pt-0">
         <OfflineBanner offlineCount={player.offlineTracks.length} />
 
-        {/* Desktop Header Bar */}
+        {/* Streamlined Desktop Header Bar (no File tab, single focal CTA) */}
         <header className="hidden lg:flex h-16 shrink-0 px-8 border-b border-white/8 bg-[#090A0D]/90 backdrop-blur-md items-center justify-between gap-4">
           <div className="flex items-center flex-1 max-w-md relative">
             <Search className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -244,29 +372,13 @@ export function App() {
             )}
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              onClick={() => handleSelectSection('settings')}
-              className="min-h-[38px] px-3 rounded-xl border border-white/10 text-xs font-medium text-zinc-300 flex items-center gap-1.5 whitespace-nowrap hover:bg-white/5"
-            >
-              <Settings className="w-4 h-4" />
-              <span>Paramètres</span>
-            </button>
-            <button
-              onClick={() => setIsQueueOpen(true)}
-              className="min-h-[38px] px-3 rounded-xl border border-white/10 text-xs font-medium text-zinc-300 flex items-center gap-1.5 whitespace-nowrap hover:bg-white/5"
-            >
-              <ListMusic className="w-4 h-4" />
-              <span>File ({player.queueTracks.length})</span>
-            </button>
-            <button
-              onClick={() => openProviderSheet()}
-              className="min-h-[38px] px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold text-sm flex items-center gap-1.5 transition-colors whitespace-nowrap"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Ajouter un fournisseur</span>
-            </button>
-          </div>
+          <button
+            onClick={handleOpenAddProviderDefault}
+            className="min-h-[38px] px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold text-sm flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Ajouter un fournisseur</span>
+          </button>
         </header>
 
         {/* Scrollable Content Viewport */}
@@ -287,52 +399,51 @@ export function App() {
                 preferredFormat={player.preferredFormat}
                 preferredBitrate={player.preferredBitrate}
                 homeSettings={player.homeSettings}
-                onChangeQuality={(fmt, rate) => {
-                  player.setPreferredFormat(fmt);
-                  player.setPreferredBitrate(rate);
-                }}
+                onChangeQuality={handleChangeQuality}
                 onSelectSection={handleSelectSection}
                 onSelectGenre={handleSelectGenre}
                 onPlayTrack={player.playTrack}
-                onTogglePlayPause={() => void player.togglePlayPause()}
+                onTogglePlayPause={handleTogglePlayPause}
                 onToggleFavorite={player.toggleFavorite}
                 onAddToQueue={player.addToQueue}
                 onAddTrackToPlaylist={player.addTrackToPlaylist}
                 onDeleteTrack={player.removeTrack}
-                onDownloadOffline={(tr) => void player.downloadTrackOffline(tr)}
-                onRemoveOffline={(id) => void player.removeTrackOffline(id)}
-                onBatchDownloadOffline={(ids) => void player.batchDownloadOffline(ids)}
-                onBatchRemoveOffline={(ids) => void player.batchRemoveOffline(ids)}
-                onDownloadPlaylistOffline={(id) => void player.downloadPlaylistOffline(id)}
-                onOpenAddProvider={() => openProviderSheet()}
-                onRelinkFiles={() => relinkInputRef.current?.click()}
+                onDownloadOffline={handleDownloadOffline}
+                onRemoveOffline={handleRemoveOffline}
+                onBatchDownloadOffline={handleBatchDownloadOffline}
+                onBatchRemoveOffline={handleBatchRemoveOffline}
+                onDownloadPlaylistOffline={handleDownloadPlaylistOffline}
+                onOpenAddProvider={handleOpenAddProviderDefault}
+                onRelinkFiles={handleRelinkFiles}
               />
             )}
 
             {activeSection === 'search' && (
-              <SearchView
-                tracks={player.tracks}
-                playlists={player.playlists}
-                favoriteIds={player.favoriteIds}
-                downloadingIds={player.downloadingIds}
-                currentTrack={player.currentTrack}
-                isPlaying={player.isPlaying}
-                initialGenre={pendingSearchGenre}
-                onConsumeInitialGenre={() => setPendingSearchGenre(null)}
-                onPlayTrack={player.playTrack}
-                onTogglePlayPause={() => void player.togglePlayPause()}
-                onToggleFavorite={player.toggleFavorite}
-                onAddToQueue={player.addToQueue}
-                onAddTrackToPlaylist={player.addTrackToPlaylist}
-                onDeleteTrack={player.removeTrack}
-                onDownloadOffline={(tr) => void player.downloadTrackOffline(tr)}
-                onRemoveOffline={(id) => void player.removeTrackOffline(id)}
-                onBatchDownloadOffline={(ids) => void player.batchDownloadOffline(ids)}
-                onBatchRemoveOffline={(ids) => void player.batchRemoveOffline(ids)}
-                onSelectSection={handleSelectSection}
-                onOpenAddProvider={() => openProviderSheet()}
-                onRelinkFiles={() => relinkInputRef.current?.click()}
-              />
+              <Suspense fallback={<ViewFallback />}>
+                <SearchView
+                  tracks={player.tracks}
+                  playlists={player.playlists}
+                  favoriteIds={player.favoriteIds}
+                  downloadingIds={player.downloadingIds}
+                  currentTrack={player.currentTrack}
+                  isPlaying={player.isPlaying}
+                  initialGenre={pendingSearchGenre}
+                  onConsumeInitialGenre={handleConsumeInitialGenre}
+                  onPlayTrack={player.playTrack}
+                  onTogglePlayPause={handleTogglePlayPause}
+                  onToggleFavorite={player.toggleFavorite}
+                  onAddToQueue={player.addToQueue}
+                  onAddTrackToPlaylist={player.addTrackToPlaylist}
+                  onDeleteTrack={player.removeTrack}
+                  onDownloadOffline={handleDownloadOffline}
+                  onRemoveOffline={handleRemoveOffline}
+                  onBatchDownloadOffline={handleBatchDownloadOffline}
+                  onBatchRemoveOffline={handleBatchRemoveOffline}
+                  onSelectSection={handleSelectSection}
+                  onOpenAddProvider={handleOpenAddProviderDefault}
+                  onRelinkFiles={handleRelinkFiles}
+                />
+              </Suspense>
             )}
 
             {activeSection === 'library' && (
@@ -357,14 +468,14 @@ export function App() {
                       </button>
                     )}
                     <button
-                      onClick={() => setIsPlaylistModalOpen(true)}
+                      onClick={handleOpenCreatePlaylist}
                       className="px-3.5 py-2 rounded-xl bg-white/8 hover:bg-white/14 text-xs font-semibold text-white whitespace-nowrap"
                     >
                       + Nouvelle playlist
                     </button>
                     <button
-                      onClick={() => openProviderSheet()}
-                      className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold whitespace-nowrap"
+                      onClick={handleOpenAddProviderDefault}
+                      className="lg:hidden px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold whitespace-nowrap"
                     >
                       + Fournisseur
                     </button>
@@ -375,7 +486,7 @@ export function App() {
                 <div className="flex lg:hidden items-center gap-2 overflow-x-auto pb-1">
                   <button
                     onClick={() => handleSelectSection('playlists', 'favorites')}
-                    className="px-3.5 py-1.5 rounded-full bg-indigo-500/20 text-indigo-200 text-xs font-medium whitespace-nowrap shrink-0"
+                    className="px-3.5 py-1.5 rounded-lg bg-indigo-500/20 text-indigo-200 text-xs font-medium whitespace-nowrap shrink-0"
                   >
                     Titres likés ({player.favoriteIds.length})
                   </button>
@@ -383,24 +494,24 @@ export function App() {
                     <button
                       key={pl.id}
                       onClick={() => handleSelectSection('playlists', pl.id)}
-                      className="px-3.5 py-1.5 rounded-full bg-white/[0.08] text-zinc-200 text-xs font-medium whitespace-nowrap shrink-0"
+                      className="px-3.5 py-1.5 rounded-lg bg-white/[0.08] text-zinc-200 text-xs font-medium whitespace-nowrap shrink-0"
                     >
                       {pl.name} ({pl.trackIds.length})
                     </button>
                   ))}
                 </div>
 
-                <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                <div className="inline-flex max-w-full items-center gap-1 p-1 rounded-xl bg-white/[0.04] border border-white/8 overflow-x-auto">
                   {SOURCE_FILTERS.map((f) => {
                     const active = sourceFilter === f.id;
                     return (
                       <button
                         key={f.id}
                         onClick={() => setSourceFilter(f.id)}
-                        className={`px-3.5 py-1.5 rounded-full text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                        className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                           active
-                            ? 'bg-white text-zinc-950 font-semibold'
-                            : 'bg-white/[0.08] text-zinc-300 hover:text-white'
+                            ? 'bg-white text-zinc-950 font-semibold shadow-sm'
+                            : 'text-zinc-300 hover:text-white hover:bg-white/[0.06]'
                         }`}
                       >
                         {f.label}
@@ -419,98 +530,94 @@ export function App() {
                   emptyTitle="Aucune source audio correspondante"
                   emptySubtitle="Importez des fichiers locaux MP3 / WAV / MP4 ou connectez Plex, Kodi ou Amazon Music."
                   onPlayTrack={player.playTrack}
-                  onTogglePlayPause={() => void player.togglePlayPause()}
+                  onTogglePlayPause={handleTogglePlayPause}
                   onToggleFavorite={player.toggleFavorite}
                   onAddToQueue={player.addToQueue}
                   onAddTrackToPlaylist={player.addTrackToPlaylist}
                   onDeleteTrack={player.removeTrack}
-                  onDownloadOffline={(tr) => void player.downloadTrackOffline(tr)}
-                  onRemoveOffline={(id) => void player.removeTrackOffline(id)}
-                  onBatchDownloadOffline={(ids) => void player.batchDownloadOffline(ids)}
-                  onBatchRemoveOffline={(ids) => void player.batchRemoveOffline(ids)}
-                  onRelinkFiles={() => relinkInputRef.current?.click()}
-                  onOpenAddSource={() => openProviderSheet()}
+                  onDownloadOffline={handleDownloadOffline}
+                  onRemoveOffline={handleRemoveOffline}
+                  onBatchDownloadOffline={handleBatchDownloadOffline}
+                  onBatchRemoveOffline={handleBatchRemoveOffline}
+                  onRelinkFiles={handleRelinkFiles}
+                  onOpenAddSource={handleOpenAddProviderDefault}
                 />
               </div>
             )}
 
             {activeSection === 'servers' && (
-              <ServersView
-                servers={player.servers}
-                tracks={player.tracks}
-                playlists={player.playlists}
-                offlineTracks={player.offlineTracks}
-                offlineTotalBytes={player.offlineTotalBytes}
-                preferredFormat={player.preferredFormat}
-                preferredBitrate={player.preferredBitrate}
-                onChangeQuality={(fmt, rate) => {
-                  player.setPreferredFormat(fmt);
-                  player.setPreferredBitrate(rate);
-                }}
-                onOpenAddProvider={(prov) => openProviderSheet(prov)}
-                onOpenPlaylistTransfer={(tab) => openTransferModal(tab || 'push')}
-                onRemoveServer={player.removeServer}
-                onDownloadPlaylistOffline={(id) => void player.downloadPlaylistOffline(id)}
-                onClearOfflineCache={() => void player.clearOfflineCache()}
-                onImportFiles={player.importLocalFiles}
-              />
+              <Suspense fallback={<ViewFallback />}>
+                <ServersView
+                  servers={player.servers}
+                  tracks={player.tracks}
+                  playlists={player.playlists}
+                  offlineTracks={player.offlineTracks}
+                  offlineTotalBytes={player.offlineTotalBytes}
+                  preferredFormat={player.preferredFormat}
+                  preferredBitrate={player.preferredBitrate}
+                  onChangeQuality={handleChangeQuality}
+                  onOpenAddProvider={openProviderSheet}
+                  onOpenPlaylistTransfer={openTransferModal}
+                  onRemoveServer={player.removeServer}
+                  onDownloadPlaylistOffline={handleDownloadPlaylistOffline}
+                  onClearOfflineCache={handleClearOfflineCache}
+                  onImportFiles={player.importLocalFiles}
+                />
+              </Suspense>
             )}
 
             {activeSection === 'radio' && (
-              <RadioBrowserView
-                savedTracks={player.tracks}
-                currentTrack={player.currentTrack}
-                isPlaying={player.isPlaying}
-                onPlayStation={(station) => player.addRadioStation(station, true)}
-                onSaveStation={(station) => player.addRadioStation(station, false)}
-              />
+              <Suspense fallback={<ViewFallback />}>
+                <RadioBrowserView
+                  savedTracks={player.tracks}
+                  currentTrack={player.currentTrack}
+                  isPlaying={player.isPlaying}
+                  onPlayStation={handlePlayStation}
+                  onSaveStation={handleSaveStation}
+                />
+              </Suspense>
             )}
 
             {activeSection === 'equalizer' && (
-              <EqualizerView
-                bands={player.eqBands}
-                eqEnabled={player.eqEnabled}
-                eqActive={player.eqActive}
-                isPlaying={player.isPlaying}
-                currentTrack={player.currentTrack}
-                playbackRate={player.playbackRate}
-                sleepTimerMinutes={player.sleepTimerMinutes}
-                sleepRemainingSec={player.sleepRemainingSec}
-                onUpdateBand={player.updateEqBand}
-                onApplyPreset={player.applyEqPreset}
-                onToggleEq={player.toggleEqEnabled}
-                onChangePlaybackRate={player.setPlaybackRate}
-                onSetSleepTimer={player.setSleepTimer}
-              />
+              <Suspense fallback={<ViewFallback />}>
+                <EqualizerView
+                  bands={player.eqBands}
+                  eqEnabled={player.eqEnabled}
+                  eqActive={player.eqActive}
+                  isPlaying={player.isPlaying}
+                  currentTrack={player.currentTrack}
+                  playbackRate={player.playbackRate}
+                  sleepTimerMinutes={player.sleepTimerMinutes}
+                  sleepRemainingSec={player.sleepRemainingSec}
+                  onUpdateBand={player.updateEqBand}
+                  onApplyPreset={player.applyEqPreset}
+                  onToggleEq={player.toggleEqEnabled}
+                  onChangePlaybackRate={player.setPlaybackRate}
+                  onSetSleepTimer={player.setSleepTimer}
+                />
+              </Suspense>
             )}
 
             {activeSection === 'settings' && (
-              <SettingsView
-                homeSettings={player.homeSettings}
-                cacheOptions={player.cacheOptions}
-                preferredFormat={player.preferredFormat}
-                preferredBitrate={player.preferredBitrate}
-                offlineCount={player.offlineTracks.length}
-                offlineTotalBytes={player.offlineTotalBytes}
-                githubRepo={player.githubRepo}
-                otaAutoCheck={player.otaAutoCheck}
-                otaState={player.otaState}
-                githubUpdateInfo={player.githubUpdateInfo}
-                checkingOta={player.checkingOta}
-                applyingOta={player.applyingOta}
-                onChangeHomeSettings={player.setHomeSettings}
-                onChangeCacheOptions={player.setCacheOptions}
-                onChangeQuality={(fmt, rate) => {
-                  player.setPreferredFormat(fmt);
-                  player.setPreferredBitrate(rate);
-                }}
-                onClearOfflineCache={() => void player.clearOfflineCache()}
-                onOpenEqualizer={() => handleSelectSection('equalizer')}
-                onChangeGithubRepo={player.setGithubRepo}
-                onToggleOtaAutoCheck={() => player.setOtaAutoCheck((v) => !v)}
-                onCheckGitHubUpdates={() => void player.checkGitHubUpdates(false)}
-                onApplyGitHubOta={() => void player.applyGitHubOta()}
-              />
+              <Suspense fallback={<ViewFallback />}>
+                <SettingsView
+                  homeSettings={player.homeSettings}
+                  cacheOptions={player.cacheOptions}
+                  preferredFormat={player.preferredFormat}
+                  preferredBitrate={player.preferredBitrate}
+                  offlineCount={player.offlineTracks.length}
+                  offlineTotalBytes={player.offlineTotalBytes}
+                  otaState={player.otaState}
+                  githubUpdateInfo={player.githubUpdateInfo}
+                  applyingOta={player.applyingOta}
+                  onChangeHomeSettings={player.setHomeSettings}
+                  onChangeCacheOptions={player.setCacheOptions}
+                  onChangeQuality={handleChangeQuality}
+                  onClearOfflineCache={handleClearOfflineCache}
+                  onOpenEqualizer={handleOpenEqualizer}
+                  onApplyUpdate={handleApplyUpdate}
+                />
+              </Suspense>
             )}
 
             {activeSection === 'playlists' && (
@@ -518,7 +625,7 @@ export function App() {
                 <div className="flex lg:hidden items-center gap-2 overflow-x-auto pb-1">
                   <button
                     onClick={() => setSelectedPlaylistId('favorites')}
-                    className={`px-3.5 py-1.5 rounded-full text-xs font-medium whitespace-nowrap shrink-0 ${
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 ${
                       selectedPlaylistId === 'favorites'
                         ? 'bg-white text-zinc-950 font-semibold'
                         : 'bg-white/[0.08] text-zinc-300'
@@ -528,7 +635,7 @@ export function App() {
                   </button>
                   <button
                     onClick={() => setSelectedPlaylistId('offline')}
-                    className={`px-3.5 py-1.5 rounded-full text-xs font-medium whitespace-nowrap shrink-0 ${
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 ${
                       selectedPlaylistId === 'offline'
                         ? 'bg-white text-zinc-950 font-semibold'
                         : 'bg-white/[0.08] text-zinc-300'
@@ -540,7 +647,7 @@ export function App() {
                     <button
                       key={pl.id}
                       onClick={() => setSelectedPlaylistId(pl.id)}
-                      className={`px-3.5 py-1.5 rounded-full text-xs font-medium whitespace-nowrap shrink-0 ${
+                      className={`px-3.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 ${
                         selectedPlaylistId === pl.id
                           ? 'bg-white text-zinc-950 font-semibold'
                           : 'bg-white/[0.08] text-zinc-300'
@@ -584,7 +691,7 @@ export function App() {
                     {selectedPlaylistId && selectedPlaylistId !== 'offline' && playlistTracks.length > 0 && (
                       <>
                         <button
-                          onClick={() => void player.downloadPlaylistOffline(selectedPlaylistId)}
+                          onClick={() => handleDownloadPlaylistOffline(selectedPlaylistId)}
                           className="px-3.5 py-2 rounded-xl bg-white/8 hover:bg-white/14 text-xs font-semibold text-white flex items-center gap-1.5 transition-colors whitespace-nowrap"
                         >
                           <Download className="w-3.5 h-3.5 text-emerald-400" />
@@ -640,18 +747,18 @@ export function App() {
                   }
                   emptySubtitle="Ajoutez des morceaux ou synchronisez vos playlists Plex, Kodi ou Amazon Music."
                   onPlayTrack={player.playTrack}
-                  onTogglePlayPause={() => void player.togglePlayPause()}
+                  onTogglePlayPause={handleTogglePlayPause}
                   onToggleFavorite={player.toggleFavorite}
                   onAddToQueue={player.addToQueue}
                   onAddTrackToPlaylist={player.addTrackToPlaylist}
                   onRemoveFromPlaylist={player.removeTrackFromPlaylist}
                   onDeleteTrack={player.removeTrack}
-                  onDownloadOffline={(tr) => void player.downloadTrackOffline(tr)}
-                  onRemoveOffline={(id) => void player.removeTrackOffline(id)}
-                  onBatchDownloadOffline={(ids) => void player.batchDownloadOffline(ids)}
-                  onBatchRemoveOffline={(ids) => void player.batchRemoveOffline(ids)}
-                  onRelinkFiles={() => relinkInputRef.current?.click()}
-                  onOpenAddSource={() => openProviderSheet()}
+                  onDownloadOffline={handleDownloadOffline}
+                  onRemoveOffline={handleRemoveOffline}
+                  onBatchDownloadOffline={handleBatchDownloadOffline}
+                  onBatchRemoveOffline={handleBatchRemoveOffline}
+                  onRelinkFiles={handleRelinkFiles}
+                  onOpenAddSource={handleOpenAddProviderDefault}
                 />
               </div>
             )}
@@ -669,135 +776,143 @@ export function App() {
         isMuted={player.isMuted}
         shuffle={player.shuffle}
         repeatMode={player.repeatMode}
-        isFavorite={
-          player.currentTrack
-            ? player.favoriteIds.includes(player.currentTrack.id)
-            : false
-        }
+        isFavorite={isCurrentFavorite}
         queueCount={player.queueTracks.length}
         sleepRemainingSec={player.sleepRemainingSec}
         isQueueOpen={isQueueOpen}
-        onOpenNowPlaying={() => setIsNowPlayingOpen(true)}
-        onTogglePlay={() => void player.togglePlayPause()}
+        onOpenNowPlaying={handleOpenNowPlaying}
+        onTogglePlay={handleTogglePlayPause}
         onNext={player.playNext}
         onPrevious={player.playPrevious}
         onSeek={player.seekTo}
         onVolumeChange={player.setVolume}
         onToggleMute={player.toggleMute}
-        onToggleShuffle={() => player.setShuffle((s) => !s)}
+        onToggleShuffle={handleToggleShuffle}
         onCycleRepeat={player.cycleRepeat}
-        onToggleFavorite={() => {
-          if (player.currentTrack) player.toggleFavorite(player.currentTrack.id);
-        }}
-        onToggleQueue={() => setIsQueueOpen((o) => !o)}
+        onToggleFavorite={handleToggleFavoriteCurrent}
+        onToggleQueue={handleToggleQueue}
       />
 
-      <NowPlayingSheet
-        isOpen={isNowPlayingOpen}
-        track={player.currentTrack}
-        isPlaying={player.isPlaying}
-        isBuffering={player.isBuffering}
-        currentTime={player.currentTime}
-        duration={player.duration}
-        volume={player.volume}
-        isMuted={player.isMuted}
-        shuffle={player.shuffle}
-        repeatMode={player.repeatMode}
-        isFavorite={
-          player.currentTrack
-            ? player.favoriteIds.includes(player.currentTrack.id)
-            : false
-        }
-        isDownloading={
-          player.currentTrack ? Boolean(player.downloadingIds[player.currentTrack.id]) : false
-        }
-        playlists={player.playlists}
-        eqBands={player.eqBands}
-        eqEnabled={player.eqEnabled}
-        eqActive={player.eqActive}
-        playbackRate={player.playbackRate}
-        sleepTimerMinutes={player.sleepTimerMinutes}
-        sleepRemainingSec={player.sleepRemainingSec}
-        lyricsAutoScroll={player.lyricsAutoScroll}
-        lyricsScrollSpeed={player.lyricsScrollSpeed}
-        onClose={() => setIsNowPlayingOpen(false)}
-        onTogglePlay={() => void player.togglePlayPause()}
-        onNext={player.playNext}
-        onPrevious={player.playPrevious}
-        onSeek={player.seekTo}
-        onVolumeChange={player.setVolume}
-        onToggleMute={player.toggleMute}
-        onToggleShuffle={() => player.setShuffle((s) => !s)}
-        onCycleRepeat={player.cycleRepeat}
-        onToggleFavorite={() => {
-          if (player.currentTrack) player.toggleFavorite(player.currentTrack.id);
-        }}
-        onDownloadOffline={(tr) => void player.downloadTrackOffline(tr)}
-        onRemoveOffline={(id) => void player.removeTrackOffline(id)}
-        onAddTrackToPlaylist={player.addTrackToPlaylist}
-        onAddToQueue={(id) => player.addToQueue(id, false)}
-        onOpenSection={(sec) => handleSelectSection(sec)}
-        onOpenQueue={() => setIsQueueOpen(true)}
-        onUpdateEqBand={player.updateEqBand}
-        onApplyEqPreset={player.applyEqPreset}
-        onToggleEq={player.toggleEqEnabled}
-        onChangePlaybackRate={player.setPlaybackRate}
-        onSetSleepTimer={player.setSleepTimer}
-        onToggleLyricsAutoScroll={() => player.setLyricsAutoScroll((v) => !v)}
-        onChangeLyricsSpeed={player.setLyricsScrollSpeed}
-        onFetchLyrics={player.fetchTrackLyrics}
-        onSaveLyrics={player.updateTrackLyrics}
-      />
+      {isNowPlayingOpen && (
+        <Suspense fallback={null}>
+          <NowPlayingSheet
+            isOpen={isNowPlayingOpen}
+            track={player.currentTrack}
+            isPlaying={player.isPlaying}
+            isBuffering={player.isBuffering}
+            currentTime={player.currentTime}
+            duration={player.duration}
+            volume={player.volume}
+            isMuted={player.isMuted}
+            shuffle={player.shuffle}
+            repeatMode={player.repeatMode}
+            isFavorite={isCurrentFavorite}
+            isDownloading={
+              player.currentTrack ? Boolean(player.downloadingIds[player.currentTrack.id]) : false
+            }
+            playlists={player.playlists}
+            eqBands={player.eqBands}
+            eqEnabled={player.eqEnabled}
+            eqActive={player.eqActive}
+            playbackRate={player.playbackRate}
+            sleepTimerMinutes={player.sleepTimerMinutes}
+            sleepRemainingSec={player.sleepRemainingSec}
+            lyricsAutoScroll={player.lyricsAutoScroll}
+            lyricsScrollSpeed={player.lyricsScrollSpeed}
+            onClose={handleCloseNowPlaying}
+            onTogglePlay={handleTogglePlayPause}
+            onNext={player.playNext}
+            onPrevious={player.playPrevious}
+            onSeek={player.seekTo}
+            onVolumeChange={player.setVolume}
+            onToggleMute={player.toggleMute}
+            onToggleShuffle={handleToggleShuffle}
+            onCycleRepeat={player.cycleRepeat}
+            onToggleFavorite={handleToggleFavoriteCurrent}
+            onDownloadOffline={handleDownloadOffline}
+            onRemoveOffline={handleRemoveOffline}
+            onAddTrackToPlaylist={player.addTrackToPlaylist}
+            onAddToQueue={(id) => player.addToQueue(id, false)}
+            onOpenSection={(sec) => handleSelectSection(sec)}
+            onOpenQueue={handleOpenQueue}
+            onUpdateEqBand={player.updateEqBand}
+            onApplyEqPreset={player.applyEqPreset}
+            onToggleEq={player.toggleEqEnabled}
+            onChangePlaybackRate={player.setPlaybackRate}
+            onSetSleepTimer={player.setSleepTimer}
+            onToggleLyricsAutoScroll={() => player.setLyricsAutoScroll((v) => !v)}
+            onChangeLyricsSpeed={player.setLyricsScrollSpeed}
+            onFetchLyrics={player.fetchTrackLyrics}
+            onSaveLyrics={player.updateTrackLyrics}
+          />
+        </Suspense>
+      )}
 
-      <AddProviderSheet
-        isOpen={isProviderSheetOpen}
-        initialProvider={initialProvider}
-        preferredFormat={player.preferredFormat}
-        preferredBitrate={player.preferredBitrate}
-        onClose={() => setIsProviderSheetOpen(false)}
-        onImportFiles={player.importLocalFiles}
-        onAddRemoteUrl={player.addRemoteUrlTrack}
-        onServerSynced={player.registerSyncedServer}
-        onJumpToRadio={() => handleSelectSection('radio')}
-      />
+      {isProviderSheetOpen && (
+        <Suspense fallback={null}>
+          <AddProviderSheet
+            isOpen={isProviderSheetOpen}
+            initialProvider={initialProvider}
+            preferredFormat={player.preferredFormat}
+            preferredBitrate={player.preferredBitrate}
+            onClose={() => setIsProviderSheetOpen(false)}
+            onImportFiles={player.importLocalFiles}
+            onAddRemoteUrl={player.addRemoteUrlTrack}
+            onServerSynced={player.registerSyncedServer}
+            onJumpToRadio={() => handleSelectSection('radio')}
+          />
+        </Suspense>
+      )}
 
-      <PlaylistModal
-        isOpen={isPlaylistModalOpen}
-        onClose={() => setIsPlaylistModalOpen(false)}
-        onCreate={(name, desc) => {
-          const created = player.createPlaylist(name, desc);
-          if (created) {
-            handleSelectSection('playlists', created.id);
-          }
-        }}
-      />
+      {isPlaylistModalOpen && (
+        <Suspense fallback={null}>
+          <PlaylistModal
+            isOpen={isPlaylistModalOpen}
+            onClose={() => setIsPlaylistModalOpen(false)}
+            onCreate={(name, desc) => {
+              const created = player.createPlaylist(name, desc);
+              if (created) {
+                handleSelectSection('playlists', created.id);
+              }
+            }}
+          />
+        </Suspense>
+      )}
 
-      <PlaylistTransferModal
-        isOpen={transferModalOpen}
-        initialTab={transferModalTab}
-        playlists={player.playlists}
-        selectedPlaylistId={selectedPlaylistId}
-        tracks={player.tracks}
-        favoriteIds={player.favoriteIds}
-        servers={player.servers}
-        onClose={() => setTransferModalOpen(false)}
-        onPushToServer={player.pushPlaylistToConnectedServer}
-        onDownloadExport={player.exportPlaylistAsFile}
-        onImportPlaylistFile={player.importPlaylistFile}
-        onImportPlaylistText={player.importPlaylistContent}
-        onOpenConnectServer={() => openProviderSheet()}
-      />
+      {transferModalOpen && (
+        <Suspense fallback={null}>
+          <PlaylistTransferModal
+            isOpen={transferModalOpen}
+            initialTab={transferModalTab}
+            playlists={player.playlists}
+            selectedPlaylistId={selectedPlaylistId}
+            tracks={player.tracks}
+            favoriteIds={player.favoriteIds}
+            servers={player.servers}
+            onClose={() => setTransferModalOpen(false)}
+            onPushToServer={player.pushPlaylistToConnectedServer}
+            onDownloadExport={player.exportPlaylistAsFile}
+            onImportPlaylistFile={player.importPlaylistFile}
+            onImportPlaylistText={player.importPlaylistContent}
+            onOpenConnectServer={handleOpenAddProviderDefault}
+          />
+        </Suspense>
+      )}
 
-      <QueueDrawer
-        isOpen={isQueueOpen}
-        currentTrack={player.currentTrack}
-        queueTracks={player.queueTracks}
-        recentTracks={player.recentTracks}
-        onClose={() => setIsQueueOpen(false)}
-        onPlayTrack={(track) => player.playTrack(track)}
-        onRemoveFromQueue={player.removeFromQueue}
-        onClearQueue={player.clearQueue}
-      />
+      {isQueueOpen && (
+        <Suspense fallback={null}>
+          <QueueDrawer
+            isOpen={isQueueOpen}
+            currentTrack={player.currentTrack}
+            queueTracks={player.queueTracks}
+            recentTracks={player.recentTracks}
+            onClose={handleCloseQueue}
+            onPlayTrack={(track) => player.playTrack(track)}
+            onRemoveFromQueue={player.removeFromQueue}
+            onClearQueue={player.clearQueue}
+          />
+        </Suspense>
+      )}
 
       {player.toasts.length > 0 && (
         <div

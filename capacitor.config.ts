@@ -14,6 +14,7 @@ const config = {
     ],
   },
   android: {
+    backgroundColor: '#090A0D',
     allowMixedContent: true,
     captureInput: true,
     webContentsDebuggingEnabled: false,

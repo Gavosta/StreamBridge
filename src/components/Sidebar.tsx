@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import {
   CheckCircle2,
   Heart,
@@ -22,11 +23,28 @@ interface SidebarProps {
   offlineCount: number;
   totalTracks: number;
   onSelectSection: (section: NavSection, playlistId?: string | null) => void;
-  onOpenAddSource: () => void;
   onOpenCreatePlaylist: () => void;
 }
 
-export function Sidebar({
+const DESKTOP_NAV: { id: NavSection; label: string; icon: typeof Home }[] = [
+  { id: 'home', label: 'Accueil', icon: Home },
+  { id: 'search', label: 'Rechercher', icon: Search },
+  { id: 'library', label: 'Bibliothèque', icon: Library },
+  { id: 'servers', label: 'Serveurs', icon: Server },
+  { id: 'radio', label: 'Radio Live', icon: Radio },
+  { id: 'equalizer', label: 'Égaliseur', icon: SlidersHorizontal },
+  { id: 'settings', label: 'Paramètres', icon: Settings },
+];
+
+const MOBILE_TABS: { id: NavSection; label: string; icon: typeof Home }[] = [
+  { id: 'home', label: 'Accueil', icon: Home },
+  { id: 'search', label: 'Chercher', icon: Search },
+  { id: 'library', label: 'Biblio', icon: Library },
+  { id: 'radio', label: 'Radio', icon: Radio },
+  { id: 'servers', label: 'Serveurs', icon: Server },
+];
+
+export const Sidebar = memo(function Sidebar({
   activeSection,
   selectedPlaylistId,
   playlists,
@@ -34,40 +52,22 @@ export function Sidebar({
   offlineCount,
   totalTracks,
   onSelectSection,
-  onOpenAddSource,
   onOpenCreatePlaylist,
 }: SidebarProps) {
-  const desktopNav: { id: NavSection; label: string; icon: typeof Home }[] = [
-    { id: 'home', label: 'Accueil', icon: Home },
-    { id: 'search', label: 'Rechercher', icon: Search },
-    { id: 'library', label: 'Bibliothèque', icon: Library },
-    { id: 'servers', label: 'Serveurs', icon: Server },
-    { id: 'radio', label: 'Radio Live', icon: Radio },
-    { id: 'equalizer', label: 'Égaliseur', icon: SlidersHorizontal },
-    { id: 'settings', label: 'Paramètres', icon: Settings },
-  ];
-
-  const mobileTabs: { id: NavSection; label: string; icon: typeof Home }[] = [
-    { id: 'home', label: 'Accueil', icon: Home },
-    { id: 'search', label: 'Rechercher', icon: Search },
-    { id: 'library', label: 'Bibliothèque', icon: Library },
-    { id: 'servers', label: 'Serveurs', icon: Server },
-  ];
-
   return (
     <>
       {/* Desktop Left Rail */}
-      <aside className="hidden lg:flex flex-col w-64 shrink-0 border-r border-white/8 bg-[#0E1116] h-full select-none">
-        <div className="px-6 pt-6 pb-5 flex items-center gap-3 border-b border-white/6">
-          <BrandIcon className="w-9 h-9 rounded-xl shadow-md" />
-          <span className="font-display text-lg font-semibold tracking-tight text-zinc-100 whitespace-nowrap">
+      <aside className="hidden lg:flex flex-col w-60 shrink-0 border-r border-white/8 bg-[#0D1015] h-full select-none">
+        <div className="px-5 h-16 flex items-center gap-3 border-b border-white/6 shrink-0">
+          <BrandIcon className="w-8 h-8 rounded-xl shadow-md" />
+          <span className="font-display text-base font-bold tracking-tight text-zinc-100 whitespace-nowrap">
             StreamBridge
           </span>
         </div>
 
-        <div className="p-4 flex-1 overflow-y-auto space-y-5">
-          <nav aria-label="Navigation principale" className="space-y-1">
-            {desktopNav.map((item) => {
+        <div className="p-3.5 flex-1 overflow-y-auto space-y-5">
+          <nav aria-label="Navigation principale" className="space-y-0.5">
+            {DESKTOP_NAV.map((item) => {
               const Icon = item.icon;
               const isActive = activeSection === item.id && !selectedPlaylistId;
               return (
@@ -77,7 +77,7 @@ export function Sidebar({
                   className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-medium transition-colors whitespace-nowrap ${
                     isActive
                       ? 'bg-amber-500/12 text-amber-400'
-                      : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/4'
+                      : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.04]'
                   }`}
                 >
                   <span className="flex items-center gap-3">
@@ -93,12 +93,14 @@ export function Sidebar({
               );
             })}
 
+            <div className="my-2 border-t border-white/6" />
+
             <button
               onClick={() => onSelectSection('playlists', 'favorites')}
               className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-medium transition-colors whitespace-nowrap ${
                 activeSection === 'playlists' && selectedPlaylistId === 'favorites'
                   ? 'bg-amber-500/12 text-amber-400'
-                  : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/4'
+                  : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.04]'
               }`}
             >
               <span className="flex items-center gap-3">
@@ -115,7 +117,7 @@ export function Sidebar({
               className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-medium transition-colors whitespace-nowrap ${
                 activeSection === 'playlists' && selectedPlaylistId === 'offline'
                   ? 'bg-emerald-500/12 text-emerald-400'
-                  : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/4'
+                  : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.04]'
               }`}
             >
               <span className="flex items-center gap-3">
@@ -129,63 +131,70 @@ export function Sidebar({
           </nav>
 
           <div className="pt-2 border-t border-white/6">
-            <div className="flex items-center justify-between px-3 mb-2">
+            <div className="flex items-center justify-between px-3 mb-1.5">
               <span className="text-xs font-medium text-zinc-500">Playlists</span>
               <button
                 onClick={onOpenCreatePlaylist}
                 aria-label="Créer une playlist"
+                title="Créer une playlist"
                 className="p-1.5 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-white/6 transition-colors"
               >
                 <Plus className="w-3.5 h-3.5" />
               </button>
             </div>
 
-            <div className="space-y-1">
-              {playlists.map((pl) => {
-                const isActive =
-                  activeSection === 'playlists' && selectedPlaylistId === pl.id;
-                return (
-                  <button
-                    key={pl.id}
-                    onClick={() => onSelectSection('playlists', pl.id)}
-                    className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-sm transition-colors ${
-                      isActive
-                        ? 'bg-white/8 text-zinc-100 font-medium'
-                        : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/4'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2.5 min-w-0">
-                      <ListMusic className="w-3.5 h-3.5 shrink-0 text-zinc-500" />
-                      <span className="truncate">{pl.name}</span>
-                    </span>
-                    <span className="font-mono-tabular text-xs text-zinc-600 ml-2 shrink-0">
-                      {pl.trackIds.length}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+            {playlists.length === 0 ? (
+              <button
+                onClick={onOpenCreatePlaylist}
+                className="w-full px-3 py-2 rounded-xl text-xs text-zinc-500 hover:text-zinc-300 hover:bg-white/[0.03] text-left transition-colors"
+              >
+                + Nouvelle playlist
+              </button>
+            ) : (
+              <div className="space-y-0.5">
+                {playlists.map((pl) => {
+                  const isActive =
+                    activeSection === 'playlists' && selectedPlaylistId === pl.id;
+                  return (
+                    <button
+                      key={pl.id}
+                      onClick={() => onSelectSection('playlists', pl.id)}
+                      className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-sm transition-colors ${
+                        isActive
+                          ? 'bg-white/8 text-zinc-100 font-medium'
+                          : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.04]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <ListMusic className="w-3.5 h-3.5 shrink-0 text-zinc-500" />
+                        <span className="truncate">{pl.name}</span>
+                      </span>
+                      <span className="font-mono-tabular text-xs text-zinc-600 ml-2 shrink-0">
+                        {pl.trackIds.length}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
 
-        <div className="p-4 border-t border-white/6">
-          <button
-            onClick={onOpenAddSource}
-            className="w-full py-2.5 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold text-sm flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
-          >
-            <Plus className="w-4 h-4 shrink-0" />
-            <span>Ajouter un fournisseur</span>
-          </button>
+        <div className="px-5 py-3.5 border-t border-white/6 text-xs text-zinc-500 flex items-center justify-between">
+          <span>{totalTracks} titre{totalTracks > 1 ? 's' : ''}</span>
+          <span className="text-emerald-400/90 font-mono-tabular">
+            {offlineCount} hors ligne
+          </span>
         </div>
       </aside>
 
-      {/* Mobile Bottom Navigation (compact 52px matching Photo 2) */}
+      {/* Mobile Bottom Navigation */}
       <nav
         aria-label="Navigation mobile"
         style={{ paddingBottom: 'var(--safe-bottom)' }}
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 min-h-[52px] bg-[#090A0D]/95 backdrop-blur-lg border-t border-white/8 grid grid-cols-4 items-center px-2"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 min-h-[54px] bg-[#090A0D]/95 backdrop-blur-lg border-t border-white/8 grid grid-cols-5 items-center px-1"
       >
-        {mobileTabs.map((item) => {
+        {MOBILE_TABS.map((item) => {
           const Icon = item.icon;
           const isActive =
             activeSection === item.id ||
@@ -208,4 +217,4 @@ export function Sidebar({
       </nav>
     </>
   );
-}
+});

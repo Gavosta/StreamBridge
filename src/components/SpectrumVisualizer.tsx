@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { memo, useEffect, useRef } from 'react';
 import { audioEngine } from '../services/audioEngine';
 
 interface SpectrumVisualizerProps {
@@ -9,7 +9,7 @@ interface SpectrumVisualizerProps {
   className?: string;
 }
 
-export function SpectrumVisualizer({
+export const SpectrumVisualizer = memo(function SpectrumVisualizer({
   isPlaying,
   eqActive,
   height = 56,
@@ -24,13 +24,17 @@ export function SpectrumVisualizer({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
     const bufferLength = audioEngine.getAnalyserBinCount();
     const dataArray = new Uint8Array(new ArrayBuffer(bufferLength));
     let rafId = 0;
     let phase = 0;
 
-    const render = () => {
-      const dpr = window.devicePixelRatio || 1;
+    const drawFrame = (animate: boolean) => {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const rect = canvas.getBoundingClientRect();
       const targetW = Math.max(100, Math.floor(rect.width * dpr));
       const targetH = Math.max(24, Math.floor(height * dpr));
@@ -41,11 +45,12 @@ export function SpectrumVisualizer({
 
       ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-      const hasRealSignal = isPlaying && eqActive && audioEngine.getFrequencyData(dataArray);
+      const hasRealSignal =
+        isPlaying && eqActive && audioEngine.getFrequencyData(dataArray);
       const gap = 3 * dpr;
       const barWidth = Math.max(2 * dpr, (canvas.width - gap * (barCount - 1)) / barCount);
 
-      phase += 0.055;
+      if (animate) phase += 0.055;
 
       for (let i = 0; i < barCount; i++) {
         let magnitude = 0.06;
@@ -56,11 +61,12 @@ export function SpectrumVisualizer({
             Math.floor((i / barCount) * (bufferLength * 0.72))
           );
           magnitude = Math.max(0.06, dataArray[binIndex] / 255);
-        } else if (isPlaying) {
-          // Subtle harmonic motion for non-CORS remote streams
+        } else if (isPlaying && !prefersReducedMotion) {
           const wave1 = Math.sin(phase + i * 0.28) * 0.24;
           const wave2 = Math.cos(phase * 1.4 - i * 0.19) * 0.18;
           magnitude = Math.max(0.12, Math.min(0.85, 0.42 + wave1 + wave2));
+        } else if (isPlaying) {
+          magnitude = 0.32;
         }
 
         const barH = Math.max(3 * dpr, magnitude * (canvas.height - 4 * dpr));
@@ -75,11 +81,21 @@ export function SpectrumVisualizer({
         ctx.roundRect(x, y, barWidth, barH, 2 * dpr);
         ctx.fill();
       }
-
-      rafId = requestAnimationFrame(render);
     };
 
-    rafId = requestAnimationFrame(render);
+    if (!isPlaying || prefersReducedMotion) {
+      drawFrame(false);
+      return;
+    }
+
+    const loop = () => {
+      if (!document.hidden) {
+        drawFrame(true);
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+
+    rafId = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(rafId);
   }, [isPlaying, eqActive, height, barCount]);
 
@@ -91,4 +107,4 @@ export function SpectrumVisualizer({
       aria-hidden="true"
     />
   );
-}
+});

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import { Calendar, Disc3, Play, Search, X } from 'lucide-react';
 import { AudioSourceType, NavSection, Playlist, Track } from '../types/audio';
 import { TrackArtwork } from './TrackArtwork';
@@ -87,7 +87,7 @@ const BROWSE_CATEGORIES: BrowseCategory[] = [
   },
 ];
 
-export function SearchView({
+export const SearchView = memo(function SearchView({
   tracks,
   playlists,
   favoriteIds,
@@ -387,4 +387,4 @@ export function SearchView({
       )}
     </div>
   );
-}
+});

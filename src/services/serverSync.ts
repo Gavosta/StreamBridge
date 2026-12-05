@@ -36,7 +36,12 @@ async function tryBackendJson<T = Record<string, unknown>>(
     if (!ct.includes('application/json')) {
       return { available: false, ok: false };
     }
-    const data = (await res.json()) as T & { error?: string };
+    const text = await res.text();
+    const trimmed = text.trim();
+    if (!trimmed || trimmed.startsWith('<')) {
+      return { available: false, ok: false };
+    }
+    const data = JSON.parse(trimmed) as T & { error?: string };
     return {
       available: true,
       ok: res.ok,

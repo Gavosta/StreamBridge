@@ -8,13 +8,19 @@ function detectAndroidShell() {
   const win = window as unknown as {
     Capacitor?: { isNativePlatform?: () => boolean; getPlatform?: () => string };
   };
+  const ua = navigator.userAgent || '';
   const isCapacitorAndroid =
-    Boolean(win.Capacitor?.isNativePlatform?.()) &&
-    win.Capacitor?.getPlatform?.() === 'android';
+    Boolean(win.Capacitor) &&
+    (win.Capacitor?.getPlatform?.() === 'android' ||
+      Boolean(win.Capacitor?.isNativePlatform?.() && /Android/i.test(ua)));
   const isAndroidWebView =
-    /Android/i.test(navigator.userAgent) &&
-    (window.location.hostname === 'localhost' ||
+    /Android/i.test(ua) &&
+    (/; wv\)/i.test(ua) ||
+      window.location.hostname === 'localhost' ||
+      window.location.hostname === '127.0.0.1' ||
       window.location.protocol === 'capacitor:' ||
+      window.location.protocol === 'file:' ||
+      document.referrer.startsWith('android-app://') ||
       window.matchMedia('(display-mode: standalone)').matches);
 
   if (isCapacitorAndroid || isAndroidWebView) {
@@ -23,6 +29,10 @@ function detectAndroidShell() {
 }
 
 detectAndroidShell();
+if (typeof window !== 'undefined') {
+  window.addEventListener('DOMContentLoaded', detectAndroidShell, { once: true });
+  setTimeout(detectAndroidShell, 250);
+}
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

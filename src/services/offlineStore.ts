@@ -275,8 +275,11 @@ export async function lookupOnlineLyrics(title: string, artist: string): Promise
     );
     const ct = (res.headers.get('content-type') || '').toLowerCase();
     if (res.ok && ct.includes('application/json')) {
-      const data = (await res.json()) as { lyrics?: string | null };
-      return data.lyrics || null;
+      const text = (await res.text()).trim();
+      if (text && !text.startsWith('<')) {
+        const data = JSON.parse(text) as { lyrics?: string | null };
+        return data.lyrics || null;
+      }
     }
   } catch {
     // Fall back to direct LRCLIB lookup (Android APK / static mode)
@@ -288,7 +291,9 @@ export async function lookupOnlineLyrics(title: string, artist: string): Promise
     if (artist) url.searchParams.set('artist_name', artist);
     const directRes = await fetch(url.toString());
     if (!directRes.ok) return null;
-    const data = (await directRes.json()) as {
+    const text = (await directRes.text()).trim();
+    if (!text || text.startsWith('<')) return null;
+    const data = JSON.parse(text) as {
       syncedLyrics?: string | null;
       plainLyrics?: string | null;
     };

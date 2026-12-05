@@ -13,9 +13,17 @@ declare global {
   }
 }
 
-async function isJsonResponse(res: Response): Promise<boolean> {
-  const ct = (res.headers.get('content-type') || '').toLowerCase();
-  return ct.includes('application/json');
+async function parseJsonSafe<T>(res: Response): Promise<T | null> {
+  try {
+    const text = await res.text();
+    const trimmed = text.trim();
+    if (!trimmed || trimmed.startsWith('<')) {
+      return null;
+    }
+    return JSON.parse(trimmed) as T;
+  } catch {
+    return null;
+  }
 }
 
 async function fetchDirectGitHubUpdates(cleanRepo: string): Promise<GitHubUpdateInfo> {
@@ -24,10 +32,10 @@ async function fetchDirectGitHubUpdates(cleanRepo: string): Promise<GitHubUpdate
 
   try {
     const manifestRes = await fetch('/ota-manifest.json', { cache: 'no-store' });
-    if (manifestRes.ok && (await isJsonResponse(manifestRes))) {
-      const m = (await manifestRes.json()) as { version?: string; buildId?: string };
-      if (m.version) currentVersion = m.version;
-      if (m.buildId) currentBuildId = m.buildId;
+    if (manifestRes.ok) {
+      const m = await parseJsonSafe<{ version?: string; buildId?: string }>(manifestRes);
+      if (m?.version) currentVersion = m.version;
+      if (m?.buildId) currentBuildId = m.buildId;
     }
   } catch {
     // Ignore local manifest errors
@@ -53,14 +61,15 @@ async function fetchDirectGitHubUpdates(cleanRepo: string): Promise<GitHubUpdate
 
   let rel: GitHubReleasePayload | null = null;
   if (releaseRes.ok) {
-    rel = (await releaseRes.json()) as GitHubReleasePayload;
-  } else {
+    rel = await parseJsonSafe<GitHubReleasePayload>(releaseRes);
+  }
+  if (!rel) {
     const listRes = await fetch(`https://api.github.com/repos/${cleanRepo}/releases?per_page=1`, {
       headers: ghHeaders,
     });
     if (listRes.ok) {
-      const list = (await listRes.json()) as GitHubReleasePayload[];
-      rel = list[0] || null;
+      const list = await parseJsonSafe<GitHubReleasePayload[]>(listRes);
+      rel = list?.[0] || null;
     }
   }
 
@@ -105,18 +114,20 @@ async function fetchDirectGitHubUpdates(cleanRepo: string): Promise<GitHubUpdate
 
   let latestCommit: GitHubUpdateInfo['latestCommit'] = null;
   if (effectiveCommitRes.ok) {
-    const c = (await effectiveCommitRes.json()) as {
+    const c = await parseJsonSafe<{
       sha: string;
       html_url: string;
       commit?: { message?: string; author?: { date?: string } };
-    };
-    latestCommit = {
-      sha: c.sha,
-      shortSha: c.sha.slice(0, 7),
-      message: (c.commit?.message || '').split('\n')[0],
-      date: c.commit?.author?.date || '',
-      htmlUrl: c.html_url,
-    };
+    }>(effectiveCommitRes);
+    if (c?.sha) {
+      latestCommit = {
+        sha: c.sha,
+        shortSha: c.sha.slice(0, 7),
+        message: (c.commit?.message || '').split('\n')[0],
+        date: c.commit?.author?.date || '',
+        htmlUrl: c.html_url,
+      };
+    }
   }
 
   const normalizedRemoteTag = latestRelease?.tagName?.replace(/^v/i, '') || '';
@@ -138,21 +149,26 @@ async function fetchDirectGitHubUpdates(cleanRepo: string): Promise<GitHubUpdate
 export async function fetchGitHubUpdates(repo = 'Gavosta/StreamBridge'): Promise<GitHubUpdateInfo> {
   const cleanRepo = repo.trim() || 'Gavosta/StreamBridge';
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(cleanRepo)) {
-    throw new Error('Format du dépôt GitHub invalide (ex: Gavosta/StreamBridge).');
+    throw new Error('Dépôt de mise à jour invalide.');
   }
 
   try {
     const res = await fetch(`/api/github/updates?repo=${encodeURIComponent(cleanRepo)}`);
-    if (await isJsonResponse(res)) {
-      const data = await res.json();
+    const data = await parseJsonSafe<GitHubUpdateInfo & { error?: string }>(res);
+    if (data) {
       if (!res.ok) {
-        throw new Error(data.error || 'Impossible de vérifier les mises à jour GitHub.');
+        throw new Error(data.error || 'Impossible de vérifier les mises à jour.');
       }
-      return data as GitHubUpdateInfo;
+      return data;
     }
   } catch (err) {
-    // Only rethrow explicit backend API errors; fall through to direct GitHub API if backend isn't running (e.g. Android APK)
-    if (err instanceof Error && !err.message.includes('JSON') && !err.message.includes('Failed to fetch')) {
+    // Only rethrow explicit backend API errors; fall through to direct GitHub API if backend isn't running
+    if (
+      err instanceof Error &&
+      !err.message.includes('JSON') &&
+      !err.message.includes('Unexpected token') &&
+      !err.message.includes('Failed to fetch')
+    ) {
       throw err;
     }
   }
@@ -185,7 +201,7 @@ export async function applyInAppOtaUpdate(
         lastSyncedAt: Date.now(),
       },
       reloaded: true,
-      message: `Mise à jour v${nextVersion} appliquée directement sur l’application Windows.`,
+      message: `Mise à jour v${nextVersion} appliquée automatiquement.`,
     };
   }
 
@@ -202,7 +218,7 @@ export async function applyInAppOtaUpdate(
         swUpdated = true;
       }
     } catch {
-      // Service worker optional in dev
+      // Service worker optional
     }
   }
 
@@ -219,7 +235,6 @@ export async function applyInAppOtaUpdate(
     }
   }
 
-  // Verify live manifest from backend or static dist
   try {
     await fetch('/ota-manifest.json', { cache: 'no-store' });
   } catch {
@@ -234,7 +249,7 @@ export async function applyInAppOtaUpdate(
     },
     reloaded: false,
     message: swUpdated
-      ? `Application synchronisée avec GitHub (${info.latestCommit?.shortSha || nextVersion}) sans re-télécharger l’APK ou le .exe.`
-      : `Synchronisation GitHub réussie (${info.latestCommit?.shortSha || nextVersion}). Vos données et caches hors ligne sont conservés.`,
+      ? `Application mise à jour (v${nextVersion}).`
+      : `Application à jour (v${nextVersion}).`,
   };
 }

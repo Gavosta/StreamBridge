@@ -1,19 +1,20 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
-@layer base {
-  :root {
-    --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
-    --font-sans: 'DM Sans', system-ui, -apple-system, sans-serif;
-    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
-    --safe-top: env(safe-area-inset-top, 0px);
-    --safe-bottom: env(safe-area-inset-bottom, 0px);
-  }
+:root {
+  --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  --font-sans: 'DM Sans', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+}
 
-  html.is-android-shell {
-    --safe-top: max(env(safe-area-inset-top, 0px), 40px);
-    --safe-bottom: max(env(safe-area-inset-bottom, 0px), 12px);
-  }
+html.is-android-shell {
+  --safe-top: max(env(safe-area-inset-top, 0px), 50px);
+  --safe-bottom: max(env(safe-area-inset-bottom, 0px), 16px);
+}
+
+@layer base {
 
   body {
     font-family: var(--font-sans);

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Clock,
@@ -21,7 +21,7 @@ import {
   ServerConnection,
   Track,
 } from '../types/audio';
-import { formatFileSize, formatSourceLabel, getTimeGreeting } from '../utils/formatters';
+import { formatFileSize, formatSourceLabel } from '../utils/formatters';
 import { BrandIcon } from './BrandIcon';
 import { PWAInstallButton } from './PWAControls';
 import { TrackArtwork } from './TrackArtwork';
@@ -78,7 +78,7 @@ const GENRE_GRADIENTS = [
   'from-[#9A2D55] via-[#C23B58] to-[#E15B64]',
 ];
 
-export function HomeView({
+export const HomeView = memo(function HomeView({
   tracks,
   playlists,
   servers,
@@ -112,13 +112,23 @@ export function HomeView({
   const [filter, setFilter] = useState<HomeFilter>('all');
   const [showQualityMenu, setShowQualityMenu] = useState(false);
 
-  const filteredTracks = tracks.filter((t) => {
-    if (filter === 'music') return !t.isLive;
-    if (filter === 'offline') return Boolean(t.isOffline);
-    if (filter === 'servers') return ['plex', 'kodi', 'amazon', 'subsonic'].includes(t.sourceType);
-    if (filter === 'radio') return t.sourceType === 'radio';
-    return true;
-  });
+  const tracksById = useMemo(
+    () => new Map(tracks.map((t) => [t.id, t])),
+    [tracks]
+  );
+
+  const filteredTracks = useMemo(
+    () =>
+      tracks.filter((t) => {
+        if (filter === 'music') return !t.isLive;
+        if (filter === 'offline') return Boolean(t.isOffline);
+        if (filter === 'servers')
+          return ['plex', 'kodi', 'amazon', 'subsonic'].includes(t.sourceType);
+        if (filter === 'radio') return t.sourceType === 'radio';
+        return true;
+      }),
+    [tracks, filter]
+  );
 
   const genreSummaries = useMemo(() => {
     const map = new Map<string, number>();
@@ -137,14 +147,6 @@ export function HomeView({
       }));
   }, [tracks]);
 
-  const quickPlaylists = playlists.slice(0, 6);
-
-  const getPlaylistCover = (pl: Playlist) => {
-    if (pl.artworkUrl) return pl.artworkUrl;
-    const firstTrack = tracks.find((t) => pl.trackIds.includes(t.id) && t.artworkUrl);
-    return firstTrack?.artworkUrl;
-  };
-
   const nothingVisible =
     !homeSettings.showQuickTiles &&
     !homeSettings.showRecentlyPlayed &&
@@ -154,19 +156,20 @@ export function HomeView({
     !homeSettings.showLibrary;
 
   return (
-    <div className="space-y-6">
-      {/* Greeting + Top Actions */}
+    <div className="space-y-7">
+      {/* Streamlined Top Header */}
       <div className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
-          <BrandIcon className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl shadow-lg" />
+          <BrandIcon className="lg:hidden w-10 h-10 rounded-xl shadow-lg" />
           <div className="min-w-0">
             <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
-              {getTimeGreeting()}
+              StreamBridge
             </h1>
             <p className="text-xs text-zinc-400 mt-0.5 truncate">
               {servers.length > 0
-                ? `${servers.length} serveur${servers.length > 1 ? 's' : ''} connecté${servers.length > 1 ? 's' : ''} · `
+                ? `${servers.length} serveur${servers.length > 1 ? 's' : ''} · `
                 : ''}
+              {tracks.length} titre{tracks.length > 1 ? 's' : ''} ·{' '}
               {offlineTracks.length} hors ligne
               {offlineTotalBytes > 0 ? ` (${formatFileSize(offlineTotalBytes)})` : ''}
             </p>
@@ -178,7 +181,7 @@ export function HomeView({
 
           <button
             onClick={() => setShowQualityMenu((v) => !v)}
-            className="hidden sm:flex min-h-[38px] px-3 py-1.5 rounded-full bg-white/[0.08] hover:bg-white/[0.14] text-zinc-100 text-xs font-medium items-center gap-1.5 transition-colors whitespace-nowrap"
+            className="hidden sm:flex min-h-[38px] px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/8 text-zinc-100 text-xs font-medium items-center gap-1.5 transition-colors whitespace-nowrap"
           >
             <SlidersHorizontal className="w-3.5 h-3.5 text-amber-400" />
             <span className="font-mono-tabular">
@@ -186,20 +189,21 @@ export function HomeView({
             </span>
           </button>
 
+          {/* Mobile-only quick controls (desktop already has Sidebar + Header CTA) */}
           <button
             onClick={() => onSelectSection('equalizer')}
             aria-label="Ouvrir l'égaliseur"
             title="Égaliseur"
-            className="min-h-[38px] min-w-[38px] rounded-full bg-white/[0.08] hover:bg-white/[0.14] text-zinc-200 flex items-center justify-center transition-colors"
+            className="lg:hidden min-h-[38px] min-w-[38px] rounded-xl bg-white/[0.07] hover:bg-white/[0.12] text-zinc-200 flex items-center justify-center transition-colors"
           >
             <SlidersHorizontal className="w-4 h-4 text-amber-400" />
           </button>
 
           <button
             onClick={() => onSelectSection('settings')}
-            aria-label="Paramètres d'affichage"
+            aria-label="Paramètres"
             title="Paramètres"
-            className="min-h-[38px] min-w-[38px] rounded-full bg-white/[0.08] hover:bg-white/[0.14] text-zinc-200 flex items-center justify-center transition-colors"
+            className="lg:hidden min-h-[38px] min-w-[38px] rounded-xl bg-white/[0.07] hover:bg-white/[0.12] text-zinc-200 flex items-center justify-center transition-colors"
           >
             <Settings className="w-4 h-4" />
           </button>
@@ -207,7 +211,7 @@ export function HomeView({
           <button
             onClick={onOpenAddProvider}
             aria-label="Ajouter un fournisseur"
-            className="min-h-[38px] min-w-[38px] sm:px-3.5 rounded-full bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+            className="lg:hidden min-h-[38px] min-w-[38px] sm:px-3.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
           >
             <Plus className="w-4 h-4 stroke-[2.5]" />
             <span className="hidden sm:inline">Connecter</span>
@@ -259,18 +263,18 @@ export function HomeView({
         </div>
       </div>
 
-      {/* Filter Pills Row */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-1">
+      {/* Segmented Filter Bar */}
+      <div className="inline-flex max-w-full items-center gap-1 p-1 rounded-xl bg-white/[0.04] border border-white/8 overflow-x-auto">
         {HOME_FILTERS.map((item) => {
           const active = filter === item.id;
           return (
             <button
               key={item.id}
               onClick={() => setFilter(item.id)}
-              className={`min-h-[36px] px-4 py-1.5 rounded-full text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
+              className={`min-h-[34px] px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
                 active
-                  ? 'bg-white text-zinc-950 font-semibold'
-                  : 'bg-white/[0.08] text-zinc-200 hover:bg-white/[0.14]'
+                  ? 'bg-white text-zinc-950 font-semibold shadow-sm'
+                  : 'text-zinc-300 hover:text-white hover:bg-white/[0.06]'
               }`}
             >
               {item.label}
@@ -293,15 +297,15 @@ export function HomeView({
         </div>
       )}
 
-      {/* 2-Column Compact Quick-Access Tiles */}
+      {/* 4 Unified Quick-Access Shortcuts (no playlist duplication) */}
       {filter === 'all' && homeSettings.showQuickTiles && (
-        <section className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+        <section className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           <button
             onClick={() => onSelectSection('playlists', 'favorites')}
-            className="h-14 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] overflow-hidden flex items-center gap-3 text-left transition-colors group"
+            className="h-14 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/6 overflow-hidden flex items-center gap-3 text-left transition-colors"
           >
-            <div className="w-14 h-14 shrink-0 bg-gradient-to-br from-indigo-600 via-violet-500 to-sky-300 flex items-center justify-center">
-              <Heart className="w-6 h-6 text-white fill-white" />
+            <div className="w-14 h-14 shrink-0 bg-gradient-to-br from-indigo-600 via-violet-500 to-sky-400 flex items-center justify-center">
+              <Heart className="w-5 h-5 text-white fill-white" />
             </div>
             <div className="min-w-0 pr-2.5">
               <div className="text-xs sm:text-sm font-semibold text-white truncate">
@@ -315,10 +319,10 @@ export function HomeView({
 
           <button
             onClick={() => setFilter('offline')}
-            className="h-14 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] overflow-hidden flex items-center gap-3 text-left transition-colors group"
+            className="h-14 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/6 overflow-hidden flex items-center gap-3 text-left transition-colors"
           >
             <div className="w-14 h-14 shrink-0 bg-gradient-to-br from-emerald-600 to-teal-400 flex items-center justify-center">
-              <CheckCircle2 className="w-6 h-6 text-white" />
+              <CheckCircle2 className="w-5 h-5 text-white" />
             </div>
             <div className="min-w-0 pr-2.5">
               <div className="text-xs sm:text-sm font-semibold text-white truncate">
@@ -330,44 +334,51 @@ export function HomeView({
             </div>
           </button>
 
-          {homeSettings.showPlaylists &&
-            quickPlaylists.map((pl) => {
-              const cover = getPlaylistCover(pl);
-              return (
-                <button
-                  key={pl.id}
-                  onClick={() => onSelectSection('playlists', pl.id)}
-                  className="h-14 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] overflow-hidden flex items-center gap-3 text-left transition-colors"
-                >
-                  <TrackArtwork
-                    artworkUrl={cover}
-                    title={pl.name}
-                    sourceType={pl.sourceProvider || 'library'}
-                    size="md"
-                    className="!w-14 !h-14 !rounded-none !border-0"
-                  />
-                  <div className="min-w-0 pr-2.5">
-                    <div className="text-xs sm:text-sm font-semibold text-white line-clamp-2 leading-tight">
-                      {pl.name}
-                    </div>
-                  </div>
-                </button>
-              );
-            })}
+          <button
+            onClick={() => onSelectSection('radio')}
+            className="h-14 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/6 overflow-hidden flex items-center gap-3 text-left transition-colors"
+          >
+            <div className="w-14 h-14 shrink-0 bg-gradient-to-br from-amber-500 to-orange-600 flex items-center justify-center">
+              <Radio className="w-5 h-5 text-zinc-950" />
+            </div>
+            <div className="min-w-0 pr-2.5">
+              <div className="text-xs sm:text-sm font-semibold text-white truncate">
+                Radio Live
+              </div>
+              <div className="text-[11px] text-zinc-400 truncate">
+                Flux en direct
+              </div>
+            </div>
+          </button>
+
+          <button
+            onClick={() => onSelectSection('equalizer')}
+            className="h-14 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/6 overflow-hidden flex items-center gap-3 text-left transition-colors"
+          >
+            <div className="w-14 h-14 shrink-0 bg-gradient-to-br from-zinc-700 to-zinc-800 flex items-center justify-center">
+              <SlidersHorizontal className="w-5 h-5 text-amber-400" />
+            </div>
+            <div className="min-w-0 pr-2.5">
+              <div className="text-xs sm:text-sm font-semibold text-white truncate">
+                Égaliseur
+              </div>
+              <div className="text-[11px] text-zinc-400 font-mono-tabular">
+                5 bandes · {preferredBitrate}k
+              </div>
+            </div>
+          </button>
         </section>
       )}
 
       {/* Recently Played Section */}
       {filter === 'all' && homeSettings.showRecentlyPlayed && recentTracks.length > 0 && (
         <section className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h2 className="font-display text-lg sm:text-xl font-bold text-white flex items-center gap-2">
-              <Clock className="w-4 h-4 text-amber-400" />
-              <span>Musiques jouées récemment</span>
-            </h2>
-          </div>
+          <h2 className="font-display text-lg font-bold text-white flex items-center gap-2">
+            <Clock className="w-4 h-4 text-amber-400" />
+            <span>Écoutés récemment</span>
+          </h2>
 
-          <div className="flex gap-3 overflow-x-auto pb-2">
+          <div className="flex gap-3 overflow-x-auto pb-1">
             {recentTracks.slice(0, 10).map((tr) => {
               const isCurr = tr.id === currentTrack?.id;
               return (
@@ -376,7 +387,7 @@ export function HomeView({
                   onClick={() =>
                     isCurr ? onTogglePlayPause() : onPlayTrack(tr, recentTracks)
                   }
-                  className="w-32 sm:w-36 shrink-0 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] p-2.5 text-left transition-colors group"
+                  className="w-32 sm:w-36 shrink-0 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/6 p-2.5 text-left transition-colors group"
                 >
                   <div className="relative aspect-square w-full rounded-lg overflow-hidden mb-2">
                     <TrackArtwork
@@ -387,7 +398,7 @@ export function HomeView({
                       isPlaying={isCurr && isPlaying}
                       className="!w-full !h-full !rounded-lg !border-0"
                     />
-                    <span className="absolute bottom-1.5 right-1.5 w-8 h-8 rounded-full bg-amber-500 text-zinc-950 flex items-center justify-center shadow-lg opacity-90 group-hover:opacity-100">
+                    <span className="absolute bottom-1.5 right-1.5 w-8 h-8 rounded-full bg-amber-500 text-zinc-950 flex items-center justify-center shadow-lg lg:opacity-0 lg:translate-y-1 lg:group-hover:opacity-100 lg:group-hover:translate-y-0 transition-all">
                       <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
                     </span>
                   </div>
@@ -408,48 +419,13 @@ export function HomeView({
         </section>
       )}
 
-      {/* Genres Section */}
-      {filter === 'all' && homeSettings.showGenres && genreSummaries.length > 0 && (
-        <section className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h2 className="font-display text-lg sm:text-xl font-bold text-white flex items-center gap-2">
-              <Disc3 className="w-4 h-4 text-amber-400" />
-              <span>Genres</span>
-            </h2>
-            <button
-              onClick={() => onSelectSection('search')}
-              className="text-xs font-medium text-amber-400 hover:text-amber-300"
-            >
-              Filtrer dans Recherche →
-            </button>
-          </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-            {genreSummaries.map((g) => (
-              <button
-                key={g.name}
-                onClick={() => onSelectGenre(g.name)}
-                className={`h-20 rounded-xl bg-gradient-to-br ${g.gradient} p-3 text-left flex flex-col justify-between shadow-md active:scale-[0.98] transition-transform`}
-              >
-                <span className="font-display text-sm font-bold text-white line-clamp-1">
-                  {g.name}
-                </span>
-                <span className="text-[11px] text-white/80 font-mono-tabular">
-                  {g.count} titre{g.count > 1 ? 's' : ''}
-                </span>
-              </button>
-            ))}
-          </div>
-        </section>
-      )}
-
       {/* Playlists & Servers Section */}
       {((filter === 'all' && (homeSettings.showPlaylists || homeSettings.showServers)) ||
         filter === 'servers') && (
         <section className="space-y-3.5">
           <div className="flex items-center justify-between">
-            <h2 className="font-display text-lg sm:text-xl font-bold text-white">
-              {filter === 'servers' ? 'Serveurs & Playlists synchronisées' : 'Conçu pour vous'}
+            <h2 className="font-display text-lg font-bold text-white">
+              {filter === 'servers' ? 'Serveurs & Playlists synchronisées' : 'Playlists & Sources'}
             </h2>
             {homeSettings.showServers && (
               <button
@@ -461,20 +437,21 @@ export function HomeView({
             )}
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5">
             {homeSettings.showPlaylists &&
               playlists.map((pl) => {
-                const cover = getPlaylistCover(pl);
                 const plTracks = pl.trackIds
-                  .map((id) => tracks.find((t) => t.id === id))
+                  .map((id) => tracksById.get(id))
                   .filter((t): t is Track => Boolean(t));
+                const cover =
+                  pl.artworkUrl || plTracks.find((t) => Boolean(t.artworkUrl))?.artworkUrl;
                 const allOffline =
                   plTracks.length > 0 && plTracks.every((t) => t.isLive || t.isOffline);
 
                 return (
                   <div
                     key={pl.id}
-                    className="group rounded-2xl bg-white/[0.04] hover:bg-white/[0.08] p-3 transition-colors flex flex-col gap-3"
+                    className="group rounded-2xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/6 p-3 transition-colors flex flex-col gap-2.5"
                   >
                     <div
                       onClick={() => onSelectSection('playlists', pl.id)}
@@ -493,13 +470,13 @@ export function HomeView({
                           if (plTracks[0]) onPlayTrack(plTracks[0], plTracks);
                         }}
                         aria-label={`Lire ${pl.name}`}
-                        className="absolute bottom-2.5 right-2.5 w-11 h-11 rounded-full bg-amber-500 hover:bg-amber-400 text-zinc-950 shadow-xl flex items-center justify-center transition-transform active:scale-95"
+                        className="absolute bottom-2.5 right-2.5 w-10 h-10 rounded-full bg-amber-500 hover:bg-amber-400 text-zinc-950 shadow-xl flex items-center justify-center lg:opacity-0 lg:translate-y-1 lg:group-hover:opacity-100 lg:group-hover:translate-y-0 transition-all active:scale-95"
                       >
-                        <Play className="w-5 h-5 fill-current ml-0.5" />
+                        <Play className="w-4 h-4 fill-current ml-0.5" />
                       </button>
                     </div>
 
-                    <div className="min-w-0 flex items-start justify-between gap-2">
+                    <div className="min-w-0 flex items-center justify-between gap-2">
                       <div
                         onClick={() => onSelectSection('playlists', pl.id)}
                         className="min-w-0 cursor-pointer"
@@ -523,7 +500,7 @@ export function HomeView({
                             : 'Mettre toute la playlist en cache (320 kbps)'
                         }
                         aria-label={`Mettre ${pl.name} hors ligne`}
-                        className={`min-w-[36px] min-h-[36px] rounded-full flex items-center justify-center shrink-0 transition-colors ${
+                        className={`min-w-[34px] min-h-[34px] rounded-full flex items-center justify-center shrink-0 transition-colors ${
                           allOffline
                             ? 'text-emerald-400 bg-emerald-500/12'
                             : 'text-zinc-400 hover:text-white hover:bg-white/10'
@@ -543,9 +520,9 @@ export function HomeView({
             {homeSettings.showServers && (
               <button
                 onClick={onOpenAddProvider}
-                className="rounded-2xl border border-dashed border-white/15 hover:border-amber-500/50 bg-white/[0.02] hover:bg-amber-500/[0.04] p-4 flex flex-col items-center justify-center text-center gap-2.5 min-h-[190px] transition-colors"
+                className="rounded-2xl border border-dashed border-white/15 hover:border-amber-500/50 bg-white/[0.02] hover:bg-amber-500/[0.04] p-4 flex flex-col items-center justify-center text-center gap-2 min-h-[176px] transition-colors"
               >
-                <div className="w-12 h-12 rounded-full bg-amber-500/15 text-amber-400 flex items-center justify-center">
+                <div className="w-11 h-11 rounded-full bg-amber-500/15 text-amber-400 flex items-center justify-center">
                   <Server className="w-5 h-5" />
                 </div>
                 <div className="text-sm font-semibold text-zinc-100">
@@ -560,18 +537,58 @@ export function HomeView({
         </section>
       )}
 
+      {/* Genres Section */}
+      {filter === 'all' && homeSettings.showGenres && genreSummaries.length > 0 && (
+        <section className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="font-display text-lg font-bold text-white flex items-center gap-2">
+              <Disc3 className="w-4 h-4 text-amber-400" />
+              <span>Genres</span>
+            </h2>
+            <button
+              onClick={() => onSelectSection('search')}
+              className="text-xs font-medium text-amber-400 hover:text-amber-300"
+            >
+              Tout explorer →
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            {genreSummaries.map((g) => (
+              <button
+                key={g.name}
+                onClick={() => onSelectGenre(g.name)}
+                className={`h-16 rounded-xl bg-gradient-to-br ${g.gradient} px-3.5 py-2.5 text-left flex flex-col justify-between shadow-md hover:brightness-110 active:scale-[0.98] transition-all`}
+              >
+                <span className="font-display text-sm font-bold text-white line-clamp-1">
+                  {g.name}
+                </span>
+                <span className="text-[11px] text-white/80 font-mono-tabular">
+                  {g.count} titre{g.count > 1 ? 's' : ''}
+                </span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* Filtered Tracks List */}
       {(homeSettings.showLibrary || filter !== 'all') && (
         <section className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h2 className="font-display text-lg font-bold text-white">
-              {filter === 'offline'
-                ? 'Titres enregistrés hors ligne'
-                : filter === 'radio'
-                ? 'Stations Radio Live'
-                : filter === 'servers'
-                ? 'Titres synchronisés (Plex / Kodi / Amazon)'
-                : 'Votre bibliothèque unifiée'}
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-display text-lg font-bold text-white flex items-center gap-2">
+              <span>
+                {filter === 'offline'
+                  ? 'Titres enregistrés hors ligne'
+                  : filter === 'radio'
+                  ? 'Stations Radio Live'
+                  : filter === 'servers'
+                  ? 'Titres synchronisés (Plex / Kodi / Amazon)'
+                  : 'Bibliothèque unifiée'}
+              </span>
+              <span className="font-mono-tabular text-xs font-normal text-zinc-500">
+                · {filteredTracks.length}
+              </span>
             </h2>
             {filter === 'radio' && (
               <button
@@ -610,4 +627,4 @@ export function HomeView({
       )}
     </div>
   );
-}
+});

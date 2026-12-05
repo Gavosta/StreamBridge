@@ -241,7 +241,7 @@ export function useStreamBridge() {
   const [downloadingIds, setDownloadingIds] = useState<Record<string, boolean>>({});
 
   const [currentTrackId, setCurrentTrackId] = useState<string | null>(
-    () => loadInitialTracks()[0]?.id ?? null
+    () => tracks[0]?.id ?? null
   );
   const [queueIds, setQueueIds] = useState<string[]>([]);
   const [historyIds, setHistoryIds] = useState<string[]>([]);
@@ -323,9 +323,14 @@ export function useStreamBridge() {
     };
   }, []);
 
+  const tracksById = useMemo(
+    () => new Map(tracks.map((t) => [t.id, t])),
+    [tracks]
+  );
+
   const currentTrack = useMemo(
-    () => tracks.find((t) => t.id === currentTrackId) ?? null,
-    [tracks, currentTrackId]
+    () => (currentTrackId ? tracksById.get(currentTrackId) ?? null : null),
+    [tracksById, currentTrackId]
   );
 
   const pushToast = useCallback((text: string, tone: ToastMessage['tone'] = 'info') => {
@@ -340,24 +345,30 @@ export function useStreamBridge() {
     setToasts((prev) => prev.filter((item) => item.id !== id));
   }, []);
 
-  // Persist library & preferences
+  // Debounced persistence for library & preferences so batch/slider updates never block UI
   useEffect(() => {
-    try {
-      const serializable = tracks.map((t) =>
-        t.sourceType === 'local' ? { ...t, streamUrl: '' } : t
-      );
-      localStorage.setItem(STORAGE_KEYS.tracks, JSON.stringify(serializable));
-    } catch {
-      // Ignore quota exceeded
-    }
+    const timer = setTimeout(() => {
+      try {
+        const serializable = tracks.map((t) =>
+          t.sourceType === 'local' ? { ...t, streamUrl: '' } : t
+        );
+        localStorage.setItem(STORAGE_KEYS.tracks, JSON.stringify(serializable));
+      } catch {
+        // Ignore quota exceeded
+      }
+    }, 250);
+    return () => clearTimeout(timer);
   }, [tracks]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.playlists, JSON.stringify(playlists));
-    } catch {
-      // Ignore
-    }
+    const timer = setTimeout(() => {
+      try {
+        localStorage.setItem(STORAGE_KEYS.playlists, JSON.stringify(playlists));
+      } catch {
+        // Ignore
+      }
+    }, 150);
+    return () => clearTimeout(timer);
   }, [playlists]);
 
   useEffect(() => {
@@ -377,11 +388,14 @@ export function useStreamBridge() {
   }, [favoriteIds]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.recent, JSON.stringify(recentIds));
-    } catch {
-      // Ignore
-    }
+    const timer = setTimeout(() => {
+      try {
+        localStorage.setItem(STORAGE_KEYS.recent, JSON.stringify(recentIds));
+      } catch {
+        // Ignore
+      }
+    }, 200);
+    return () => clearTimeout(timer);
   }, [recentIds]);
 
   useEffect(() => {
@@ -411,22 +425,28 @@ export function useStreamBridge() {
   ]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.eqBands, JSON.stringify(eqBands));
-      localStorage.setItem(STORAGE_KEYS.eqEnabled, JSON.stringify(eqEnabled));
-    } catch {
-      // Ignore
-    }
     audioEngine.setEqBands(eqBands, eqEnabled);
+    const timer = setTimeout(() => {
+      try {
+        localStorage.setItem(STORAGE_KEYS.eqBands, JSON.stringify(eqBands));
+        localStorage.setItem(STORAGE_KEYS.eqEnabled, JSON.stringify(eqEnabled));
+      } catch {
+        // Ignore
+      }
+    }, 200);
+    return () => clearTimeout(timer);
   }, [eqBands, eqEnabled]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.volume, JSON.stringify(volume));
-    } catch {
-      // Ignore
-    }
     audioEngine.setVolume(volume);
+    const timer = setTimeout(() => {
+      try {
+        localStorage.setItem(STORAGE_KEYS.volume, JSON.stringify(volume));
+      } catch {
+        // Ignore
+      }
+    }, 200);
+    return () => clearTimeout(timer);
   }, [volume]);
 
   const stateRef = useRef({
@@ -1203,26 +1223,38 @@ export function useStreamBridge() {
   const applyGitHubOta = useCallback(async () => {
     setApplyingOta(true);
     try {
-      const info = githubUpdateInfo || (await fetchGitHubUpdates(githubRepo));
+      const info = await fetchGitHubUpdates(githubRepo);
       setGithubUpdateInfo(info);
       const result = await applyInAppOtaUpdate(info);
       setOtaState(result.nextState);
       pushToast(result.message, 'success');
     } catch (err) {
       pushToast(
-        err instanceof Error ? err.message : 'Échec de mise à jour OTA GitHub.',
+        err instanceof Error ? err.message : 'Échec de mise à jour de l’application.',
         'error'
       );
     } finally {
       setApplyingOta(false);
     }
-  }, [githubUpdateInfo, githubRepo, pushToast]);
+  }, [githubRepo, pushToast]);
 
   useEffect(() => {
-    if (!otaAutoCheck) return;
     const timer = setTimeout(() => {
-      void checkGitHubUpdates(true);
-    }, 1500);
+      void (async () => {
+        const info = await checkGitHubUpdates(true);
+        if (!info) return;
+        const remoteSha = info.latestCommit?.sha || null;
+        const hasNewCommit = Boolean(remoteSha && remoteSha !== otaState.syncedSha);
+        if (info.updateAvailable || hasNewCommit) {
+          try {
+            const result = await applyInAppOtaUpdate(info);
+            setOtaState(result.nextState);
+          } catch {
+            // Silent background sync retry next launch
+          }
+        }
+      })();
+    }, 1200);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -1441,17 +1473,17 @@ export function useStreamBridge() {
   const queueTracks = useMemo(
     () =>
       queueIds
-        .map((id) => tracks.find((t) => t.id === id))
+        .map((id) => tracksById.get(id))
         .filter((t): t is Track => Boolean(t)),
-    [queueIds, tracks]
+    [queueIds, tracksById]
   );
 
   const recentTracks = useMemo(
     () =>
       recentIds
-        .map((id) => tracks.find((t) => t.id === id))
+        .map((id) => tracksById.get(id))
         .filter((t): t is Track => Boolean(t)),
-    [recentIds, tracks]
+    [recentIds, tracksById]
   );
 
   const offlineTracks = useMemo(

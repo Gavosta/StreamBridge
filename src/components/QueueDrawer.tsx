@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { Play, Trash2, X } from 'lucide-react';
 import { Track } from '../types/audio';
 import { formatDuration, formatSourceLabel } from '../utils/formatters';
@@ -14,7 +15,7 @@ interface QueueDrawerProps {
   onClearQueue: () => void;
 }
 
-export function QueueDrawer({
+export const QueueDrawer = memo(function QueueDrawer({
   isOpen,
   currentTrack,
   queueTracks,
@@ -30,7 +31,7 @@ export function QueueDrawer({
     <div className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-xs">
       <div className="flex-1" onClick={onClose} />
       <aside
-        aria-label="Playback queue"
+        aria-label="À suivre"
         className="w-full max-w-md bg-[#11141A] border-l border-white/10 h-full flex flex-col shadow-2xl"
       >
         <div
@@ -38,11 +39,11 @@ export function QueueDrawer({
           className="px-5 pb-4 border-b border-white/8 flex items-center justify-between"
         >
           <h2 className="font-display text-base font-semibold text-zinc-100">
-            Playback Queue
+            À suivre
           </h2>
           <button
             onClick={onClose}
-            aria-label="Close queue"
+            aria-label="Fermer"
             className="p-2 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/6 transition-colors"
           >
             <X className="w-4 h-4" />
@@ -52,7 +53,7 @@ export function QueueDrawer({
         <div className="flex-1 overflow-y-auto p-5 space-y-6">
           {currentTrack && (
             <section className="space-y-2.5">
-              <h3 className="text-xs font-medium text-zinc-500">Now Playing</h3>
+              <h3 className="text-xs font-medium text-zinc-500">En lecture</h3>
               <div className="flex items-center gap-3 p-3 rounded-xl bg-amber-500/10 border border-amber-500/25">
                 <TrackArtwork
                   artworkUrl={currentTrack.artworkUrl}
@@ -76,21 +77,21 @@ export function QueueDrawer({
           <section className="space-y-2.5">
             <div className="flex items-center justify-between">
               <h3 className="text-xs font-medium text-zinc-500">
-                Up Next ({queueTracks.length})
+                Prochains titres ({queueTracks.length})
               </h3>
               {queueTracks.length > 0 && (
                 <button
                   onClick={onClearQueue}
                   className="text-xs text-zinc-400 hover:text-zinc-200 transition-colors"
                 >
-                  Clear queue
+                  Tout effacer
                 </button>
               )}
             </div>
 
             {queueTracks.length === 0 ? (
               <div className="rounded-xl border border-white/6 bg-black/20 p-5 text-center text-xs text-zinc-500">
-                Queue is empty. Add tracks from your library or radio directory.
+                Aucun titre à suivre. Ajoutez des morceaux depuis votre bibliothèque.
               </div>
             ) : (
               <div className="space-y-1.5">
@@ -101,7 +102,7 @@ export function QueueDrawer({
                   >
                     <button
                       onClick={() => onPlayTrack(track)}
-                      aria-label={`Play ${track.title}`}
+                      aria-label={`Lire ${track.title}`}
                       className="relative shrink-0"
                     >
                       <TrackArtwork
@@ -129,7 +130,7 @@ export function QueueDrawer({
 
                     <button
                       onClick={() => onRemoveFromQueue(track.id)}
-                      aria-label={`Remove ${track.title} from queue`}
+                      aria-label={`Retirer ${track.title}`}
                       className="p-2 rounded-lg text-zinc-500 hover:text-red-400 hover:bg-white/6 transition-colors"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -142,7 +143,7 @@ export function QueueDrawer({
 
           {recentTracks.length > 0 && (
             <section className="space-y-2.5 pt-2 border-t border-white/6">
-              <h3 className="text-xs font-medium text-zinc-500">Recently Played</h3>
+              <h3 className="text-xs font-medium text-zinc-500">Écoutés récemment</h3>
               <div className="space-y-1">
                 {recentTracks.slice(0, 6).map((track) => (
                   <button
@@ -173,4 +174,4 @@ export function QueueDrawer({
       </aside>
     </div>
   );
-}
+});

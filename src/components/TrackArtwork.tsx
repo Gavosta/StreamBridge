@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import { Disc3, Radio, Music2, Link2 } from 'lucide-react';
 import { AudioSourceType } from '../types/audio';
 import { generateTrackGradient } from '../utils/formatters';
@@ -19,7 +19,7 @@ const SIZE_CLASSES = {
   xl: 'w-44 h-44 sm:w-52 sm:h-52 rounded-2xl',
 };
 
-export function TrackArtwork({
+export const TrackArtwork = memo(function TrackArtwork({
   artworkUrl,
   title,
   sourceType,
@@ -28,6 +28,10 @@ export function TrackArtwork({
   className = '',
 }: TrackArtworkProps) {
   const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [artworkUrl]);
 
   const renderFallbackIcon = () => {
     const iconSize = size === 'xl' ? 'w-12 h-12' : size === 'lg' ? 'w-6 h-6' : 'w-4 h-4';
@@ -47,7 +51,12 @@ export function TrackArtwork({
       case 'subsonic':
         return <Disc3 className={`${iconSize} text-yellow-400`} />;
       default:
-        return <Disc3 className={`${iconSize} text-zinc-300/80 ${isPlaying ? 'animate-spin' : ''}`} style={{ animationDuration: '8s' }} />;
+        return (
+          <Disc3
+            className={`${iconSize} text-zinc-300/80 ${isPlaying ? 'animate-spin' : ''}`}
+            style={{ animationDuration: '8s' }}
+          />
+        );
     }
   };
 
@@ -62,6 +71,8 @@ export function TrackArtwork({
         <img
           src={artworkUrl}
           alt={`${title} artwork`}
+          loading="lazy"
+          decoding="async"
           referrerPolicy="no-referrer"
           onError={() => setFailed(true)}
           className="w-full h-full object-cover"
@@ -73,4 +84,4 @@ export function TrackArtwork({
       )}
     </div>
   );
-}
+});

@@ -1,3 +1,4 @@
+import { memo, useMemo } from 'react';
 import {
   CheckCircle2,
   Download,
@@ -34,7 +35,7 @@ interface ServersViewProps {
   onImportFiles: (files: FileList | File[]) => Promise<void>;
 }
 
-export function ServersView({
+export const ServersView = memo(function ServersView({
   servers,
   tracks,
   playlists,
@@ -49,6 +50,13 @@ export function ServersView({
   onDownloadPlaylistOffline,
   onClearOfflineCache,
 }: ServersViewProps) {
+  const countsBySource = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const t of tracks) {
+      counts[t.sourceType] = (counts[t.sourceType] || 0) + 1;
+    }
+    return counts;
+  }, [tracks]);
   const quickConnectors: {
     id: ServerProviderId;
     title: string;
@@ -202,7 +210,7 @@ export function ServersView({
         </h2>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           {quickConnectors.map((item) => {
-            const count = tracks.filter((t) => t.sourceType === item.id).length;
+            const count = countsBySource[item.id] || 0;
             return (
               <button
                 key={item.id}
@@ -298,4 +306,4 @@ export function ServersView({
       </section>
     </div>
   );
-}
+});

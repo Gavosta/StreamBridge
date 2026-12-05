@@ -28,6 +28,26 @@
     />
   </head>
   <body class="bg-[#090A0D] text-zinc-100 antialiased selection:bg-amber-500/30 selection:text-amber-200">
+    <script>
+      (function () {
+        try {
+          var ua = navigator.userAgent || '';
+          var isAndroid = /Android/i.test(ua);
+          var isCap = Boolean(window.Capacitor);
+          var isWebView =
+            isCap ||
+            (isAndroid &&
+              (/; wv\)/i.test(ua) ||
+                location.hostname === 'localhost' ||
+                location.hostname === '127.0.0.1' ||
+                location.protocol === 'capacitor:' ||
+                location.protocol === 'file:' ||
+                (document.referrer || '').indexOf('android-app://') === 0 ||
+                (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches)));
+          if (isWebView) document.documentElement.classList.add('is-android-shell');
+        } catch (e) {}
+      })();
+    </script>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

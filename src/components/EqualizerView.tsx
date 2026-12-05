@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { Clock, Power, RotateCcw } from 'lucide-react';
 import { EQ_PRESETS } from '../data/defaultCatalog';
 import { EqBand, Track } from '../types/audio';
@@ -24,7 +25,7 @@ interface EqualizerViewProps {
 const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5];
 const SLEEP_OPTIONS = [15, 30, 45, 60];
 
-export function EqualizerView({
+export const EqualizerView = memo(function EqualizerView({
   bands,
   eqEnabled,
   eqActive,
@@ -233,4 +234,4 @@ export function EqualizerView({
       </div>
     </div>
   );
-}
+});

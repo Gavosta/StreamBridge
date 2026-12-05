@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import { Loader2, Play, Plus, Radio, Search } from 'lucide-react';
 import { searchRadioStations } from '../services/radioDirectory';
 import { RadioStation, Track } from '../types/audio';
@@ -12,15 +12,15 @@ interface RadioBrowserViewProps {
 }
 
 const RADIO_TAGS = [
-  { id: 'all', label: 'Featured' },
+  { id: 'all', label: 'Populaires' },
   { id: 'ambient', label: 'Ambient' },
-  { id: 'electronic', label: 'Electronic' },
+  { id: 'electronic', label: 'Électro' },
   { id: 'jazz', label: 'Jazz' },
   { id: 'indie', label: 'Indie' },
-  { id: 'classical', label: 'Classical' },
+  { id: 'classical', label: 'Classique' },
 ];
 
-export function RadioBrowserView({
+export const RadioBrowserView = memo(function RadioBrowserView({
   savedTracks,
   currentTrack,
   isPlaying,
@@ -32,6 +32,11 @@ export function RadioBrowserView({
   const [stations, setStations] = useState<RadioStation[]>([]);
   const [loading, setLoading] = useState(true);
   const [fromFallback, setFromFallback] = useState(false);
+
+  const savedUrls = useMemo(
+    () => new Set(savedTracks.map((t) => t.streamUrl)),
+    [savedTracks]
+  );
 
   const runSearch = async (searchQuery: string, tag: string) => {
     setLoading(true);
@@ -54,11 +59,11 @@ export function RadioBrowserView({
     <div className="space-y-6">
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
-          <h1 className="font-display text-2xl font-semibold tracking-tight text-zinc-100">
-            Live Radio Directory
+          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-zinc-100">
+            Radio Live
           </h1>
           <p className="text-sm text-zinc-400 mt-1">
-            Stream public HTTPS internet radio broadcasts or save stations into your unified playlists.
+            Écoutez des radios publiques HTTPS en direct ou enregistrez vos stations favorites.
           </p>
         </div>
 
@@ -69,21 +74,21 @@ export function RadioBrowserView({
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search stations..."
-              className="w-full pl-9 pr-3 py-2 rounded-lg bg-[#12151C] border border-white/10 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500"
+              placeholder="Rechercher une station..."
+              className="w-full pl-9 pr-3 py-2 rounded-xl bg-[#12151C] border border-white/10 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500"
             />
           </div>
           <button
             type="submit"
-            className="px-4 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-100 text-sm font-medium transition-colors whitespace-nowrap"
+            className="px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-100 text-sm font-medium transition-colors whitespace-nowrap"
           >
-            Search
+            Chercher
           </button>
         </form>
       </div>
 
       {/* Genre Filter Tabs */}
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+      <div className="inline-flex max-w-full items-center gap-1 p-1 rounded-xl bg-white/[0.04] border border-white/8 overflow-x-auto">
         {RADIO_TAGS.map((tag) => {
           const active = selectedTag === tag.id;
           return (
@@ -95,8 +100,8 @@ export function RadioBrowserView({
               }}
               className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                 active
-                  ? 'bg-amber-500 text-zinc-950'
-                  : 'bg-[#131720] text-zinc-400 hover:text-zinc-100 border border-white/8'
+                  ? 'bg-amber-500 text-zinc-950 font-semibold'
+                  : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06]'
               }`}
             >
               {tag.label}
@@ -107,7 +112,7 @@ export function RadioBrowserView({
 
       {fromFallback && !loading && (
         <div className="text-xs text-zinc-400 border border-white/8 bg-[#12151C] rounded-xl px-4 py-2.5">
-          Showing curated HTTPS radio directory stations.
+          Affichage de l’annuaire radio HTTPS intégré.
         </div>
       )}
 
@@ -124,18 +129,16 @@ export function RadioBrowserView({
         <div className="border border-white/8 bg-[#12151C] rounded-2xl p-10 text-center">
           <Radio className="w-8 h-8 text-zinc-500 mx-auto mb-3" />
           <p className="text-sm font-medium text-zinc-200">
-            No stations matched your search
+            Aucune station trouvée
           </p>
           <p className="text-xs text-zinc-400 mt-1">
-            Try clearing your filter or paste a direct stream URL from Sources.
+            Essayez un autre mot-clé ou ajoutez un flux direct depuis « Ajouter un fournisseur ».
           </p>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {stations.map((station) => {
-            const isSaved = savedTracks.some(
-              (t) => t.streamUrl === station.url_resolved
-            );
+            const isSaved = savedUrls.has(station.url_resolved);
             const isCurrent = currentTrack?.streamUrl === station.url_resolved;
 
             return (
@@ -153,6 +156,8 @@ export function RadioBrowserView({
                       <img
                         src={station.favicon}
                         alt=""
+                        loading="lazy"
+                        decoding="async"
                         referrerPolicy="no-referrer"
                         className="w-full h-full object-cover"
                       />
@@ -187,19 +192,19 @@ export function RadioBrowserView({
                     onClick={() => onPlayStation(station)}
                     className={`flex-1 py-2 px-3 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
                       isCurrent && isPlaying
-                        ? 'bg-amber-500 text-zinc-950'
+                        ? 'bg-amber-500 text-zinc-950 font-semibold'
                         : 'bg-white/8 hover:bg-white/14 text-zinc-100'
                     }`}
                   >
                     {isCurrent && isPlaying ? (
                       <>
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        <span>Streaming</span>
+                        <span>En direct</span>
                       </>
                     ) : (
                       <>
                         <Play className="w-3.5 h-3.5 fill-current" />
-                        <span>Tune In</span>
+                        <span>Écouter</span>
                       </>
                     )}
                   </button>
@@ -214,7 +219,7 @@ export function RadioBrowserView({
                     }`}
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    <span>{isSaved ? 'Saved' : 'Save'}</span>
+                    <span>{isSaved ? 'Enregistrée' : 'Enregistrer'}</span>
                   </button>
                 </div>
               </div>
@@ -224,4 +229,4 @@ export function RadioBrowserView({
       )}
     </div>
   );
-}
+});

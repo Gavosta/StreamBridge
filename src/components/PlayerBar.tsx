@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import {
   CheckCircle2,
   Heart,
@@ -45,7 +46,7 @@ interface PlayerBarProps {
   onToggleQueue: () => void;
 }
 
-export function PlayerBar({
+export const PlayerBar = memo(function PlayerBar({
   track,
   isPlaying,
   isBuffering,
@@ -80,12 +81,12 @@ export function PlayerBar({
 
   return (
     <>
-      {/* Mobile Floating Translucent Mini-Player Pill (Matches Photo 2 Left) */}
+      {/* Mobile Floating Translucent Mini-Player */}
       <div
         style={{ bottom: 'calc(60px + var(--safe-bottom))' }}
         className="lg:hidden fixed left-2.5 right-2.5 z-30"
       >
-        <div className="relative rounded-2xl bg-[#1C2029]/90 backdrop-blur-xl border border-white/12 shadow-[0_12px_32px_rgba(0,0,0,0.55)] overflow-hidden">
+        <div className="relative rounded-2xl bg-[#1C2029]/92 backdrop-blur-xl border border-white/12 shadow-[0_12px_32px_rgba(0,0,0,0.55)] overflow-hidden">
           <div className="h-14 px-2.5 flex items-center justify-between gap-2.5">
             <button
               onClick={onOpenNowPlaying}
@@ -146,7 +147,7 @@ export function PlayerBar({
           {track && !track.isLive && (
             <div className="h-[2px] w-full bg-white/10">
               <div
-                className="h-full bg-white transition-[width] duration-150"
+                className="h-full bg-amber-400 transition-[width] duration-150"
                 style={{ width: `${progressPct}%` }}
               />
             </div>
@@ -164,7 +165,7 @@ export function PlayerBar({
                 <button
                   onClick={onOpenNowPlaying}
                   className="group relative shrink-0"
-                  title="Ouvrir la vue immersive"
+                  title="Ouvrir le lecteur immersif"
                 >
                   <TrackArtwork
                     artworkUrl={track.artworkUrl}
@@ -308,7 +309,7 @@ export function PlayerBar({
           </div>
 
           {/* Right Utility Controls */}
-          <div className="flex items-center justify-end gap-3 min-w-0">
+          <div className="flex items-center justify-end gap-2.5 min-w-0">
             {sleepRemainingSec > 0 && (
               <span className="font-mono-tabular text-xs text-amber-400 whitespace-nowrap shrink-0">
                 {formatDuration(sleepRemainingSec)}
@@ -344,20 +345,24 @@ export function PlayerBar({
 
             <button
               onClick={onToggleQueue}
-              aria-label="File d'attente"
-              className={`min-h-[38px] px-3 rounded-lg border text-xs font-medium flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 ${
+              aria-label="À suivre"
+              title="À suivre"
+              className={`relative min-w-[38px] min-h-[38px] rounded-lg flex items-center justify-center transition-colors shrink-0 ${
                 isQueueOpen
-                  ? 'border-amber-500/40 bg-amber-500/12 text-amber-300'
-                  : 'border-white/10 bg-white/[0.03] text-zinc-300 hover:bg-white/6'
+                  ? 'text-amber-400 bg-amber-500/12'
+                  : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/6'
               }`}
             >
-              <ListMusic className="w-4 h-4 shrink-0" />
-              <span>File</span>
-              <span className="font-mono-tabular text-zinc-400">{queueCount}</span>
+              <ListMusic className="w-4 h-4" />
+              {queueCount > 0 && (
+                <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-zinc-950 font-mono-tabular text-[10px] font-bold flex items-center justify-center leading-none">
+                  {queueCount > 99 ? '99+' : queueCount}
+                </span>
+              )}
             </button>
           </div>
         </div>
       </footer>
     </>
   );
-}
+});
