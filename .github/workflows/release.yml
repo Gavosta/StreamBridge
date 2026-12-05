@@ -150,8 +150,18 @@ jobs:
               cp public/pwa-512x512.png "$dir/ic_launcher_foreground.png" || true
             fi
           done
+      - name: Check Android Signing Secret
+        id: check-signing-secret
+        env:
+          SECRET_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$SECRET_KEYSTORE_B64" ]; then
+            echo "has_secret=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_secret=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Restore Persistent Android Signing Keystore
-        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 == '' }}
+        if: steps.check-signing-secret.outputs.has_secret != 'true'
         uses: actions/cache@v4
         with:
           path: ~/.streambridge-signing
@@ -167,7 +177,7 @@ jobs:
         run: |
           KEYSTORE_DEST="$GITHUB_WORKSPACE/android/app/streambridge-release.jks"
           if [ -n "$SECRET_KEYSTORE_B64" ]; then
-            printf '%s' "$SECRET_KEYSTORE_B64" | base64 -d > "$KEYSTORE_DEST"
+            printf '%s' "$SECRET_KEYSTORE_B64" | tr -d '\r\n ' | base64 -d > "$KEYSTORE_DEST"
             STORE_PASS="$SECRET_STORE_PASS"
             KEY_ALIAS="${SECRET_KEY_ALIAS:-streambridge}"
             KEY_PASS="${SECRET_KEY_PASS:-$SECRET_STORE_PASS}"
