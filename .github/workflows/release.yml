@@ -142,9 +142,7 @@ jobs:
             npx cap add android
           fi
           npx cap sync android
-          mkdir -p android/app/src/main/res/drawable
-          cp public/pwa-512x512.png android/app/src/main/res/drawable/ic_launcher.png || true
-          for dir in android/app/src/main/res/mipmap-*; do
+          for dir in android/app/src/main/res/mipmap-mdpi android/app/src/main/res/mipmap-hdpi android/app/src/main/res/mipmap-xhdpi android/app/src/main/res/mipmap-xxhdpi android/app/src/main/res/mipmap-xxxhdpi; do
             if [ -d "$dir" ]; then
               cp public/pwa-512x512.png "$dir/ic_launcher.png" || true
               cp public/pwa-512x512.png "$dir/ic_launcher_round.png" || true
