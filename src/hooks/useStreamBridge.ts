@@ -27,6 +27,10 @@ import {
   stopBackgroundCacheService,
   updateBackgroundCacheProgress,
 } from '../services/backgroundCache';
+import {
+  registerMediaControlHandlers,
+  syncBackgroundMediaState,
+} from '../services/backgroundMedia';
 
 const MAX_CONCURRENT_OFFLINE_DOWNLOADS = 10;
 import {
@@ -728,7 +732,19 @@ export function useStreamBridge() {
     setCurrentTime(0);
     setDuration(track.duration || 0);
     setRecentIds((prev) => [track.id, ...prev.filter((id) => id !== track.id)].slice(0, 20));
+    syncBackgroundMediaState({
+      track,
+      isPlaying: true,
+      isBuffering: true,
+      duration: track.duration || 0,
+      currentTime: 0,
+    });
     void audioEngine.loadAndPlay(track, true);
+    const nextCandidateId = stateRef.current.queueIds[0];
+    if (nextCandidateId) {
+      const nextCandidate = stateRef.current.tracks.find((t) => t.id === nextCandidateId) || null;
+      audioEngine.prewarmTrack(nextCandidate);
+    }
   }, []);
 
   const playNext = useCallback(() => {
@@ -2603,6 +2619,65 @@ export function useStreamBridge() {
         .filter((t): t is Track => Boolean(t)),
     [queueIds, tracksById]
   );
+
+  // Prewarm next upcoming track (especially in shuffle mode) so its URL resolves synchronously on ended
+  useEffect(() => {
+    const nextUpcoming = queueTracks[0];
+    if (nextUpcoming) {
+      audioEngine.prewarmTrack(nextUpcoming);
+      return;
+    }
+    const pool = getContextPlayableTracks(tracks);
+    if (pool.length === 0) return;
+    const currIdx = pool.findIndex((t) => t.id === currentTrackId);
+    const fallbackNext =
+      currIdx >= 0 && currIdx + 1 < pool.length ? pool[currIdx + 1] : pool[0];
+    if (fallbackNext && fallbackNext.id !== currentTrackId) {
+      audioEngine.prewarmTrack(fallbackNext);
+    }
+  }, [queueTracks, tracks, currentTrackId, getContextPlayableTracks]);
+
+  // Keep native Android MediaPlaybackService & Web MediaSession in sync
+  useEffect(() => {
+    syncBackgroundMediaState({
+      track: currentTrack,
+      isPlaying,
+      isBuffering,
+      duration,
+      currentTime,
+    });
+  }, [currentTrack, isPlaying, isBuffering, duration, currentTime]);
+
+  const mediaControlRef = useRef({
+    playNext,
+    playPrevious,
+    seekTo,
+  });
+  mediaControlRef.current = {
+    playNext,
+    playPrevious,
+    seekTo,
+  };
+
+  useEffect(() => {
+    return registerMediaControlHandlers({
+      onPlay: () => {
+        void audioEngine.playIfPaused();
+      },
+      onPause: () => {
+        audioEngine.pause();
+      },
+      onNext: () => {
+        mediaControlRef.current.playNext();
+      },
+      onPrevious: () => {
+        mediaControlRef.current.playPrevious();
+      },
+      onSeekTo: (seconds) => {
+        mediaControlRef.current.seekTo(seconds);
+      },
+    });
+  }, []);
 
   const recentTracks = useMemo(
     () =>

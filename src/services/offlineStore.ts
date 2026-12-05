@@ -189,6 +189,10 @@ export async function saveOfflineLyrics(trackId: string, lyrics: string): Promis
   });
 }
 
+export function getCachedOfflineBlobUrlSync(trackId: string): string | null {
+  return memoryBlobUrlCache.get(trackId) ?? null;
+}
+
 export async function getOfflineBlobUrl(trackId: string): Promise<string | null> {
   const cached = memoryBlobUrlCache.get(trackId);
   if (cached) return cached;

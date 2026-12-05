@@ -12,7 +12,7 @@ if (!fs.existsSync(pkgDir)) {
   process.exit(0);
 }
 
-for (const fileName of ['MediaVolumePlugin.java', 'OfflineCacheService.java']) {
+for (const fileName of ['MediaVolumePlugin.java', 'OfflineCacheService.java', 'MediaPlaybackService.java']) {
   const src = path.join(root, 'android-native', fileName);
   const dst = path.join(pkgDir, fileName);
   if (fs.existsSync(src)) {
@@ -36,8 +36,10 @@ public class MainActivity extends BridgeActivity {
     super.onCreate(savedInstanceState);
   }
 
-  private void keepCacheWebViewAliveIfNeeded() {
-    if (!OfflineCacheService.isRunning() || getBridge() == null) return;
+  private void keepWebViewAliveIfNeeded() {
+    boolean keepAlive =
+      OfflineCacheService.isRunning() || MediaPlaybackService.isSessionActive();
+    if (!keepAlive || getBridge() == null) return;
     WebView wv = getBridge().getWebView();
     if (wv == null) return;
     try {
@@ -53,18 +55,18 @@ public class MainActivity extends BridgeActivity {
   @Override
   public void onPause() {
     super.onPause();
-    keepCacheWebViewAliveIfNeeded();
+    keepWebViewAliveIfNeeded();
   }
 
   @Override
   public void onStop() {
     super.onStop();
-    keepCacheWebViewAliveIfNeeded();
+    keepWebViewAliveIfNeeded();
   }
 }
 `;
   fs.writeFileSync(mainActivityPath, mainActivitySource, 'utf8');
-  console.log('Patched MainActivity.java with MediaVolumePlugin & background cache keepalive.');
+  console.log('Patched MainActivity.java with MediaVolumePlugin & background playback/cache keepalive.');
 }
 
 if (fs.existsSync(manifestPath)) {
@@ -73,6 +75,7 @@ if (fs.existsSync(manifestPath)) {
   const requiredPermissions = [
     'android.permission.FOREGROUND_SERVICE',
     'android.permission.FOREGROUND_SERVICE_DATA_SYNC',
+    'android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK',
     'android.permission.WAKE_LOCK',
     'android.permission.ACCESS_WIFI_STATE',
     'android.permission.POST_NOTIFICATIONS',
@@ -88,15 +91,30 @@ if (fs.existsSync(manifestPath)) {
     manifest = manifest.replace('<application', `${permTags}\n\n    <application`);
   }
 
-  if (!manifest.includes('OfflineCacheService') && manifest.includes('</application>')) {
-    const serviceTag =
+  const servicesToAdd = [];
+  if (!manifest.includes('OfflineCacheService')) {
+    servicesToAdd.push(
       '        <service\n' +
       '            android:name="com.gavosta.streambridge.OfflineCacheService"\n' +
       '            android:exported="false"\n' +
-      '            android:foregroundServiceType="dataSync" />\n    </application>';
-    manifest = manifest.replace('</application>', serviceTag);
+      '            android:foregroundServiceType="dataSync" />'
+    );
+  }
+  if (!manifest.includes('MediaPlaybackService')) {
+    servicesToAdd.push(
+      '        <service\n' +
+      '            android:name="com.gavosta.streambridge.MediaPlaybackService"\n' +
+      '            android:exported="false"\n' +
+      '            android:foregroundServiceType="mediaPlayback" />'
+    );
+  }
+  if (servicesToAdd.length > 0 && manifest.includes('</application>')) {
+    manifest = manifest.replace(
+      '</application>',
+      `${servicesToAdd.join('\n')}\n    </application>`
+    );
   }
 
   fs.writeFileSync(manifestPath, manifest, 'utf8');
-  console.log('Patched AndroidManifest.xml with foreground dataSync service & permissions.');
+  console.log('Patched AndroidManifest.xml with foreground dataSync & mediaPlayback services.');
 }

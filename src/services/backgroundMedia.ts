@@ -1,0 +1,248 @@
+import { Track } from '../types/audio';
+
+export type NativeMediaControlAction =
+  | 'play'
+  | 'pause'
+  | 'next'
+  | 'previous'
+  | 'stop'
+  | 'seekTo';
+
+export interface NativeMediaControlEvent {
+  action: NativeMediaControlAction;
+  positionSec?: number;
+}
+
+interface MediaPlaybackPlugin {
+  updateMediaPlayback?: (opts: {
+    active: boolean;
+    isPlaying: boolean;
+    isBuffering: boolean;
+    title: string;
+    artist: string;
+    album: string;
+    duration: number;
+    position: number;
+  }) => Promise<{ active?: boolean }>;
+  stopMediaPlayback?: () => Promise<{ stopped?: boolean }>;
+  addListener?: (
+    eventName: 'mediaControl',
+    cb: (data: NativeMediaControlEvent) => void
+  ) => Promise<{ remove: () => Promise<void> }>;
+}
+
+function getNativeMediaPlugin(): MediaPlaybackPlugin | null {
+  if (typeof window === 'undefined') return null;
+  const cap = (
+    window as unknown as {
+      Capacitor?: {
+        isNativePlatform?: () => boolean;
+        Plugins?: { MediaVolume?: MediaPlaybackPlugin };
+      };
+    }
+  ).Capacitor;
+  if (!cap?.isNativePlatform?.() || !cap.Plugins?.MediaVolume) return null;
+  return cap.Plugins.MediaVolume;
+}
+
+let lastNativePositionSyncAt = 0;
+let lastNativeTrackId = '';
+let lastNativePlaying = false;
+let lastNativeBuffering = false;
+
+export function syncBackgroundMediaState(params: {
+  track: Track | null;
+  isPlaying: boolean;
+  isBuffering: boolean;
+  duration: number;
+  currentTime: number;
+}): void {
+  const { track, isPlaying, isBuffering, duration, currentTime } = params;
+  const safeDuration =
+    track && !track.isLive && Number.isFinite(duration) && duration > 0
+      ? duration
+      : track && !track.isLive && track.duration > 0
+      ? track.duration
+      : 0;
+  const safePosition =
+    Number.isFinite(currentTime) && currentTime >= 0 ? currentTime : 0;
+
+  // 1. Web / Chromium / iOS MediaSession API
+  if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+    try {
+      const ms = navigator.mediaSession;
+      if (!track) {
+        ms.metadata = null;
+        ms.playbackState = 'none';
+      } else {
+        if (typeof MediaMetadata !== 'undefined') {
+          const artwork: MediaImage[] = [];
+          if (track.artworkUrl && !track.artworkUrl.startsWith('blob:')) {
+            artwork.push({ src: track.artworkUrl, sizes: '512x512' });
+          } else {
+            artwork.push({ src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png' });
+          }
+          ms.metadata = new MediaMetadata({
+            title: track.title || 'StreamBridge',
+            artist: track.artist || 'StreamBridge',
+            album: track.album || '',
+            artwork,
+          });
+        }
+        ms.playbackState = isPlaying || isBuffering ? 'playing' : 'paused';
+        if (
+          typeof ms.setPositionState === 'function' &&
+          !track.isLive &&
+          safeDuration > 0
+        ) {
+          try {
+            ms.setPositionState({
+              duration: safeDuration,
+              playbackRate: 1,
+              position: Math.min(safeDuration, safePosition),
+            });
+          } catch {
+            // Some WebViews throw if duration/position mismatch slightly
+          }
+        }
+      }
+    } catch {
+      // Ignore MediaSession errors
+    }
+  }
+
+  // 2. Android Native Foreground MediaPlaybackService
+  const plugin = getNativeMediaPlugin();
+  if (!plugin?.updateMediaPlayback) return;
+
+  if (!track) {
+    if (lastNativeTrackId) {
+      lastNativeTrackId = '';
+      lastNativePlaying = false;
+      lastNativeBuffering = false;
+      void plugin.stopMediaPlayback?.().catch(() => {});
+    }
+    return;
+  }
+
+  const stateChanged =
+    track.id !== lastNativeTrackId ||
+    isPlaying !== lastNativePlaying ||
+    isBuffering !== lastNativeBuffering;
+
+  const now = Date.now();
+  if (!stateChanged && now - lastNativePositionSyncAt < 3000) {
+    return;
+  }
+
+  lastNativePositionSyncAt = now;
+  lastNativeTrackId = track.id;
+  lastNativePlaying = isPlaying;
+  lastNativeBuffering = isBuffering;
+
+  void plugin
+    .updateMediaPlayback({
+      active: true,
+      isPlaying,
+      isBuffering,
+      title: track.title || 'StreamBridge',
+      artist: track.artist || '',
+      album: track.album || '',
+      duration: safeDuration,
+      position: safePosition,
+    })
+    .catch(() => {});
+}
+
+export function registerMediaControlHandlers(handlers: {
+  onPlay: () => void;
+  onPause: () => void;
+  onNext: () => void;
+  onPrevious: () => void;
+  onSeekTo: (seconds: number) => void;
+}): () => void {
+  const cleanups: Array<() => void> = [];
+
+  if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+    const ms = navigator.mediaSession;
+    const trySet = (
+      action: MediaSessionAction,
+      fn: MediaSessionActionHandler | null
+    ) => {
+      try {
+        ms.setActionHandler(action, fn);
+      } catch {
+        // Unsupported action in older WebViews
+      }
+    };
+
+    trySet('play', () => handlers.onPlay());
+    trySet('pause', () => handlers.onPause());
+    trySet('nexttrack', () => handlers.onNext());
+    trySet('previoustrack', () => handlers.onPrevious());
+    trySet('stop', () => handlers.onPause());
+    trySet('seekto', (details) => {
+      if (typeof details.seekTime === 'number' && Number.isFinite(details.seekTime)) {
+        handlers.onSeekTo(details.seekTime);
+      }
+    });
+
+    cleanups.push(() => {
+      trySet('play', null);
+      trySet('pause', null);
+      trySet('nexttrack', null);
+      trySet('previoustrack', null);
+      trySet('stop', null);
+      trySet('seekto', null);
+    });
+  }
+
+  let disposed = false;
+  let nativeRemove: (() => Promise<void>) | null = null;
+  const plugin = getNativeMediaPlugin();
+  if (plugin?.addListener) {
+    void plugin
+      .addListener('mediaControl', (ev) => {
+        if (!ev?.action) return;
+        switch (ev.action) {
+          case 'play':
+            handlers.onPlay();
+            break;
+          case 'pause':
+          case 'stop':
+            handlers.onPause();
+            break;
+          case 'next':
+            handlers.onNext();
+            break;
+          case 'previous':
+            handlers.onPrevious();
+            break;
+          case 'seekTo':
+            if (typeof ev.positionSec === 'number' && Number.isFinite(ev.positionSec)) {
+              handlers.onSeekTo(ev.positionSec);
+            }
+            break;
+        }
+      })
+      .then((handle) => {
+        if (disposed) {
+          void handle.remove();
+        } else {
+          nativeRemove = handle.remove;
+        }
+      })
+      .catch(() => {});
+  }
+
+  cleanups.push(() => {
+    disposed = true;
+    if (nativeRemove) {
+      void nativeRemove().catch(() => {});
+    }
+  });
+
+  return () => {
+    for (const fn of cleanups) fn();
+  };
+}

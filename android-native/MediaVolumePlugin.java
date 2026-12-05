@@ -82,10 +82,22 @@ public class MediaVolumePlugin extends Plugin {
     getContext()
       .getContentResolver()
       .registerContentObserver(Settings.System.CONTENT_URI, true, volumeObserver);
+
+    MediaPlaybackService.setControlListener((action, seekPositionMs) -> {
+      keepWebViewAwakeInBackground(true);
+      JSObject payload = new JSObject();
+      payload.put("action", action);
+      if (seekPositionMs >= 0L) {
+        payload.put("positionSec", (double) seekPositionMs / 1000.0);
+      }
+      notifyListeners("mediaControl", payload);
+    });
   }
 
   @Override
   protected void handleOnDestroy() {
+    MediaPlaybackService.setControlListener(null);
+    MediaPlaybackService.stop(getContext());
     OfflineCacheService.stop(getContext());
     stopAuthPolling();
     if (authScheduler != null) {
@@ -555,9 +567,12 @@ public class MediaVolumePlugin extends Plugin {
     Activity activity = getActivity();
     if (activity == null || getBridge() == null || getBridge().getWebView() == null) return;
     final WebView wv = getBridge().getWebView();
+    final boolean shouldKeep =
+      keepAwake || OfflineCacheService.isRunning() || MediaPlaybackService.isSessionActive();
     activity.runOnUiThread(() -> {
       try {
-        if (keepAwake) {
+        if (shouldKeep) {
+          wv.onResume();
           wv.resumeTimers();
           if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
@@ -572,12 +587,7 @@ public class MediaVolumePlugin extends Plugin {
     });
   }
 
-  @PluginMethod
-  public void startBackgroundCache(PluginCall call) {
-    int completed = call.getInt("completed", 0);
-    int total = call.getInt("total", 0);
-    String title = call.getString("title", "");
-
+  private void ensureNotificationPermissionIfNeeded() {
     if (Build.VERSION.SDK_INT >= 33) {
       Activity activity = getActivity();
       if (
@@ -591,6 +601,69 @@ public class MediaVolumePlugin extends Plugin {
         }
       }
     }
+  }
+
+  @PluginMethod
+  public void updateMediaPlayback(PluginCall call) {
+    boolean active = Boolean.TRUE.equals(call.getBoolean("active", true));
+    boolean isPlaying = Boolean.TRUE.equals(call.getBoolean("isPlaying", false));
+    boolean isBuffering = Boolean.TRUE.equals(call.getBoolean("isBuffering", false));
+    String title = call.getString("title", "StreamBridge");
+    String artist = call.getString("artist", "");
+    String album = call.getString("album", "");
+    Double durationSec = call.getDouble("duration", 0.0);
+    Double positionSec = call.getDouble("position", 0.0);
+
+    if (!active) {
+      MediaPlaybackService.stop(getContext());
+      keepWebViewAwakeInBackground(false);
+      JSObject res = new JSObject();
+      res.put("active", false);
+      call.resolve(res);
+      return;
+    }
+
+    if (!MediaPlaybackService.isSessionActive()) {
+      ensureNotificationPermissionIfNeeded();
+    }
+
+    long durationMs = durationSec != null ? Math.max(0L, Math.round(durationSec * 1000.0)) : 0L;
+    long positionMs = positionSec != null ? Math.max(0L, Math.round(positionSec * 1000.0)) : 0L;
+
+    MediaPlaybackService.startOrUpdate(
+      getContext(),
+      isPlaying,
+      isBuffering,
+      title,
+      artist,
+      album,
+      durationMs,
+      positionMs
+    );
+    keepWebViewAwakeInBackground(true);
+
+    JSObject res = new JSObject();
+    res.put("active", true);
+    call.resolve(res);
+  }
+
+  @PluginMethod
+  public void stopMediaPlayback(PluginCall call) {
+    MediaPlaybackService.stop(getContext());
+    keepWebViewAwakeInBackground(false);
+
+    JSObject res = new JSObject();
+    res.put("stopped", true);
+    call.resolve(res);
+  }
+
+  @PluginMethod
+  public void startBackgroundCache(PluginCall call) {
+    int completed = call.getInt("completed", 0);
+    int total = call.getInt("total", 0);
+    String title = call.getString("title", "");
+
+    ensureNotificationPermissionIfNeeded();
 
     OfflineCacheService.start(getContext(), completed, total, title);
     keepWebViewAwakeInBackground(true);

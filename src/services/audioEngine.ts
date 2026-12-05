@@ -1,7 +1,7 @@
 import { DEFAULT_EQ_BANDS } from '../data/defaultCatalog';
 import { EqBand, Track } from '../types/audio';
 import { getSynthTrackBlobUrl } from '../utils/synthTracks';
-import { getOfflineBlobUrl } from './offlineStore';
+import { getCachedOfflineBlobUrlSync, getOfflineBlobUrl } from './offlineStore';
 
 export interface AudioEngineCallbacks {
   onTimeUpdate: (currentTime: number, duration: number) => void;
@@ -34,28 +34,104 @@ class StreamBridgeAudioEngine {
   private triedFallbackForCurrent = false;
   private callbacks: AudioEngineCallbacks | null = null;
 
+  private loadId = 0;
+  private endedDispatchedForLoadId = -1;
+  private transitioning = false;
+  private userPaused = false;
+  private endWatchdogTimer: ReturnType<typeof setInterval> | null = null;
+
   constructor() {
     this.corsAudio = new Audio();
     this.corsAudio.crossOrigin = 'anonymous';
-    this.corsAudio.preload = 'metadata';
+    this.corsAudio.preload = 'auto';
 
     this.fallbackAudio = new Audio();
-    this.fallbackAudio.preload = 'metadata';
+    this.fallbackAudio.preload = 'auto';
 
     this.activeElement = this.corsAudio;
     this.bindEvents(this.corsAudio, true);
     this.bindEvents(this.fallbackAudio, false);
+    this.bindVisibilityRecovery();
   }
 
   public setCallbacks(callbacks: AudioEngineCallbacks) {
     this.callbacks = callbacks;
   }
 
+  private dispatchEnded(expectedLoadId: number) {
+    if (expectedLoadId !== this.loadId) return;
+    if (this.endedDispatchedForLoadId === expectedLoadId) return;
+    this.endedDispatchedForLoadId = expectedLoadId;
+    this.stopEndWatchdog();
+    this.callbacks?.onPlayStateChange(false);
+    this.callbacks?.onEnded();
+  }
+
+  private startEndWatchdog() {
+    if (this.endWatchdogTimer) return;
+    this.endWatchdogTimer = setInterval(() => {
+      const el = this.activeElement;
+      const track = this.currentTrack;
+      if (!track || track.isLive || this.repeatOne || this.transitioning) return;
+
+      const dur = Number.isFinite(el.duration) ? el.duration : 0;
+      const pos = Number.isFinite(el.currentTime) ? el.currentTime : 0;
+
+      if (el.ended || (el.paused && !this.userPaused && dur > 1 && pos >= dur - 0.35)) {
+        this.dispatchEnded(this.loadId);
+      }
+    }, 800);
+  }
+
+  private stopEndWatchdog() {
+    if (this.endWatchdogTimer) {
+      clearInterval(this.endWatchdogTimer);
+      this.endWatchdogTimer = null;
+    }
+  }
+
+  private bindVisibilityRecovery() {
+    if (typeof document === 'undefined') return;
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible') return;
+      const el = this.activeElement;
+      const track = this.currentTrack;
+      if (!track || track.isLive) return;
+
+      if (
+        this.activeElement === this.corsAudio &&
+        this.audioCtx &&
+        this.audioCtx.state !== 'running' &&
+        !el.paused
+      ) {
+        void this.audioCtx.resume().catch(() => {});
+      }
+
+      const dur = Number.isFinite(el.duration) ? el.duration : 0;
+      const pos = Number.isFinite(el.currentTime) ? el.currentTime : 0;
+      if (
+        !this.repeatOne &&
+        (el.ended || (el.paused && !this.userPaused && dur > 1 && pos >= dur - 0.35))
+      ) {
+        this.dispatchEnded(this.loadId);
+      }
+    });
+  }
+
   private bindEvents(el: HTMLAudioElement, isCorsEl: boolean) {
     el.addEventListener('timeupdate', () => {
       if (el !== this.activeElement) return;
       const dur = Number.isFinite(el.duration) ? el.duration : 0;
-      this.callbacks?.onTimeUpdate(el.currentTime || 0, dur);
+      const pos = el.currentTime || 0;
+      this.callbacks?.onTimeUpdate(pos, dur);
+      if (
+        !this.repeatOne &&
+        !this.currentTrack?.isLive &&
+        !this.transitioning &&
+        (el.ended || (dur > 1 && pos >= dur - 0.08 && el.paused && !this.userPaused))
+      ) {
+        this.dispatchEnded(this.loadId);
+      }
     });
 
     el.addEventListener('loadedmetadata', () => {
@@ -66,17 +142,29 @@ class StreamBridgeAudioEngine {
 
     el.addEventListener('playing', () => {
       if (el !== this.activeElement) return;
+      this.userPaused = false;
+      this.startEndWatchdog();
       this.callbacks?.onBufferingChange(false);
       this.callbacks?.onPlayStateChange(true);
     });
 
     el.addEventListener('pause', () => {
-      if (el !== this.activeElement) return;
+      if (el !== this.activeElement || this.transitioning) return;
+      const dur = Number.isFinite(el.duration) ? el.duration : 0;
+      const pos = Number.isFinite(el.currentTime) ? el.currentTime : 0;
+      if (
+        !this.repeatOne &&
+        !this.currentTrack?.isLive &&
+        (el.ended || (!this.userPaused && dur > 1 && pos >= dur - 0.35))
+      ) {
+        this.dispatchEnded(this.loadId);
+        return;
+      }
       this.callbacks?.onPlayStateChange(false);
     });
 
     el.addEventListener('waiting', () => {
-      if (el !== this.activeElement) return;
+      if (el !== this.activeElement || this.transitioning) return;
       this.callbacks?.onBufferingChange(true);
     });
 
@@ -87,12 +175,11 @@ class StreamBridgeAudioEngine {
 
     el.addEventListener('ended', () => {
       if (el !== this.activeElement) return;
-      this.callbacks?.onPlayStateChange(false);
-      this.callbacks?.onEnded();
+      this.dispatchEnded(this.loadId);
     });
 
     el.addEventListener('error', () => {
-      if (el !== this.activeElement) return;
+      if (el !== this.activeElement || this.transitioning) return;
       // If CORS-enabled audio fails on a remote stream, retry seamlessly via non-CORS fallback element
       if (
         isCorsEl &&
@@ -103,10 +190,11 @@ class StreamBridgeAudioEngine {
         )
       ) {
         this.triedFallbackForCurrent = true;
-        void this.switchToFallbackAndPlay();
+        void this.switchToFallbackAndPlay(this.loadId);
         return;
       }
 
+      this.stopEndWatchdog();
       this.callbacks?.onBufferingChange(false);
       this.callbacks?.onPlayStateChange(false);
       this.callbacks?.onError(
@@ -157,6 +245,18 @@ class StreamBridgeAudioEngine {
     this.analyserNode = analyser;
   }
 
+  private resolvePlayableUrlSync(track: Track): string | null {
+    if (track.isOffline || track.sourceType === 'local') {
+      const cached = getCachedOfflineBlobUrlSync(track.id);
+      if (cached) return cached;
+      return null;
+    }
+    if (track.sourceType === 'library' && track.synthPreset) {
+      return getSynthTrackBlobUrl(track.synthPreset, track.duration || 28);
+    }
+    return track.streamUrl;
+  }
+
   private async resolvePlayableUrlAsync(track: Track): Promise<string> {
     if (track.isOffline || track.sourceType === 'local') {
       const offlineUrl = await getOfflineBlobUrl(track.id);
@@ -168,113 +268,245 @@ class StreamBridgeAudioEngine {
     return track.streamUrl;
   }
 
-  private async switchToFallbackAndPlay() {
+  public prewarmTrack(track: Track | null) {
+    if (!track) return;
+    if (track.isOffline || track.sourceType === 'local') {
+      void getOfflineBlobUrl(track.id).catch(() => {});
+    } else if (track.sourceType === 'library' && track.synthPreset) {
+      try {
+        getSynthTrackBlobUrl(track.synthPreset, track.duration || 28);
+      } catch {
+        // Ignore synth prewarm error
+      }
+    }
+  }
+
+  private async switchToFallbackAndPlay(expectedLoadId?: number, preResolvedUrl?: string) {
     if (!this.currentTrack) return;
-    const url = await this.resolvePlayableUrlAsync(this.currentTrack);
-    this.corsAudio.pause();
-    this.corsAudio.removeAttribute('src');
+    if (expectedLoadId !== undefined && expectedLoadId !== this.loadId) return;
 
-    this.activeElement = this.fallbackAudio;
-    this.webAudioActive = false;
-    this.callbacks?.onWebAudioModeChange(false);
+    const targetLoadId = expectedLoadId ?? this.loadId;
+    const track = this.currentTrack;
+    const url = preResolvedUrl ?? (this.resolvePlayableUrlSync(track) || (await this.resolvePlayableUrlAsync(track)));
+    if (targetLoadId !== this.loadId || !url) return;
 
-    this.fallbackAudio.src = url;
-    this.fallbackAudio.volume = this.muted ? 0 : this.volume;
-    this.fallbackAudio.playbackRate = this.currentTrack.isLive ? 1 : this.playbackRate;
+    this.transitioning = true;
+    try {
+      this.corsAudio.pause();
+      this.corsAudio.removeAttribute('src');
+      this.activeElement = this.fallbackAudio;
+      this.webAudioActive = false;
+      this.callbacks?.onWebAudioModeChange(false);
+
+      this.fallbackAudio.src = url;
+      this.fallbackAudio.playbackRate = track.isLive ? 1 : this.playbackRate;
+      this.fallbackAudio.loop = this.repeatOne && !track.isLive;
+      this.applyVolume();
+    } finally {
+      this.transitioning = false;
+    }
+
     try {
       await this.fallbackAudio.play();
+      if (targetLoadId === this.loadId) {
+        this.startEndWatchdog();
+      }
     } catch {
+      if (targetLoadId !== this.loadId) return;
+      this.stopEndWatchdog();
       this.callbacks?.onBufferingChange(false);
       this.callbacks?.onPlayStateChange(false);
       this.callbacks?.onError(
-        `Le flux "${this.currentTrack.title}" est inaccessible ou bloqué par le serveur.`
+        `Le flux "${track.title}" est inaccessible ou bloqué par le serveur.`
       );
     }
   }
 
+  private startPlaybackOnElement(
+    targetEl: HTMLAudioElement,
+    otherEl: HTMLAudioElement,
+    url: string,
+    track: Track,
+    autoPlay: boolean,
+    myLoadId: number,
+    usingWebAudio: boolean
+  ) {
+    this.transitioning = true;
+    try {
+      otherEl.pause();
+      this.activeElement = targetEl;
+      this.webAudioActive = usingWebAudio;
+      this.callbacks?.onWebAudioModeChange(usingWebAudio);
+
+      targetEl.src = url;
+      targetEl.playbackRate = track.isLive ? 1 : this.playbackRate;
+      this.corsAudio.loop = this.repeatOne && !track.isLive;
+      this.fallbackAudio.loop = this.repeatOne && !track.isLive;
+      this.applyVolume();
+    } finally {
+      this.transitioning = false;
+    }
+
+    if (!autoPlay) return;
+
+    this.userPaused = false;
+    this.callbacks?.onBufferingChange(true);
+    this.startEndWatchdog();
+
+    const playPromise = targetEl.play();
+    if (playPromise && typeof playPromise.then === 'function') {
+      playPromise.catch((err) => {
+        if (myLoadId !== this.loadId) return;
+        const isAbort = err instanceof DOMException && err.name === 'AbortError';
+        if (isAbort) return;
+
+        if (targetEl === this.corsAudio && !this.triedFallbackForCurrent) {
+          this.triedFallbackForCurrent = true;
+          void this.switchToFallbackAndPlay(myLoadId, url);
+          return;
+        }
+
+        this.stopEndWatchdog();
+        this.callbacks?.onBufferingChange(false);
+        this.callbacks?.onPlayStateChange(false);
+      });
+    }
+  }
+
   public async loadAndPlay(track: Track, autoPlay = true) {
+    const myLoadId = ++this.loadId;
+    this.endedDispatchedForLoadId = -1;
     this.currentTrack = track;
     this.triedFallbackForCurrent = false;
+    this.userPaused = !autoPlay;
 
-    const url = await this.resolvePlayableUrlAsync(track);
+    let url = this.resolvePlayableUrlSync(track);
+    if (url === null) {
+      url = await this.resolvePlayableUrlAsync(track);
+      if (myLoadId !== this.loadId) return;
+    }
 
     if ((!url && track.sourceType !== 'library') || (track.needsRelink && !url)) {
+      this.stopEndWatchdog();
       this.callbacks?.onError(
         `"${track.title}" n'est pas en cache hors ligne. Réimportez le fichier ou resynchronisez.`
       );
       return;
     }
 
-    // Stop both before loading new source
-    this.corsAudio.pause();
-    this.fallbackAudio.pause();
-
-    // Use Web Audio graph on corsAudio first
-    this.activeElement = this.corsAudio;
     this.initWebAudioIfNeeded();
-    if (this.audioCtx && this.audioCtx.state === 'suspended') {
+
+    const isHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+    const ctxSuspended = Boolean(this.audioCtx && this.audioCtx.state !== 'running');
+
+    if (this.audioCtx && ctxSuspended) {
       try {
-        await this.audioCtx.resume();
+        const resumePromise = this.audioCtx.resume();
+        if (!isHidden) {
+          await Promise.race([
+            resumePromise,
+            new Promise<void>((resolve) => setTimeout(resolve, 120)),
+          ]);
+        }
       } catch {
-        // Ignore resume failure prior to gesture
+        // Ignore resume failure
       }
+      if (myLoadId !== this.loadId) return;
     }
 
-    this.webAudioActive = Boolean(this.audioCtx && this.sourceNode);
-    this.callbacks?.onWebAudioModeChange(this.webAudioActive);
+    const canUseWebAudio =
+      Boolean(this.audioCtx && this.sourceNode) &&
+      (!isHidden || this.audioCtx?.state === 'running');
 
-    this.corsAudio.src = url;
-    this.corsAudio.playbackRate = track.isLive ? 1 : this.playbackRate;
-    this.corsAudio.loop = this.repeatOne && !track.isLive;
-    this.fallbackAudio.loop = this.repeatOne && !track.isLive;
-    this.applyVolume();
-
-    if (autoPlay) {
-      this.callbacks?.onBufferingChange(true);
-      try {
-        await this.corsAudio.play();
-      } catch (err) {
-        // If playback threw due to CORS or autoplay restriction, fallback element might be needed on network error
-        if (err instanceof DOMException && err.name === 'NotAllowedError') {
-          this.callbacks?.onBufferingChange(false);
-          this.callbacks?.onPlayStateChange(false);
-        }
-      }
+    if (canUseWebAudio) {
+      this.startPlaybackOnElement(
+        this.corsAudio,
+        this.fallbackAudio,
+        url,
+        track,
+        autoPlay,
+        myLoadId,
+        true
+      );
+    } else {
+      // When screen is off and AudioContext is suspended, bypass WebAudio and use direct native <audio>
+      // so audio output and subsequent track transitions keep playing reliably.
+      this.triedFallbackForCurrent = true;
+      this.startPlaybackOnElement(
+        this.fallbackAudio,
+        this.corsAudio,
+        url,
+        track,
+        autoPlay,
+        myLoadId,
+        false
+      );
     }
   }
 
   public async togglePlay(): Promise<boolean> {
     if (!this.currentTrack) return false;
     if (this.activeElement.paused) {
-      if (this.audioCtx && this.audioCtx.state === 'suspended') {
-        await this.audioCtx.resume();
+      this.userPaused = false;
+      if (this.activeElement === this.corsAudio && this.audioCtx && this.audioCtx.state === 'suspended') {
+        try {
+          await this.audioCtx.resume();
+        } catch {
+          // Ignore resume failure
+        }
       }
       try {
         await this.activeElement.play();
+        this.startEndWatchdog();
         return true;
       } catch {
         return false;
       }
     } else {
+      this.userPaused = true;
       this.activeElement.pause();
       return false;
     }
   }
 
+  public async playIfPaused(): Promise<boolean> {
+    if (!this.currentTrack) return false;
+    if (!this.activeElement.paused) return true;
+    this.userPaused = false;
+    if (this.activeElement === this.corsAudio && this.audioCtx && this.audioCtx.state === 'suspended') {
+      try {
+        await this.audioCtx.resume();
+      } catch {
+        // Ignore resume failure
+      }
+    }
+    try {
+      await this.activeElement.play();
+      this.startEndWatchdog();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   public pause() {
+    this.userPaused = true;
     this.activeElement.pause();
   }
 
   public setRepeatOne(enabled: boolean) {
     this.repeatOne = enabled;
-    this.corsAudio.loop = enabled;
-    this.fallbackAudio.loop = enabled;
+    const isLive = Boolean(this.currentTrack?.isLive);
+    this.corsAudio.loop = enabled && !isLive;
+    this.fallbackAudio.loop = enabled && !isLive;
   }
 
   public async replayCurrent() {
     if (!this.currentTrack) return;
+    this.endedDispatchedForLoadId = -1;
+    this.userPaused = false;
     if (this.activeElement && this.activeElement.src) {
-      if (this.audioCtx && this.audioCtx.state === 'suspended') {
+      if (this.activeElement === this.corsAudio && this.audioCtx && this.audioCtx.state === 'suspended') {
         try {
           await this.audioCtx.resume();
         } catch {
@@ -284,6 +516,7 @@ class StreamBridgeAudioEngine {
       try {
         this.activeElement.currentTime = 0;
         await this.activeElement.play();
+        this.startEndWatchdog();
         return;
       } catch {
         // Fallback to full reload if direct replay fails
