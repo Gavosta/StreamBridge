@@ -2,10 +2,13 @@ import { AudioQualityFormat, CacheOptions, Track } from '../types/audio';
 import { getSynthTrackBlobUrl } from '../utils/synthTracks';
 
 const DB_NAME = 'streambridge_offline_v2';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const AUDIO_STORE = 'audio_blobs';
 const ARTWORK_STORE = 'artwork_blobs';
 const LYRICS_STORE = 'lyrics_cache';
+const META_STORE = 'offline_meta';
+const MAX_ARTWORK_DIM = 600;
+const ARTWORK_COMPRESS_THRESHOLD_BYTES = 90 * 1024;
 
 interface StoredAudioRecord {
   trackId: string;
@@ -14,6 +17,12 @@ interface StoredAudioRecord {
   sizeBytes: number;
   format: string;
   bitrate: number;
+  cachedAt: number;
+}
+
+interface StoredAudioMetaRecord {
+  trackId: string;
+  sizeBytes: number;
   cachedAt: number;
 }
 
@@ -32,6 +41,8 @@ interface StoredLyricsRecord {
 
 const memoryBlobUrlCache = new Map<string, string>();
 const memoryArtworkUrlCache = new Map<string, string>();
+const inFlightArtworkReads = new Map<string, Promise<string | null>>();
+const predecodedArtworkUrls = new Set<string>();
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 let lyricsBackendUnavailable = false;
@@ -55,6 +66,9 @@ function openDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(LYRICS_STORE)) {
         db.createObjectStore(LYRICS_STORE, { keyPath: 'trackId' });
+      }
+      if (!db.objectStoreNames.contains(META_STORE)) {
+        db.createObjectStore(META_STORE, { keyPath: 'trackId' });
       }
     };
     req.onsuccess = () => {
@@ -101,6 +115,7 @@ export async function saveOfflineBlob(
   createObjectUrl = true
 ): Promise<{ sizeBytes: number; objectUrl: string }> {
   const db = await openDb();
+  const now = Date.now();
   const record: StoredAudioRecord = {
     trackId,
     blob,
@@ -108,12 +123,18 @@ export async function saveOfflineBlob(
     sizeBytes: blob.size,
     format,
     bitrate,
-    cachedAt: Date.now(),
+    cachedAt: now,
+  };
+  const metaRecord: StoredAudioMetaRecord = {
+    trackId,
+    sizeBytes: blob.size,
+    cachedAt: now,
   };
 
   await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(AUDIO_STORE, 'readwrite');
+    const tx = db.transaction([AUDIO_STORE, META_STORE], 'readwrite');
     tx.objectStore(AUDIO_STORE).put(record);
+    tx.objectStore(META_STORE).put(metaRecord);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error || new Error('Erreur sauvegarde hors ligne'));
   });
@@ -129,16 +150,66 @@ export async function saveOfflineBlob(
   return { sizeBytes: blob.size, objectUrl };
 }
 
+async function optimizeArtworkBlob(blob: Blob): Promise<Blob> {
+  if (!blob || blob.size <= ARTWORK_COMPRESS_THRESHOLD_BYTES) {
+    return blob;
+  }
+  if (typeof window === 'undefined' || typeof createImageBitmap !== 'function') {
+    return blob;
+  }
+  let bitmap: ImageBitmap | null = null;
+  try {
+    bitmap = await createImageBitmap(blob);
+    const { width, height } = bitmap;
+    if (!width || !height) return blob;
+    const scale = Math.min(1, MAX_ARTWORK_DIM / Math.max(width, height));
+    const targetW = Math.max(1, Math.round(width * scale));
+    const targetH = Math.max(1, Math.round(height * scale));
+
+    if (typeof OffscreenCanvas !== 'undefined') {
+      const canvas = new OffscreenCanvas(targetW, targetH);
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return blob;
+      ctx.drawImage(bitmap, 0, 0, targetW, targetH);
+      const out = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.85 });
+      return out && out.size > 0 && out.size < blob.size ? out : blob;
+    }
+
+    if (typeof document !== 'undefined') {
+      const canvas = document.createElement('canvas');
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return blob;
+      ctx.drawImage(bitmap, 0, 0, targetW, targetH);
+      const out = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob((res) => resolve(res), 'image/jpeg', 0.85)
+      );
+      return out && out.size > 0 && out.size < blob.size ? out : blob;
+    }
+    return blob;
+  } catch {
+    return blob;
+  } finally {
+    try {
+      bitmap?.close();
+    } catch {
+      // Ignore
+    }
+  }
+}
+
 export async function saveOfflineArtwork(
   trackId: string,
   blob: Blob,
   createObjectUrl = true
 ): Promise<string> {
+  const optimizedBlob = await optimizeArtworkBlob(blob);
   const db = await openDb();
   const record: StoredArtworkRecord = {
     trackId,
-    blob,
-    sizeBytes: blob.size,
+    blob: optimizedBlob,
+    sizeBytes: optimizedBlob.size,
     cachedAt: Date.now(),
   };
   await new Promise<void>((resolve, reject) => {
@@ -152,7 +223,7 @@ export async function saveOfflineArtwork(
   }
   const existing = memoryArtworkUrlCache.get(trackId);
   if (existing) URL.revokeObjectURL(existing);
-  const url = URL.createObjectURL(blob);
+  const url = URL.createObjectURL(optimizedBlob);
   memoryArtworkUrlCache.set(trackId, url);
   return url;
 }
@@ -228,24 +299,85 @@ export async function getOfflineAudioBlob(trackId: string): Promise<Blob | null>
   }
 }
 
+export function getCachedOfflineArtworkUrlSync(trackId?: string | null): string | null {
+  if (!trackId) return null;
+  return memoryArtworkUrlCache.get(trackId) ?? null;
+}
+
+export function preloadArtworkUrl(url?: string | null): void {
+  if (!url || typeof window === 'undefined' || typeof Image === 'undefined') return;
+  if (predecodedArtworkUrls.has(url)) return;
+  if (predecodedArtworkUrls.size >= 80) {
+    const first = predecodedArtworkUrls.values().next().value;
+    if (first) predecodedArtworkUrls.delete(first);
+  }
+  predecodedArtworkUrls.add(url);
+  try {
+    const img = new Image();
+    img.referrerPolicy = 'no-referrer';
+    img.decoding = 'async';
+    img.src = url;
+    if (typeof img.decode === 'function') {
+      void img.decode().catch(() => {});
+    }
+  } catch {
+    // Ignore preload failures
+  }
+}
+
 export async function getOfflineArtworkUrl(trackId: string): Promise<string | null> {
   const cached = memoryArtworkUrlCache.get(trackId);
   if (cached) return cached;
-  try {
-    const db = await openDb();
-    const record = await new Promise<StoredArtworkRecord | undefined>((resolve, reject) => {
-      const tx = db.transaction(ARTWORK_STORE, 'readonly');
-      const req = tx.objectStore(ARTWORK_STORE).get(trackId);
-      req.onsuccess = () => resolve(req.result as StoredArtworkRecord | undefined);
-      req.onerror = () => reject(req.error);
-    });
-    if (!record?.blob) return null;
-    const url = URL.createObjectURL(record.blob);
-    memoryArtworkUrlCache.set(trackId, url);
-    return url;
-  } catch {
-    return null;
+  const existingPending = inFlightArtworkReads.get(trackId);
+  if (existingPending) return existingPending;
+
+  const task = (async () => {
+    try {
+      const db = await openDb();
+      const record = await new Promise<StoredArtworkRecord | undefined>((resolve, reject) => {
+        const tx = db.transaction(ARTWORK_STORE, 'readonly');
+        const req = tx.objectStore(ARTWORK_STORE).get(trackId);
+        req.onsuccess = () => resolve(req.result as StoredArtworkRecord | undefined);
+        req.onerror = () => reject(req.error);
+      });
+      if (!record?.blob) return null;
+      const again = memoryArtworkUrlCache.get(trackId);
+      if (again) return again;
+      const url = URL.createObjectURL(record.blob);
+      memoryArtworkUrlCache.set(trackId, url);
+      return url;
+    } catch {
+      return null;
+    } finally {
+      inFlightArtworkReads.delete(trackId);
+    }
+  })();
+
+  inFlightArtworkReads.set(trackId, task);
+  return task;
+}
+
+export async function prewarmTrackArtwork(
+  track?: { id: string; artworkUrl?: string; hasCachedArtwork?: boolean } | null
+): Promise<string | null> {
+  if (!track) return null;
+  const syncUrl = memoryArtworkUrlCache.get(track.id);
+  if (syncUrl) {
+    preloadArtworkUrl(syncUrl);
+    return syncUrl;
   }
+  if (track.hasCachedArtwork) {
+    const url = await getOfflineArtworkUrl(track.id);
+    if (url) {
+      preloadArtworkUrl(url);
+      return url;
+    }
+  }
+  if (track.artworkUrl) {
+    preloadArtworkUrl(track.artworkUrl);
+    return track.artworkUrl;
+  }
+  return null;
 }
 
 export async function getOfflineLyrics(trackId: string): Promise<string | null> {
@@ -263,6 +395,33 @@ export async function getOfflineLyrics(trackId: string): Promise<string | null> 
   }
 }
 
+async function backfillAudioMetaSizes(db: IDBDatabase, missingIds: string[]): Promise<void> {
+  for (const trackId of missingIds) {
+    try {
+      const rec = await new Promise<StoredAudioRecord | undefined>((resolve) => {
+        const tx = db.transaction(AUDIO_STORE, 'readonly');
+        const req = tx.objectStore(AUDIO_STORE).get(trackId);
+        req.onsuccess = () => resolve(req.result as StoredAudioRecord | undefined);
+        req.onerror = () => resolve(undefined);
+      });
+      if (!rec) continue;
+      const meta: StoredAudioMetaRecord = {
+        trackId,
+        sizeBytes: typeof rec.sizeBytes === 'number' ? rec.sizeBytes : rec.blob?.size || 0,
+        cachedAt: typeof rec.cachedAt === 'number' ? rec.cachedAt : Date.now(),
+      };
+      await new Promise<void>((resolve) => {
+        const tx = db.transaction(META_STORE, 'readwrite');
+        tx.objectStore(META_STORE).put(meta);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      });
+    } catch {
+      // Ignore single-entry backfill errors
+    }
+  }
+}
+
 export async function getAllOfflineSnapshot(): Promise<{
   audioBytes: Record<string, number>;
   artworkIds: Set<string>;
@@ -270,17 +429,27 @@ export async function getAllOfflineSnapshot(): Promise<{
 }> {
   try {
     const db = await openDb();
-    const [audios, artworks, lyricsList] = await Promise.all([
-      new Promise<StoredAudioRecord[]>((resolve) => {
+    const [audioKeys, metaList, artworkKeys, lyricsList] = await Promise.all([
+      new Promise<IDBValidKey[]>((resolve) => {
         const tx = db.transaction(AUDIO_STORE, 'readonly');
-        const req = tx.objectStore(AUDIO_STORE).getAll();
-        req.onsuccess = () => resolve((req.result as StoredAudioRecord[]) || []);
+        const req = tx.objectStore(AUDIO_STORE).getAllKeys();
+        req.onsuccess = () => resolve(req.result || []);
         req.onerror = () => resolve([]);
       }),
-      new Promise<StoredArtworkRecord[]>((resolve) => {
+      new Promise<StoredAudioMetaRecord[]>((resolve) => {
+        if (!db.objectStoreNames.contains(META_STORE)) {
+          resolve([]);
+          return;
+        }
+        const tx = db.transaction(META_STORE, 'readonly');
+        const req = tx.objectStore(META_STORE).getAll();
+        req.onsuccess = () => resolve((req.result as StoredAudioMetaRecord[]) || []);
+        req.onerror = () => resolve([]);
+      }),
+      new Promise<IDBValidKey[]>((resolve) => {
         const tx = db.transaction(ARTWORK_STORE, 'readonly');
-        const req = tx.objectStore(ARTWORK_STORE).getAll();
-        req.onsuccess = () => resolve((req.result as StoredArtworkRecord[]) || []);
+        const req = tx.objectStore(ARTWORK_STORE).getAllKeys();
+        req.onsuccess = () => resolve(req.result || []);
         req.onerror = () => resolve([]);
       }),
       new Promise<StoredLyricsRecord[]>((resolve) => {
@@ -291,18 +460,32 @@ export async function getAllOfflineSnapshot(): Promise<{
       }),
     ]);
 
-    const audioBytes: Record<string, number> = {};
-    for (const a of audios) {
-      if (a && typeof a.trackId === 'string') {
-        audioBytes[a.trackId] = typeof a.sizeBytes === 'number' ? a.sizeBytes : 0;
+    const metaSizeById = new Map<string, number>();
+    for (const m of metaList) {
+      if (m && typeof m.trackId === 'string') {
+        metaSizeById.set(m.trackId, typeof m.sizeBytes === 'number' ? m.sizeBytes : 0);
       }
     }
 
-    const artworkIds = new Set<string>(
-      artworks
-        .filter((a): a is StoredArtworkRecord => Boolean(a && typeof a.trackId === 'string'))
-        .map((a) => a.trackId)
-    );
+    const audioBytes: Record<string, number> = {};
+    const missingMetaIds: string[] = [];
+    for (const rawKey of audioKeys) {
+      const id = String(rawKey);
+      if (metaSizeById.has(id)) {
+        audioBytes[id] = metaSizeById.get(id) ?? 0;
+      } else {
+        audioBytes[id] = 0;
+        missingMetaIds.push(id);
+      }
+    }
+
+    if (missingMetaIds.length > 0 && db.objectStoreNames.contains(META_STORE)) {
+      setTimeout(() => {
+        void backfillAudioMetaSizes(db, missingMetaIds);
+      }, 1500);
+    }
+
+    const artworkIds = new Set<string>(artworkKeys.map(String));
     const lyricsMap: Record<string, string> = {};
     for (const l of lyricsList) {
       if (l && typeof l.trackId === 'string' && typeof l.lyrics === 'string') {
@@ -327,13 +510,20 @@ export async function deleteOfflineTrack(trackId: string): Promise<void> {
     URL.revokeObjectURL(existingArt);
     memoryArtworkUrlCache.delete(trackId);
   }
+  inFlightArtworkReads.delete(trackId);
   try {
     const db = await openDb();
+    const stores = db.objectStoreNames.contains(META_STORE)
+      ? [AUDIO_STORE, ARTWORK_STORE, LYRICS_STORE, META_STORE]
+      : [AUDIO_STORE, ARTWORK_STORE, LYRICS_STORE];
     await new Promise<void>((resolve) => {
-      const tx = db.transaction([AUDIO_STORE, ARTWORK_STORE, LYRICS_STORE], 'readwrite');
+      const tx = db.transaction(stores, 'readwrite');
       tx.objectStore(AUDIO_STORE).delete(trackId);
       tx.objectStore(ARTWORK_STORE).delete(trackId);
       tx.objectStore(LYRICS_STORE).delete(trackId);
+      if (db.objectStoreNames.contains(META_STORE)) {
+        tx.objectStore(META_STORE).delete(trackId);
+      }
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
     });
@@ -357,19 +547,26 @@ export async function deleteOfflineTracksBatch(trackIds: string[]): Promise<void
       URL.revokeObjectURL(existingArt);
       memoryArtworkUrlCache.delete(trackId);
     }
+    inFlightArtworkReads.delete(trackId);
   }
 
   try {
     const db = await openDb();
+    const hasMeta = db.objectStoreNames.contains(META_STORE);
+    const stores = hasMeta
+      ? [AUDIO_STORE, ARTWORK_STORE, LYRICS_STORE, META_STORE]
+      : [AUDIO_STORE, ARTWORK_STORE, LYRICS_STORE];
     await new Promise<void>((resolve) => {
-      const tx = db.transaction([AUDIO_STORE, ARTWORK_STORE, LYRICS_STORE], 'readwrite');
+      const tx = db.transaction(stores, 'readwrite');
       const audioStore = tx.objectStore(AUDIO_STORE);
       const artStore = tx.objectStore(ARTWORK_STORE);
       const lyricsStore = tx.objectStore(LYRICS_STORE);
+      const metaStore = hasMeta ? tx.objectStore(META_STORE) : null;
       for (const trackId of uniqueIds) {
         audioStore.delete(trackId);
         artStore.delete(trackId);
         lyricsStore.delete(trackId);
+        metaStore?.delete(trackId);
       }
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
@@ -384,13 +581,20 @@ export async function clearAllOfflineTracks(): Promise<void> {
   for (const url of memoryArtworkUrlCache.values()) URL.revokeObjectURL(url);
   memoryBlobUrlCache.clear();
   memoryArtworkUrlCache.clear();
+  inFlightArtworkReads.clear();
+  predecodedArtworkUrls.clear();
   try {
     const db = await openDb();
+    const hasMeta = db.objectStoreNames.contains(META_STORE);
+    const stores = hasMeta
+      ? [AUDIO_STORE, ARTWORK_STORE, LYRICS_STORE, META_STORE]
+      : [AUDIO_STORE, ARTWORK_STORE, LYRICS_STORE];
     await new Promise<void>((resolve) => {
-      const tx = db.transaction([AUDIO_STORE, ARTWORK_STORE, LYRICS_STORE], 'readwrite');
+      const tx = db.transaction(stores, 'readwrite');
       tx.objectStore(AUDIO_STORE).clear();
       tx.objectStore(ARTWORK_STORE).clear();
       tx.objectStore(LYRICS_STORE).clear();
+      if (hasMeta) tx.objectStore(META_STORE).clear();
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
     });

@@ -83,6 +83,7 @@ export function App() {
   const [isNowPlayingOpen, setIsNowPlayingOpen] = useState(false);
   const [windowDragActive, setWindowDragActive] = useState(false);
   const [libraryAlphabetSort, setLibraryAlphabetSort] = useState<'title' | 'artist'>('title');
+  const [playingPlaylistId, setPlayingPlaylistId] = useState<string | null>(null);
   const [edgeBackOffset, setEdgeBackOffset] = useState(0);
 
   const mainScrollRef = useRef<HTMLElement | null>(null);
@@ -419,6 +420,41 @@ export function App() {
     ? favoriteIdSet.has(player.currentTrack.id)
     : false;
 
+  const handlePlayFromNonPlaylist = useCallback(
+    (
+      track: Track,
+      contextTracks?: Track[],
+      options?: { respectShuffle?: boolean; playlistId?: string }
+    ) => {
+      setPlayingPlaylistId(options?.playlistId ?? null);
+      playerRef.current.playTrack(track, contextTracks, options);
+    },
+    []
+  );
+
+  const handlePlayFromPlaylist = useCallback(
+    (track: Track, contextTracks?: Track[], options?: { respectShuffle?: boolean }) => {
+      const pid =
+        selectedPlaylistId &&
+        selectedPlaylistId !== 'favorites' &&
+        selectedPlaylistId !== 'offline'
+          ? selectedPlaylistId
+          : null;
+      setPlayingPlaylistId(pid);
+      playerRef.current.playTrack(track, contextTracks, options);
+    },
+    [selectedPlaylistId]
+  );
+
+  const activePlaylistForNowPlaying =
+    playingPlaylistId ||
+    (activeSection === 'playlists' &&
+    selectedPlaylistId &&
+    selectedPlaylistId !== 'favorites' &&
+    selectedPlaylistId !== 'offline'
+      ? selectedPlaylistId
+      : null);
+
   return (
     <div
       onTouchStart={handleRootTouchStart}
@@ -567,7 +603,7 @@ export function App() {
                 homeSettings={player.homeSettings}
                 onChangeQuality={handleChangeQuality}
                 onSelectSection={handleSelectSection}
-                onPlayTrack={player.playTrack}
+                onPlayTrack={handlePlayFromNonPlaylist}
                 onTogglePlayPause={handleTogglePlayPause}
                 onDownloadPlaylistOffline={handleDownloadPlaylistOffline}
                 onOpenAddProvider={handleOpenAddProviderDefault}
@@ -585,7 +621,7 @@ export function App() {
                   isPlaying={player.isPlaying}
                   initialGenre={pendingSearchGenre}
                   onConsumeInitialGenre={handleConsumeInitialGenre}
-                  onPlayTrack={player.playTrack}
+                  onPlayTrack={handlePlayFromNonPlaylist}
                   onTogglePlayPause={handleTogglePlayPause}
                   onToggleFavorite={player.toggleFavorite}
                   onAddToQueue={player.addToQueue}
@@ -642,7 +678,7 @@ export function App() {
                   onChangeAlphabetSort={setLibraryAlphabetSort}
                   scrollContainerRef={mainScrollRef}
                   constrainedScroll
-                  onPlayTrack={player.playTrack}
+                  onPlayTrack={handlePlayFromNonPlaylist}
                   onTogglePlayPause={handleTogglePlayPause}
                   onToggleFavorite={player.toggleFavorite}
                   onAddToQueue={player.addToQueue}
@@ -761,7 +797,7 @@ export function App() {
                     {playlistTracks.length > 0 && (
                       <button
                         onClick={() =>
-                          player.playTrack(playlistTracks[0], playlistTracks, {
+                          handlePlayFromPlaylist(playlistTracks[0], playlistTracks, {
                             respectShuffle: true,
                           })
                         }
@@ -830,7 +866,7 @@ export function App() {
                       : 'Cette playlist est vide'
                   }
                   emptySubtitle="Ajoutez des morceaux ou synchronisez vos playlists Plex, Kodi ou Amazon Music."
-                  onPlayTrack={player.playTrack}
+                  onPlayTrack={handlePlayFromPlaylist}
                   onTogglePlayPause={handleTogglePlayPause}
                   onToggleFavorite={player.toggleFavorite}
                   onAddToQueue={player.addToQueue}
@@ -884,11 +920,11 @@ export function App() {
             duration={player.duration}
             shuffle={player.shuffle}
             repeatMode={player.repeatMode}
-            isFavorite={isCurrentFavorite}
             isDownloading={
               player.currentTrack ? Boolean(player.downloadingIds[player.currentTrack.id]) : false
             }
             playlists={player.playlists}
+            activePlaylistId={activePlaylistForNowPlaying}
             eqBands={player.eqBands}
             eqEnabled={player.eqEnabled}
             eqActive={player.eqActive}
@@ -904,12 +940,11 @@ export function App() {
             onSeek={player.seekTo}
             onToggleShuffle={handleToggleShuffle}
             onCycleRepeat={player.cycleRepeat}
-            onToggleFavorite={handleToggleFavoriteCurrent}
             onDownloadOffline={handleDownloadOffline}
             onRemoveOffline={handleRemoveOffline}
             onAddTrackToPlaylist={player.addTrackToPlaylist}
+            onRemoveFromPlaylist={player.removeTrackFromPlaylist}
             onAddToQueue={(id) => player.addToQueue(id, false)}
-            onOpenSection={(sec) => handleSelectSection(sec)}
             onOpenQueue={handleOpenQueue}
             onUpdateEqBand={player.updateEqBand}
             onApplyEqPreset={player.applyEqPreset}

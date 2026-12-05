@@ -84,7 +84,10 @@ export const PlayerBar = memo(function PlayerBar({
               {track ? (
                 <>
                   <TrackArtwork
+                    trackId={track.id}
                     artworkUrl={track.artworkUrl}
+                    hasCachedArtwork={track.hasCachedArtwork}
+                    priority
                     title={track.title}
                     sourceType={track.sourceType}
                     size="sm"
@@ -157,7 +160,10 @@ export const PlayerBar = memo(function PlayerBar({
                   title="Ouvrir le lecteur immersif"
                 >
                   <TrackArtwork
+                    trackId={track.id}
                     artworkUrl={track.artworkUrl}
+                    hasCachedArtwork={track.hasCachedArtwork}
+                    priority
                     title={track.title}
                     sourceType={track.sourceType}
                     size="md"

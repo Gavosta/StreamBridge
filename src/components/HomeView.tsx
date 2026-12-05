@@ -44,7 +44,7 @@ interface HomeViewProps {
   onPlayTrack: (
     track: Track,
     context?: Track[],
-    options?: { respectShuffle?: boolean }
+    options?: { respectShuffle?: boolean; playlistId?: string }
   ) => void;
   onTogglePlayPause: () => void;
   onDownloadPlaylistOffline: (playlistId: string) => void;
@@ -198,7 +198,10 @@ export const HomeView = memo(function HomeView({
             onClick={(e) => {
               e.stopPropagation();
               if (plTracks[0]) {
-                onPlayTrack(plTracks[0], plTracks, { respectShuffle: true });
+                onPlayTrack(plTracks[0], plTracks, {
+                  respectShuffle: true,
+                  playlistId: pl.id,
+                });
               }
             }}
             aria-label={`Lire ${safeName}`}
@@ -457,7 +460,9 @@ export const HomeView = memo(function HomeView({
                 >
                   <div className="relative aspect-square w-full rounded-lg overflow-hidden mb-2">
                     <TrackArtwork
+                      trackId={tr.id}
                       artworkUrl={tr.artworkUrl}
+                      hasCachedArtwork={tr.hasCachedArtwork}
                       title={tr.title}
                       sourceType={tr.sourceType}
                       size="lg"

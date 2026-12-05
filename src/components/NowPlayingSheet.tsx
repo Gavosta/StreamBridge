@@ -14,14 +14,12 @@ import {
   Repeat,
   Repeat1,
   Search,
-  Server,
   Shuffle,
   SkipBack,
   SkipForward,
   SlidersHorizontal,
-  Star,
 } from 'lucide-react';
-import { EqBand, NavSection, Playlist, RepeatMode, Track } from '../types/audio';
+import { EqBand, Playlist, RepeatMode, Track } from '../types/audio';
 import { formatDuration } from '../utils/formatters';
 import { EqualizerView } from './EqualizerView';
 import { TrackArtwork } from './TrackArtwork';
@@ -73,9 +71,9 @@ interface NowPlayingSheetProps {
   duration: number;
   shuffle: boolean;
   repeatMode: RepeatMode;
-  isFavorite: boolean;
   isDownloading: boolean;
   playlists: Playlist[];
+  activePlaylistId?: string | null;
   eqBands: EqBand[];
   eqEnabled: boolean;
   eqActive: boolean;
@@ -91,12 +89,11 @@ interface NowPlayingSheetProps {
   onSeek: (sec: number) => void;
   onToggleShuffle: () => void;
   onCycleRepeat: () => void;
-  onToggleFavorite: () => void;
   onDownloadOffline: (track: Track) => void;
   onRemoveOffline: (trackId: string) => void;
   onAddTrackToPlaylist: (playlistId: string, trackId: string) => void;
+  onRemoveFromPlaylist?: (playlistId: string, trackId: string) => void;
   onAddToQueue: (trackId: string) => void;
-  onOpenSection: (section: NavSection) => void;
   onOpenQueue: () => void;
   onUpdateEqBand: (index: number, gain: number) => void;
   onApplyEqPreset: (presetId: string) => void;
@@ -118,9 +115,9 @@ export function NowPlayingSheet({
   duration,
   shuffle,
   repeatMode,
-  isFavorite,
   isDownloading,
   playlists,
+  activePlaylistId,
   eqBands,
   eqEnabled,
   eqActive,
@@ -136,12 +133,11 @@ export function NowPlayingSheet({
   onSeek,
   onToggleShuffle,
   onCycleRepeat,
-  onToggleFavorite,
   onDownloadOffline,
   onRemoveOffline,
   onAddTrackToPlaylist,
+  onRemoveFromPlaylist,
   onAddToQueue,
-  onOpenSection,
   onOpenQueue,
   onUpdateEqBand,
   onApplyEqPreset,
@@ -257,6 +253,26 @@ export function NowPlayingSheet({
   ]);
 
   if (!isOpen || !track) return null;
+
+  const playlistsContainingTrack = playlists
+    .filter((pl) => Array.isArray(pl.trackIds) && pl.trackIds.includes(track.id))
+    .sort((a, b) => {
+      if (a.id === activePlaylistId) return -1;
+      if (b.id === activePlaylistId) return 1;
+      return 0;
+    });
+  const activePlaylistMatch =
+    activePlaylistId &&
+    activePlaylistId !== 'favorites' &&
+    activePlaylistId !== 'offline'
+      ? playlistsContainingTrack.find((pl) => pl.id === activePlaylistId) ?? null
+      : null;
+  const otherPlaylistsContainingTrack = activePlaylistMatch
+    ? playlistsContainingTrack.filter((pl) => pl.id !== activePlaylistMatch.id)
+    : playlistsContainingTrack;
+  const playlistsWithoutTrack = playlists.filter(
+    (pl) => !Array.isArray(pl.trackIds) || !pl.trackIds.includes(track.id)
+  );
 
   const effectiveDuration = duration || track.duration || 0;
   const remaining = Math.max(0, effectiveDuration - currentTime);
@@ -465,7 +481,10 @@ export function NowPlayingSheet({
             {/* Artwork */}
             <div className="flex items-center justify-center py-2">
               <TrackArtwork
+                trackId={track.id}
                 artworkUrl={track.artworkUrl}
+                hasCachedArtwork={track.hasCachedArtwork}
+                priority
                 title={track.title}
                 sourceType={track.sourceType}
                 size="xl"
@@ -498,18 +517,6 @@ export function NowPlayingSheet({
 
                 <div className="flex items-center gap-1.5 shrink-0 relative">
                   <button
-                    onClick={onToggleFavorite}
-                    aria-label={isFavorite ? 'Retirer des favoris' : 'Ajouter aux favoris'}
-                    className="min-w-[44px] min-h-[44px] rounded-full bg-white/10 hover:bg-white/15 flex items-center justify-center transition-colors"
-                  >
-                    <Star
-                      className={`w-5 h-5 ${
-                        isFavorite ? 'text-amber-400 fill-amber-400' : 'text-white/85'
-                      }`}
-                    />
-                  </button>
-
-                  <button
                     onClick={() => setShowMoreMenu((v) => !v)}
                     aria-label="Plus d'options"
                     className="min-w-[44px] min-h-[44px] rounded-full bg-white/10 hover:bg-white/15 flex items-center justify-center transition-colors"
@@ -523,7 +530,7 @@ export function NowPlayingSheet({
                         className="fixed inset-0 z-20"
                         onClick={() => setShowMoreMenu(false)}
                       />
-                      <div className="absolute right-0 bottom-12 z-30 w-56 rounded-2xl bg-[#1C1F28] border border-white/15 shadow-2xl py-2 text-sm">
+                      <div className="absolute right-0 bottom-12 z-30 w-64 max-h-[60vh] overflow-y-auto rounded-2xl bg-[#1C1F28] border border-white/15 shadow-2xl py-2 text-sm">
                         <button
                           onClick={() => {
                             onAddToQueue(track.id);
@@ -547,12 +554,56 @@ export function NowPlayingSheet({
                               : 'Mettre en cache (320 kbps)'}
                           </button>
                         )}
-                        {playlists.length > 0 && (
+                        {onRemoveFromPlaylist && activePlaylistMatch && (
+                          <div className="border-t border-white/10 mt-1 pt-1">
+                            <button
+                              onClick={() => {
+                                onRemoveFromPlaylist(activePlaylistMatch.id, track.id);
+                                setShowMoreMenu(false);
+                              }}
+                              className="w-full px-4 py-2.5 text-left text-red-300 hover:bg-red-500/10"
+                            >
+                              <div className="truncate font-medium">
+                                Retirer de « {activePlaylistMatch.name} »
+                              </div>
+                              {track.isOffline && (
+                                <div className="text-[11px] text-emerald-400/90 mt-0.5">
+                                  Cache hors ligne conservé
+                                </div>
+                              )}
+                            </button>
+                          </div>
+                        )}
+                        {onRemoveFromPlaylist && otherPlaylistsContainingTrack.length > 0 && (
+                          <div className="border-t border-white/10 mt-1 pt-1">
+                            <div className="px-4 py-1 text-[11px] text-zinc-400 flex items-center justify-between gap-2">
+                              <span>Retirer de la playlist</span>
+                              {track.isOffline && (
+                                <span className="text-[10px] text-emerald-400">
+                                  Cache conservé
+                                </span>
+                              )}
+                            </div>
+                            {otherPlaylistsContainingTrack.slice(0, 5).map((pl) => (
+                              <button
+                                key={`remove-${pl.id}`}
+                                onClick={() => {
+                                  onRemoveFromPlaylist(pl.id, track.id);
+                                  setShowMoreMenu(false);
+                                }}
+                                className="w-full px-4 py-2 text-left text-red-300 hover:bg-red-500/10 truncate"
+                              >
+                                {pl.name}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                        {playlistsWithoutTrack.length > 0 && (
                           <div className="border-t border-white/10 mt-1 pt-1">
                             <div className="px-4 py-1 text-[11px] text-zinc-400">
                               Ajouter à la playlist
                             </div>
-                            {playlists.slice(0, 5).map((pl) => (
+                            {playlistsWithoutTrack.slice(0, 5).map((pl) => (
                               <button
                                 key={pl.id}
                                 onClick={() => {
@@ -877,33 +928,7 @@ export function NowPlayingSheet({
           </div>
 
           {/* Bottom Utility Dock */}
-          <div className="flex items-center justify-between pt-1">
-            <button
-              onClick={() =>
-                setActiveTab((prev) => (prev === 'equalizer' ? 'player' : 'equalizer'))
-              }
-              aria-label="Égaliseur"
-              className={`min-w-[48px] min-h-[44px] rounded-xl flex items-center justify-center transition-colors ${
-                activeTab === 'equalizer'
-                  ? 'bg-amber-500/20 text-amber-300'
-                  : 'text-white/70 hover:text-white hover:bg-white/10'
-              }`}
-            >
-              <SlidersHorizontal className="w-5 h-5" />
-            </button>
-
-            <button
-              onClick={() => {
-                onClose();
-                onOpenSection('servers');
-              }}
-              aria-label="Serveurs & Sources"
-              className="px-6 min-h-[40px] rounded-full bg-white/10 hover:bg-white/15 flex items-center justify-center gap-2 text-xs font-medium text-white/90 transition-colors"
-            >
-              <Server className="w-4 h-4" />
-              <span>Serveurs</span>
-            </button>
-
+          <div className="flex items-center justify-end pt-1">
             <button
               onClick={() => {
                 onClose();

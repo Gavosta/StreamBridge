@@ -3,6 +3,7 @@ import {
   Check,
   CheckCircle2,
   CheckSquare,
+  ChevronDown,
   Download,
   FileText,
   Heart,
@@ -18,7 +19,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { Playlist, Track } from '../types/audio';
+import { AudioSourceType, Playlist, Track } from '../types/audio';
 import {
   formatDuration,
   formatFileSize,
@@ -227,7 +228,9 @@ const TrackRow = memo(function TrackRow({
 
         <div className="relative shrink-0">
           <TrackArtwork
+            trackId={track.id}
             artworkUrl={track.artworkUrl}
+            hasCachedArtwork={track.hasCachedArtwork}
             title={track.title}
             sourceType={track.sourceType}
             size="sm"
@@ -534,6 +537,7 @@ export const TrackList = memo(function TrackList({
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [selectedSource, setSelectedSource] = useState<'all' | AudioSourceType>('all');
   const [activeLetter, setActiveLetter] = useState<string | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(560);
@@ -542,10 +546,36 @@ export const TrackList = memo(function TrackList({
 
   const favoriteSet = useMemo(() => new Set(favoriteIds), [favoriteIds]);
 
+  const provenanceOptions = useMemo(() => {
+    const counts = new Map<AudioSourceType, number>();
+    for (const tr of tracks) {
+      counts.set(tr.sourceType, (counts.get(tr.sourceType) ?? 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .map(([sourceType, count]) => ({
+        key: sourceType,
+        label: formatSourceLabel(sourceType),
+        count,
+      }))
+      .sort((a, b) => a.label.localeCompare(b.label, 'fr', { sensitivity: 'base' }));
+  }, [tracks]);
+
+  const effectiveSelectedSource: 'all' | AudioSourceType = useMemo(() => {
+    if (selectedSource === 'all') return 'all';
+    return provenanceOptions.some((opt) => opt.key === selectedSource)
+      ? selectedSource
+      : 'all';
+  }, [selectedSource, provenanceOptions]);
+
+  const filteredTracks = useMemo(() => {
+    if (effectiveSelectedSource === 'all') return tracks;
+    return tracks.filter((tr) => tr.sourceType === effectiveSelectedSource);
+  }, [tracks, effectiveSelectedSource]);
+
   const alphaData = useMemo(() => {
     if (!groupByAlphabet) {
       return {
-        sortedTracks: tracks,
+        sortedTracks: filteredTracks,
         letters: [] as string[],
         firstLetterByTrackId: new Map<string, string>(),
         firstIndexByLetter: new Map<string, number>(),
@@ -556,7 +586,7 @@ export const TrackList = memo(function TrackList({
     const sortField = (tr: Track) =>
       (groupByAlphabet === 'artist' ? tr.artist : tr.title) || tr.title || '';
 
-    const sorted = [...tracks].sort((a, b) => {
+    const sorted = [...filteredTracks].sort((a, b) => {
       const ba = getAlphaBucket(sortField(a));
       const bb = getAlphaBucket(sortField(b));
       if (ba !== bb) {
@@ -593,9 +623,9 @@ export const TrackList = memo(function TrackList({
     }
 
     return { sortedTracks: sorted, letters, firstLetterByTrackId, firstIndexByLetter };
-  }, [tracks, groupByAlphabet]);
+  }, [filteredTracks, groupByAlphabet]);
 
-  const orderedTracks = groupByAlphabet ? alphaData.sortedTracks : tracks;
+  const orderedTracks = groupByAlphabet ? alphaData.sortedTracks : filteredTracks;
   const totalOrdered = orderedTracks.length;
   const isVirtualized = Boolean(constrainedScroll && totalOrdered > 80);
 
@@ -751,8 +781,8 @@ export const TrackList = memo(function TrackList({
   );
 
   const selectableIds = useMemo(
-    () => tracks.filter((t) => !t.isLive).map((t) => t.id),
-    [tracks]
+    () => filteredTracks.filter((t) => !t.isLive).map((t) => t.id),
+    [filteredTracks]
   );
 
   const selectableSet = useMemo(() => new Set(selectableIds), [selectableIds]);
@@ -938,35 +968,62 @@ export const TrackList = memo(function TrackList({
             constrainedScroll ? 'shrink-0' : ''
           }`}
         >
-          <div className="flex items-center justify-between gap-2">
-            {groupByAlphabet && onChangeAlphabetSort ? (
-              <div className="inline-flex items-center p-0.5 rounded-xl bg-white/[0.05] border border-white/8">
-                <button
-                  type="button"
-                  onClick={() => onChangeAlphabetSort('title')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
-                    groupByAlphabet === 'title'
-                      ? 'bg-amber-500 text-zinc-950 font-semibold'
-                      : 'text-zinc-300 hover:text-white'
-                  }`}
-                >
-                  A–Z Titre
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onChangeAlphabetSort('artist')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
-                    groupByAlphabet === 'artist'
-                      ? 'bg-amber-500 text-zinc-950 font-semibold'
-                      : 'text-zinc-300 hover:text-white'
-                  }`}
-                >
-                  A–Z Artiste
-                </button>
-              </div>
-            ) : (
-              <div />
-            )}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {groupByAlphabet && onChangeAlphabetSort && (
+                <div className="inline-flex items-center p-0.5 rounded-xl bg-white/[0.05] border border-white/8">
+                  <button
+                    type="button"
+                    onClick={() => onChangeAlphabetSort('title')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                      groupByAlphabet === 'title'
+                        ? 'bg-amber-500 text-zinc-950 font-semibold'
+                        : 'text-zinc-300 hover:text-white'
+                    }`}
+                  >
+                    A–Z Titre
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChangeAlphabetSort('artist')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                      groupByAlphabet === 'artist'
+                        ? 'bg-amber-500 text-zinc-950 font-semibold'
+                        : 'text-zinc-300 hover:text-white'
+                    }`}
+                  >
+                    A–Z Artiste
+                  </button>
+                </div>
+              )}
+
+              {provenanceOptions.length > 0 && (
+                <div className="relative inline-flex items-center">
+                  <select
+                    value={effectiveSelectedSource}
+                    onChange={(e) =>
+                      setSelectedSource(e.target.value as 'all' | AudioSourceType)
+                    }
+                    aria-label="Sélectionner la provenance"
+                    className="appearance-none min-h-[34px] pl-2.5 pr-7 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.09] border border-white/8 text-xs font-medium text-zinc-200 focus:outline-none focus:border-amber-500/60 transition-colors cursor-pointer"
+                  >
+                    <option value="all" className="bg-[#12151B] text-zinc-100">
+                      Toutes ({tracks.length})
+                    </option>
+                    {provenanceOptions.map((opt) => (
+                      <option
+                        key={opt.key}
+                        value={opt.key}
+                        className="bg-[#12151B] text-zinc-100"
+                      >
+                        {opt.label} ({opt.count})
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown className="w-3.5 h-3.5 text-zinc-400 pointer-events-none absolute right-2" />
+                </div>
+              )}
+            </div>
 
             <div className="flex items-center gap-2">
               {selectionMode && selectableIds.length > 0 && (

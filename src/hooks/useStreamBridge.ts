@@ -12,11 +12,12 @@ import {
   deleteOfflineTrack,
   deleteOfflineTracksBatch,
   getAllOfflineSnapshot,
-  getOfflineArtworkUrl,
+  getCachedOfflineArtworkUrlSync,
   getOfflineAudioBlob,
   getOfflineAudioKeySet,
   lookupOnlineLyrics,
   lookupOnlineTrackMetadata,
+  prewarmTrackArtwork,
   saveOfflineArtwork,
   saveOfflineBlob,
   saveOfflineLyrics,
@@ -516,30 +517,46 @@ export function useStreamBridge() {
     void getAllOfflineSnapshot().then(async ({ audioBytes, artworkIds, lyricsMap }) => {
       if (!active) return;
 
-      const resolvedArt: Record<string, string> = {};
-      for (const tid of artworkIds) {
-        const url = await getOfflineArtworkUrl(tid);
-        if (url) resolvedArt[tid] = url;
-      }
-      if (!active) return;
-
       setTracks((prev) =>
         prev.map((t) => {
           const cachedBytes = audioBytes[t.id];
           const cachedLyric = lyricsMap[t.id];
-          const cachedArt = resolvedArt[t.id];
+          const hasArt = artworkIds.has(t.id);
+          const syncArt = hasArt ? getCachedOfflineArtworkUrlSync(t.id) : null;
           return {
             ...t,
             isOffline: cachedBytes !== undefined,
-            offlineSizeBytes: cachedBytes,
+            offlineSizeBytes:
+              cachedBytes !== undefined
+                ? cachedBytes > 0
+                  ? cachedBytes
+                  : t.offlineSizeBytes
+                : undefined,
             needsRelink: cachedBytes !== undefined ? false : t.needsRelink,
-            hasCachedArtwork: Boolean(cachedArt),
-            artworkUrl: cachedArt || t.artworkUrl,
+            hasCachedArtwork: hasArt,
+            artworkUrl: syncArt || t.artworkUrl,
             hasCachedLyrics: Boolean(cachedLyric),
             lyrics: cachedLyric || t.lyrics,
           };
         })
       );
+
+      // Immediately prewarm active track + next 2 queued tracks artwork
+      const currId = stateRef.current.currentTrackId;
+      const trackById = new Map(stateRef.current.tracks.map((t) => [t.id, t]));
+      const warmIds = [currId, ...stateRef.current.queueIds.slice(0, 2)].filter(
+        (id): id is string => Boolean(id)
+      );
+      for (const wid of warmIds) {
+        const wt = trackById.get(wid);
+        if (wt) {
+          void prewarmTrackArtwork({
+            id: wt.id,
+            artworkUrl: wt.artworkUrl,
+            hasCachedArtwork: artworkIds.has(wt.id),
+          });
+        }
+      }
 
       const localTargets = stateRef.current.tracks.filter(
         (t) =>
@@ -550,6 +567,10 @@ export function useStreamBridge() {
             t.album === 'Appareil local' ||
             t.genre === 'Fichier local')
       );
+
+      if (localTargets.length > 0) {
+        await new Promise((r) => setTimeout(r, 600));
+      }
 
       for (const target of localTargets) {
         if (!active) break;
@@ -909,23 +930,45 @@ export function useStreamBridge() {
         return next;
       });
     }
-    stateRef.current.currentTrackId = track.id;
-    setCurrentTrackId(track.id);
+    const syncArt = getCachedOfflineArtworkUrlSync(track.id);
+    const activeTrack = syncArt && syncArt !== track.artworkUrl
+      ? { ...track, artworkUrl: syncArt }
+      : track;
+
+    stateRef.current.currentTrackId = activeTrack.id;
+    setCurrentTrackId(activeTrack.id);
     setCurrentTime(0);
-    setDuration(track.duration || 0);
-    setRecentIds((prev) => [track.id, ...prev.filter((id) => id !== track.id)].slice(0, 20));
+    setDuration(activeTrack.duration || 0);
+    setRecentIds((prev) => [activeTrack.id, ...prev.filter((id) => id !== activeTrack.id)].slice(0, 20));
     syncBackgroundMediaState({
-      track,
+      track: activeTrack,
       isPlaying: true,
       isBuffering: true,
-      duration: track.duration || 0,
+      duration: activeTrack.duration || 0,
       currentTime: 0,
     });
-    void audioEngine.loadAndPlay(track, true);
-    const nextCandidateId = stateRef.current.queueIds[0];
+    void audioEngine.loadAndPlay(activeTrack, true);
+    void prewarmTrackArtwork(activeTrack);
+
+    const allTracks = stateRef.current.tracks;
+    const nextIds = stateRef.current.queueIds.slice(0, 2);
+    const nextCandidateId = nextIds[0];
     if (nextCandidateId) {
-      const nextCandidate = stateRef.current.tracks.find((t) => t.id === nextCandidateId) || null;
+      const nextCandidate = allTracks.find((t) => t.id === nextCandidateId) || null;
       audioEngine.prewarmTrack(nextCandidate);
+    }
+    for (const qid of nextIds) {
+      const qt = allTracks.find((t) => t.id === qid);
+      if (qt) void prewarmTrackArtwork(qt);
+    }
+    if (nextIds.length === 0 && playbackContextIdsRef.current.length > 0) {
+      const ctxIds = playbackContextIdsRef.current;
+      const idx = ctxIds.indexOf(activeTrack.id);
+      const fallbackNextId = idx >= 0 && idx + 1 < ctxIds.length ? ctxIds[idx + 1] : ctxIds[0];
+      if (fallbackNextId && fallbackNextId !== activeTrack.id) {
+        const nt = allTracks.find((t) => t.id === fallbackNextId);
+        if (nt) void prewarmTrackArtwork(nt);
+      }
     }
   }, []);
 
@@ -1228,15 +1271,13 @@ export function useStreamBridge() {
       const nextQueue = shuffleArray(merged);
       stateRef.current.queueIds = nextQueue;
       setQueueIds(nextQueue);
-      pushToast('Lecture aléatoire activée.', 'info');
     } else {
       const idx = contextIds.indexOf(currId || '');
       const nextQueue = idx > -1 ? contextIds.slice(idx + 1) : contextIds.filter((id) => id !== currId);
       stateRef.current.queueIds = nextQueue;
       setQueueIds(nextQueue);
-      pushToast('Lecture aléatoire désactivée.', 'info');
     }
-  }, [getContextPlayableTracks, pushToast]);
+  }, [getContextPlayableTracks]);
 
   const cycleRepeat = useCallback(() => {
     const current = stateRef.current.repeatMode;
@@ -1244,15 +1285,7 @@ export function useStreamBridge() {
     stateRef.current.repeatMode = next;
     setRepeatMode(next);
     audioEngine.setRepeatOne(next === 'one');
-    pushToast(
-      next === 'one'
-        ? 'Répétition : titre actuel.'
-        : next === 'all'
-        ? 'Répétition : toute la liste.'
-        : 'Répétition désactivée.',
-      'info'
-    );
-  }, [pushToast]);
+  }, []);
 
   const setPlaybackRate = useCallback((rate: number) => {
     setPlaybackRateState(rate);
@@ -2762,19 +2795,32 @@ export function useStreamBridge() {
     [playlists, pushToast]
   );
 
-  const removeTrackFromPlaylist = useCallback((playlistId: string, trackId: string) => {
-    setPlaylists((prev) =>
-      prev.map((p) =>
-        p.id === playlistId
-          ? {
-              ...p,
-              trackIds: p.trackIds.filter((id) => id !== trackId),
-              updatedAt: Date.now(),
-            }
-          : p
-      )
-    );
-  }, []);
+  const removeTrackFromPlaylist = useCallback(
+    (playlistId: string, trackId: string) => {
+      const pl = stateRef.current.playlists.find((p) => p.id === playlistId);
+      const tr = stateRef.current.tracks.find((t) => t.id === trackId);
+      setPlaylists((prev) =>
+        prev.map((p) =>
+          p.id === playlistId
+            ? {
+                ...p,
+                trackIds: p.trackIds.filter((id) => id !== trackId),
+                updatedAt: Date.now(),
+              }
+            : p
+        )
+      );
+      if (pl) {
+        pushToast(
+          tr?.isOffline
+            ? `Retiré de "${pl.name}" (cache hors ligne conservé).`
+            : `Retiré de "${pl.name}".`,
+          'info'
+        );
+      }
+    },
+    [pushToast]
+  );
 
   const updateEqBand = useCallback((index: number, gain: number) => {
     setEqBandsState((prev) =>

@@ -56,7 +56,10 @@ export const QueueDrawer = memo(function QueueDrawer({
               <h3 className="text-xs font-medium text-zinc-500">En lecture</h3>
               <div className="flex items-center gap-3 p-3 rounded-xl bg-amber-500/10 border border-amber-500/25">
                 <TrackArtwork
+                  trackId={currentTrack.id}
                   artworkUrl={currentTrack.artworkUrl}
+                  hasCachedArtwork={currentTrack.hasCachedArtwork}
+                  priority
                   title={currentTrack.title}
                   sourceType={currentTrack.sourceType}
                   size="sm"
@@ -106,7 +109,9 @@ export const QueueDrawer = memo(function QueueDrawer({
                       className="relative shrink-0"
                     >
                       <TrackArtwork
+                        trackId={track.id}
                         artworkUrl={track.artworkUrl}
+                        hasCachedArtwork={track.hasCachedArtwork}
                         title={track.title}
                         sourceType={track.sourceType}
                         size="sm"
@@ -152,7 +157,9 @@ export const QueueDrawer = memo(function QueueDrawer({
                     className="w-full flex items-center gap-3 p-2 rounded-xl hover:bg-white/[0.04] text-left transition-colors"
                   >
                     <TrackArtwork
+                      trackId={track.id}
                       artworkUrl={track.artworkUrl}
+                      hasCachedArtwork={track.hasCachedArtwork}
                       title={track.title}
                       sourceType={track.sourceType}
                       size="sm"

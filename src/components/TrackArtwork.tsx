@@ -1,10 +1,17 @@
 import { memo, useEffect, useState } from 'react';
 import { Disc3, Radio, Music2, Link2 } from 'lucide-react';
 import { AudioSourceType } from '../types/audio';
+import {
+  getCachedOfflineArtworkUrlSync,
+  getOfflineArtworkUrl,
+} from '../services/offlineStore';
 import { generateTrackGradient } from '../utils/formatters';
 
 interface TrackArtworkProps {
+  trackId?: string;
   artworkUrl?: string;
+  hasCachedArtwork?: boolean;
+  priority?: boolean;
   title: string;
   sourceType: AudioSourceType;
   size?: 'sm' | 'md' | 'lg' | 'xl';
@@ -20,18 +27,44 @@ const SIZE_CLASSES = {
 };
 
 export const TrackArtwork = memo(function TrackArtwork({
+  trackId,
   artworkUrl,
+  hasCachedArtwork = false,
+  priority = false,
   title,
   sourceType,
   size = 'md',
   isPlaying = false,
   className = '',
 }: TrackArtworkProps) {
-  const [failed, setFailed] = useState(false);
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const [resolvedCached, setResolvedCached] = useState<{
+    trackId: string;
+    url: string;
+  } | null>(null);
+
+  const syncCachedUrl = trackId ? getCachedOfflineArtworkUrlSync(trackId) : null;
 
   useEffect(() => {
-    setFailed(false);
-  }, [artworkUrl]);
+    if (!trackId || !hasCachedArtwork || syncCachedUrl) return;
+    let active = true;
+    void getOfflineArtworkUrl(trackId).then((url) => {
+      if (active && url) {
+        setResolvedCached({ trackId, url });
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [trackId, hasCachedArtwork, syncCachedUrl]);
+
+  const asyncCachedUrl =
+    trackId && resolvedCached?.trackId === trackId ? resolvedCached.url : null;
+  const effectiveUrl =
+    syncCachedUrl ||
+    (artworkUrl?.startsWith('blob:') ? artworkUrl : asyncCachedUrl) ||
+    artworkUrl;
+  const hasFailed = !effectiveUrl || failedUrl === effectiveUrl;
 
   const renderFallbackIcon = () => {
     const iconSize = size === 'xl' ? 'w-12 h-12' : size === 'lg' ? 'w-6 h-6' : 'w-4 h-4';
@@ -66,17 +99,18 @@ export const TrackArtwork = memo(function TrackArtwork({
     <div
       className={`relative shrink-0 overflow-hidden bg-zinc-900 border border-white/8 flex items-center justify-center ${SIZE_CLASSES[size]} ${className}`}
       style={{
-        background: !artworkUrl || failed ? generateTrackGradient(safeTitle) : undefined,
+        background: hasFailed ? generateTrackGradient(safeTitle) : undefined,
       }}
     >
-      {artworkUrl && !failed ? (
+      {!hasFailed && effectiveUrl ? (
         <img
-          src={artworkUrl}
+          key={`${trackId || ''}:${effectiveUrl}`}
+          src={effectiveUrl}
           alt={`${safeTitle} artwork`}
-          loading="lazy"
-          decoding="async"
+          loading={priority ? 'eager' : 'lazy'}
+          decoding={priority ? 'sync' : 'async'}
           referrerPolicy="no-referrer"
-          onError={() => setFailed(true)}
+          onError={() => setFailedUrl(effectiveUrl)}
           className="w-full h-full object-cover"
         />
       ) : (
