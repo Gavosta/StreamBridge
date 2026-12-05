@@ -105,11 +105,19 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 21
-      - uses: android-actions/setup-android@v3
+      - name: Configure Pre-installed Android SDK & Accept Licenses
+        run: |
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          SDKMANAGER=$(find "$SDK_DIR" -maxdepth 4 -type f -name "sdkmanager" 2>/dev/null | head -n 1 || true)
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          fi
       - run: npm install
       - name: Inject Build Version into OTA Manifest
         run: |
@@ -180,9 +188,9 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm install
-      - name: Inject Build Version into OTA Manifest
+      - name: Inject Build Version into Package & OTA Manifest
         run: |
-          node -e "const fs=require('fs');const p='public/ota-manifest.json';const d=JSON.parse(fs.readFileSync(p,'utf8'));d.version=process.env.REL_VERSION;d.buildId=process.env.REL_BUILD_ID;d.githubRepo=process.env.GH_REPO;fs.writeFileSync(p,JSON.stringify(d,null,2)+'\n');"
+          node -e "const fs=require('fs');const p='public/ota-manifest.json';const d=JSON.parse(fs.readFileSync(p,'utf8'));d.version=process.env.REL_VERSION;d.buildId=process.env.REL_BUILD_ID;d.githubRepo=process.env.GH_REPO;fs.writeFileSync(p,JSON.stringify(d,null,2)+'\n');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.version=process.env.REL_VERSION;fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
         env:
           REL_VERSION: ${{ needs.prepare-release-meta.outputs.version }}
           REL_BUILD_ID: ${{ needs.prepare-release-meta.outputs.build_id }}
@@ -191,9 +199,11 @@ jobs:
       - name: Bundle Embedded Express Server for Electron
         run: npx esbuild server.ts --bundle --platform=node --format=cjs --packages=external --outfile=dist-electron/server.cjs
       - name: Package Windows EXE with Electron Builder
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: |
           npm install --no-save electron electron-builder
-          npx electron-builder --config electron-builder.yml --win --publish never -c.extraMetadata.version=${{ needs.prepare-release-meta.outputs.version }}
+          npx electron-builder --config electron-builder.yml --win --publish never
       - uses: actions/upload-artifact@v4
         with:
           name: windows-exe

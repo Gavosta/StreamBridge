@@ -11,8 +11,11 @@ files:
   - server.ts
   - package.json
 asar: true
+npmRebuild: false
+buildDependenciesFromSource: false
 win:
   icon: public/pwa-512x512.png
+  signAndEditExecutable: false
   target:
     - target: nsis
       arch:
