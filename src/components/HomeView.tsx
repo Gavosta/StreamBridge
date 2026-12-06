@@ -1,7 +1,8 @@
-import { memo, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Clock,
+  Disc3,
   Download,
   Heart,
   Play,
@@ -47,6 +48,7 @@ interface HomeViewProps {
   ) => void;
   onTogglePlayPause: () => void;
   onDownloadPlaylistOffline: (playlistId: string) => void;
+  onReorderPlaylists?: (fromPlaylistId: string, toPlaylistId: string) => void;
 }
 
 function isSourceCollectionPlaylist(pl: Playlist): boolean {
@@ -59,6 +61,21 @@ function isSourceCollectionPlaylist(pl: Playlist): boolean {
     pl.id.startsWith('pl-kodi-alb-')
   );
 }
+
+const IGNORED_GENRE_LABELS = new Set([
+  'fichier local',
+  'web stream',
+  'radio live',
+  'plex',
+  'kodi',
+  'subsonic',
+  'amazon music',
+  'm3u playlist',
+  'playlist importée',
+  'pls playlist',
+  'unknown',
+  'genre inconnu',
+]);
 
 export const HomeView = memo(function HomeView({
   tracks,
@@ -77,9 +94,100 @@ export const HomeView = memo(function HomeView({
   onPlayTrack,
   onTogglePlayPause,
   onDownloadPlaylistOffline,
+  onReorderPlaylists,
 }: HomeViewProps) {
   const [showQualityMenu, setShowQualityMenu] = useState(false);
   const [artistShuffleSeed, setArtistShuffleSeed] = useState(() => Date.now());
+  const [draggingPlaylistId, setDraggingPlaylistId] = useState<string | null>(null);
+
+  const onReorderPlaylistsRef = useRef(onReorderPlaylists);
+  onReorderPlaylistsRef.current = onReorderPlaylists;
+
+  const suppressPlaylistClickRef = useRef(false);
+  const dragPressRef = useRef<{
+    timerId: number | null;
+    playlistId: string | null;
+    pointerId: number | null;
+    startX: number;
+    startY: number;
+    active: boolean;
+    lastSwapAt: number;
+  }>({
+    timerId: null,
+    playlistId: null,
+    pointerId: null,
+    startX: 0,
+    startY: 0,
+    active: false,
+    lastSwapAt: 0,
+  });
+
+  useEffect(() => {
+    const clearDragState = () => {
+      const state = dragPressRef.current;
+      if (state.timerId !== null) {
+        window.clearTimeout(state.timerId);
+        state.timerId = null;
+      }
+      if (state.active) {
+        suppressPlaylistClickRef.current = true;
+        window.setTimeout(() => {
+          suppressPlaylistClickRef.current = false;
+        }, 260);
+      }
+      state.active = false;
+      state.playlistId = null;
+      state.pointerId = null;
+      setDraggingPlaylistId(null);
+    };
+
+    const handlePointerMove = (e: PointerEvent) => {
+      const state = dragPressRef.current;
+      if (!state.playlistId) return;
+      if (state.pointerId !== null && e.pointerId !== state.pointerId) return;
+
+      if (!state.active) {
+        const dist = Math.hypot(e.clientX - state.startX, e.clientY - state.startY);
+        if (dist > 8) {
+          clearDragState();
+        }
+        return;
+      }
+
+      const targetEl = document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null;
+      const targetCard = targetEl?.closest('[data-playlist-card-id]') as HTMLElement | null;
+      const targetId = targetCard?.dataset.playlistCardId;
+      const now = performance.now();
+
+      if (targetId && targetId !== state.playlistId && now - state.lastSwapAt > 130) {
+        state.lastSwapAt = now;
+        onReorderPlaylistsRef.current?.(state.playlistId, targetId);
+      }
+    };
+
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', clearDragState);
+    window.addEventListener('pointercancel', clearDragState);
+    return () => {
+      clearDragState();
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', clearDragState);
+      window.removeEventListener('pointercancel', clearDragState);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!draggingPlaylistId) return;
+    const preventScroll = (e: TouchEvent) => {
+      if (dragPressRef.current.active && e.cancelable) {
+        e.preventDefault();
+      }
+    };
+    window.addEventListener('touchmove', preventScroll, { passive: false });
+    return () => {
+      window.removeEventListener('touchmove', preventScroll);
+    };
+  }, [draggingPlaylistId]);
 
   const tracksById = useMemo(
     () => new Map(tracks.map((t) => [t.id, t])),
@@ -89,7 +197,14 @@ export const HomeView = memo(function HomeView({
   const randomArtists = useMemo(() => {
     const artistMap = new Map<
       string,
-      { name: string; tracks: Track[]; artworkUrl?: string; sourceType: Track['sourceType'] }
+      {
+        name: string;
+        tracks: Track[];
+        coverTrackId?: string;
+        artworkUrl?: string;
+        hasCachedArtwork?: boolean;
+        sourceType: Track['sourceType'];
+      }
     >();
 
     for (const tr of tracks) {
@@ -100,14 +215,18 @@ export const HomeView = memo(function HomeView({
       const existing = artistMap.get(key);
       if (existing) {
         existing.tracks.push(tr);
-        if (!existing.artworkUrl && tr.artworkUrl) {
+        if (!existing.artworkUrl && (tr.artworkUrl || tr.hasCachedArtwork)) {
+          existing.coverTrackId = tr.id;
           existing.artworkUrl = tr.artworkUrl;
+          existing.hasCachedArtwork = tr.hasCachedArtwork;
         }
       } else {
         artistMap.set(key, {
           name: rawArtist,
           tracks: [tr],
+          coverTrackId: tr.id,
           artworkUrl: tr.artworkUrl,
+          hasCachedArtwork: tr.hasCachedArtwork,
           sourceType: tr.sourceType,
         });
       }
@@ -129,6 +248,51 @@ export const HomeView = memo(function HomeView({
 
     return list.slice(0, 10);
   }, [tracks, artistShuffleSeed]);
+
+  const genreGroups = useMemo(() => {
+    const genreMap = new Map<
+      string,
+      {
+        name: string;
+        tracks: Track[];
+        coverTrackId?: string;
+        artworkUrl?: string;
+        hasCachedArtwork?: boolean;
+        sourceType: Track['sourceType'];
+      }
+    >();
+
+    for (const tr of tracks) {
+      if (tr.isLive) continue;
+      const rawGenre = tr.genre?.trim();
+      if (!rawGenre) continue;
+      const key = rawGenre.toLowerCase();
+      if (IGNORED_GENRE_LABELS.has(key)) continue;
+
+      const existing = genreMap.get(key);
+      if (existing) {
+        existing.tracks.push(tr);
+        if (!existing.artworkUrl && (tr.artworkUrl || tr.hasCachedArtwork)) {
+          existing.coverTrackId = tr.id;
+          existing.artworkUrl = tr.artworkUrl;
+          existing.hasCachedArtwork = tr.hasCachedArtwork;
+        }
+      } else {
+        genreMap.set(key, {
+          name: rawGenre,
+          tracks: [tr],
+          coverTrackId: tr.id,
+          artworkUrl: tr.artworkUrl,
+          hasCachedArtwork: tr.hasCachedArtwork,
+          sourceType: tr.sourceType,
+        });
+      }
+    }
+
+    return Array.from(genreMap.values()).sort(
+      (a, b) => b.tracks.length - a.tracks.length || a.name.localeCompare(b.name)
+    );
+  }, [tracks]);
 
   const { userAndSyncedPlaylists, sourceCollections, serversWithoutCollection } = useMemo(() => {
     const regularPlaylists: Playlist[] = [];
@@ -161,39 +325,104 @@ export const HomeView = memo(function HomeView({
     !homeSettings.showQuickTiles &&
     !homeSettings.showRecentlyPlayed &&
     homeSettings.showDiscoverArtists === false &&
+    homeSettings.showGenres === false &&
     !homeSettings.showPlaylists &&
     !homeSettings.showServers;
 
-  const renderCollectionCard = (pl: Playlist, fallbackLabel: string) => {
+  const startPlaylistHoldTimer = (e: React.PointerEvent<HTMLDivElement>, playlistId: string) => {
+    if (!onReorderPlaylists || userAndSyncedPlaylists.length <= 1) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button')) return;
+
+    const state = dragPressRef.current;
+    if (state.timerId !== null) {
+      window.clearTimeout(state.timerId);
+    }
+
+    state.playlistId = playlistId;
+    state.pointerId = e.pointerId;
+    state.startX = e.clientX;
+    state.startY = e.clientY;
+    state.active = false;
+    state.timerId = window.setTimeout(() => {
+      if (dragPressRef.current.playlistId !== playlistId) return;
+      dragPressRef.current.active = true;
+      dragPressRef.current.timerId = null;
+      suppressPlaylistClickRef.current = true;
+      setDraggingPlaylistId(playlistId);
+      try {
+        navigator.vibrate?.(18);
+      } catch {
+        // Ignore haptics unsupported
+      }
+    }, 360);
+  };
+
+  const renderCollectionCard = (
+    pl: Playlist,
+    fallbackLabel: string,
+    reorderable = false
+  ) => {
     const safeTrackIds = Array.isArray(pl.trackIds) ? pl.trackIds : [];
     const safeName = typeof pl.name === 'string' && pl.name ? pl.name : fallbackLabel;
     const plTracks = safeTrackIds
       .map((id) => tracksById.get(id))
       .filter((t): t is Track => Boolean(t));
-    const cover =
-      pl.artworkUrl || plTracks.find((t) => Boolean(t.artworkUrl))?.artworkUrl;
+    const coverTrack =
+      plTracks.find((t) => Boolean(t.artworkUrl || t.hasCachedArtwork)) ?? plTracks[0];
+    const cover = pl.artworkUrl || coverTrack?.artworkUrl;
     const allOffline =
       plTracks.length > 0 && plTracks.every((t) => t.isLive || t.isOffline);
+    const isDraggingThis = reorderable && draggingPlaylistId === pl.id;
+    const isOtherDragging = reorderable && draggingPlaylistId !== null && !isDraggingThis;
+
+    const openPlaylist = () => {
+      if (suppressPlaylistClickRef.current || draggingPlaylistId) return;
+      onSelectSection('playlists', pl.id);
+    };
 
     return (
       <div
         key={pl.id}
-        className="group rounded-2xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/6 p-3 transition-colors flex flex-col gap-2.5"
+        data-playlist-card-id={reorderable ? pl.id : undefined}
+        onPointerDown={reorderable ? (e) => startPlaylistHoldTimer(e, pl.id) : undefined}
+        onContextMenu={reorderable ? (e) => e.preventDefault() : undefined}
+        style={
+          reorderable
+            ? {
+                WebkitTouchCallout: 'none',
+                touchAction: isDraggingThis ? 'none' : undefined,
+              }
+            : undefined
+        }
+        className={`group rounded-2xl border p-3 transition-all flex flex-col gap-2.5 ${
+          reorderable ? 'select-none' : ''
+        } ${
+          isDraggingThis
+            ? 'bg-amber-500/12 border-amber-400 ring-2 ring-amber-400/70 scale-[1.03] shadow-2xl z-20 relative cursor-grabbing'
+            : isOtherDragging
+            ? 'bg-white/[0.04] border-white/6 opacity-80'
+            : 'bg-white/[0.04] hover:bg-white/[0.08] border-white/6'
+        }`}
       >
         <div
-          onClick={() => onSelectSection('playlists', pl.id)}
+          onClick={openPlaylist}
           className="relative aspect-square w-full rounded-xl overflow-hidden cursor-pointer bg-zinc-900"
         >
           <TrackArtwork
+            trackId={!pl.artworkUrl ? coverTrack?.id : undefined}
             artworkUrl={cover}
+            hasCachedArtwork={!pl.artworkUrl ? coverTrack?.hasCachedArtwork : false}
             title={safeName}
             sourceType={pl.sourceProvider || 'library'}
             size="xl"
-            className="!w-full !h-full !rounded-xl !border-0"
+            className="!w-full !h-full !rounded-xl !border-0 pointer-events-none"
           />
           <button
             onClick={(e) => {
               e.stopPropagation();
+              if (suppressPlaylistClickRef.current || draggingPlaylistId) return;
               if (plTracks[0]) {
                 onPlayTrack(plTracks[0], plTracks, {
                   respectShuffle: true,
@@ -209,10 +438,7 @@ export const HomeView = memo(function HomeView({
         </div>
 
         <div className="min-w-0 flex items-center justify-between gap-2">
-          <div
-            onClick={() => onSelectSection('playlists', pl.id)}
-            className="min-w-0 cursor-pointer"
-          >
+          <div onClick={openPlaylist} className="min-w-0 cursor-pointer">
             <div className="text-sm font-semibold text-white truncate">
               {safeName}
             </div>
@@ -225,7 +451,10 @@ export const HomeView = memo(function HomeView({
           </div>
 
           <button
-            onClick={() => void onDownloadPlaylistOffline(pl.id)}
+            onClick={() => {
+              if (suppressPlaylistClickRef.current || draggingPlaylistId) return;
+              void onDownloadPlaylistOffline(pl.id);
+            }}
             title={
               allOffline
                 ? 'Disponible hors ligne'
@@ -507,7 +736,9 @@ export const HomeView = memo(function HomeView({
                 >
                   <div className="relative aspect-square w-full rounded-lg overflow-hidden mb-2">
                     <TrackArtwork
+                      trackId={artist.coverTrackId}
                       artworkUrl={artist.artworkUrl}
+                      hasCachedArtwork={artist.hasCachedArtwork}
                       title={artist.name}
                       sourceType={artist.sourceType}
                       size="lg"
@@ -535,16 +766,85 @@ export const HomeView = memo(function HomeView({
         </section>
       )}
 
+      {/* Genres Section (Horizontal Carousel Matching Screenshot Style) */}
+      {homeSettings.showGenres !== false && genreGroups.length > 0 && (
+        <section className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-display text-lg font-bold text-white flex items-center gap-2">
+              <Disc3 className="w-4 h-4 text-amber-400" />
+              <span>Genres</span>
+            </h2>
+            <span className="font-mono-tabular text-xs text-zinc-500">
+              {genreGroups.length}
+            </span>
+          </div>
+
+          <div className="flex gap-3 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            {genreGroups.map((genre) => {
+              const isCurrGenre = Boolean(
+                currentTrack &&
+                  currentTrack.genre?.trim().toLowerCase() === genre.name.toLowerCase()
+              );
+              return (
+                <button
+                  key={genre.name}
+                  onClick={() =>
+                    isCurrGenre
+                      ? onTogglePlayPause()
+                      : onPlayTrack(genre.tracks[0], genre.tracks, {
+                          respectShuffle: true,
+                        })
+                  }
+                  className="w-32 sm:w-36 shrink-0 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/6 p-2.5 text-left transition-colors group"
+                >
+                  <div className="relative aspect-square w-full rounded-lg overflow-hidden mb-2">
+                    <TrackArtwork
+                      trackId={genre.coverTrackId}
+                      artworkUrl={genre.artworkUrl}
+                      hasCachedArtwork={genre.hasCachedArtwork}
+                      title={genre.name}
+                      sourceType={genre.sourceType}
+                      size="lg"
+                      isPlaying={isCurrGenre && isPlaying}
+                      className="!w-full !h-full !rounded-lg !border-0"
+                    />
+                    <span className="absolute bottom-1.5 right-1.5 w-8 h-8 rounded-full bg-amber-500 text-zinc-950 flex items-center justify-center shadow-lg lg:opacity-0 lg:translate-y-1 lg:group-hover:opacity-100 lg:group-hover:translate-y-0 transition-all">
+                      <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                    </span>
+                  </div>
+                  <div
+                    className={`text-xs font-semibold truncate ${
+                      isCurrGenre ? 'text-amber-400' : 'text-white'
+                    }`}
+                  >
+                    {genre.name}
+                  </div>
+                  <div className="text-[11px] text-zinc-400 truncate mt-0.5">
+                    {genre.tracks.length} titre{genre.tracks.length > 1 ? 's' : ''}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       {/* Separated Playlists Section */}
       {homeSettings.showPlaylists && (
         <section className="space-y-3.5">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <h2 className="font-display text-lg font-bold text-white">
               Playlists
             </h2>
-            <span className="font-mono-tabular text-xs text-zinc-500">
-              {userAndSyncedPlaylists.length}
-            </span>
+            {draggingPlaylistId ? (
+              <span className="text-xs font-medium text-amber-400">
+                Glisser pour déplacer
+              </span>
+            ) : (
+              <span className="font-mono-tabular text-xs text-zinc-500">
+                {userAndSyncedPlaylists.length}
+              </span>
+            )}
           </div>
 
           {userAndSyncedPlaylists.length === 0 ? (
@@ -553,7 +853,9 @@ export const HomeView = memo(function HomeView({
             </div>
           ) : (
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5">
-              {userAndSyncedPlaylists.map((pl) => renderCollectionCard(pl, 'Playlist'))}
+              {userAndSyncedPlaylists.map((pl) =>
+                renderCollectionCard(pl, 'Playlist', true)
+              )}
             </div>
           )}
         </section>

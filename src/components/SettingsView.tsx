@@ -258,6 +258,17 @@ export const SettingsView = memo(function SettingsView({
             }
           />
           <ToggleRow
+            label="Genres"
+            description="Afficher les genres musicaux de votre bibliothèque sur l’accueil"
+            checked={homeSettings.showGenres !== false}
+            onToggle={() =>
+              onChangeHomeSettings({
+                ...homeSettings,
+                showGenres: homeSettings.showGenres === false,
+              })
+            }
+          />
+          <ToggleRow
             label="Playlists"
             description="Afficher vos playlists locales et synchronisées"
             checked={homeSettings.showPlaylists}

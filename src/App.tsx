@@ -579,6 +579,7 @@ export function App() {
                 onPlayTrack={handlePlayFromNonPlaylist}
                 onTogglePlayPause={handleTogglePlayPause}
                 onDownloadPlaylistOffline={handleDownloadPlaylistOffline}
+                onReorderPlaylists={player.reorderPlaylists}
               />
             )}
 

@@ -455,9 +455,10 @@ export function useStreamBridge() {
   const [cacheOptions, setCacheOptions] = useState<CacheOptions>(() =>
     loadJson(STORAGE_KEYS.cacheOptions, DEFAULT_CACHE_OPTIONS)
   );
-  const [homeSettings, setHomeSettings] = useState<HomeDisplaySettings>(() =>
-    loadJson(STORAGE_KEYS.homeSettings, DEFAULT_HOME_SETTINGS)
-  );
+  const [homeSettings, setHomeSettings] = useState<HomeDisplaySettings>(() => ({
+    ...DEFAULT_HOME_SETTINGS,
+    ...loadJson<Partial<HomeDisplaySettings>>(STORAGE_KEYS.homeSettings, {}),
+  }));
   const [lyricsAutoScroll, setLyricsAutoScroll] = useState<boolean>(() =>
     loadJson(STORAGE_KEYS.lyricsScrollEnabled, true)
   );
@@ -3060,6 +3061,19 @@ export function useStreamBridge() {
     [pushToast]
   );
 
+  const reorderPlaylists = useCallback((fromId: string, toId: string) => {
+    if (!fromId || !toId || fromId === toId) return;
+    setPlaylists((prev) => {
+      const fromIndex = prev.findIndex((p) => p.id === fromId);
+      const toIndex = prev.findIndex((p) => p.id === toId);
+      if (fromIndex < 0 || toIndex < 0 || fromIndex === toIndex) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(fromIndex, 1);
+      next.splice(toIndex, 0, moved);
+      return next;
+    });
+  }, []);
+
   const addTrackToPlaylist = useCallback(
     (playlistId: string, trackId: string) => {
       const pl = playlists.find((p) => p.id === playlistId);
@@ -3323,6 +3337,7 @@ export function useStreamBridge() {
     clearAllTracks,
     createPlaylist,
     deletePlaylist,
+    reorderPlaylists,
     addTrackToPlaylist,
     removeTrackFromPlaylist,
     updateEqBand,

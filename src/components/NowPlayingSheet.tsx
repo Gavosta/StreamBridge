@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { PointerEvent as ReactPointerEvent, TouchEvent as ReactTouchEvent } from 'react';
+import type { PointerEvent as ReactPointerEvent } from 'react';
 import {
   CheckCircle2,
   Download,
@@ -157,6 +157,7 @@ export function NowPlayingSheet({
   const [dragOffsetY, setDragOffsetY] = useState(0);
   const [isDraggingSheet, setIsDraggingSheet] = useState(false);
 
+  const sheetRootRef = useRef<HTMLDivElement | null>(null);
   const lyricsContainerRef = useRef<HTMLDivElement | null>(null);
   const activeLineRef = useRef<HTMLButtonElement | null>(null);
   const topDragRef = useRef<{ active: boolean; startY: number; startAt: number; moved: boolean }>({
@@ -165,10 +166,28 @@ export function NowPlayingSheet({
     startAt: 0,
     moved: false,
   });
-  const lateralSwipeRef = useRef<{ active: boolean; startX: number; startY: number }>({
+  const suppressClickUntilRef = useRef(0);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  const sheetTouchRef = useRef<{
+    active: boolean;
+    mode: 'pending' | 'drag' | 'scroll' | 'horizontal';
+    startX: number;
+    startY: number;
+    startAt: number;
+    lastOffsetY: number;
+    initialScrollTop: number;
+    scrollableEl: HTMLElement | null;
+  }>({
     active: false,
+    mode: 'pending',
     startX: 0,
     startY: 0,
+    startAt: 0,
+    lastOffsetY: 0,
+    initialScrollTop: 0,
+    scrollableEl: null,
   });
 
   useEffect(() => {
@@ -177,6 +196,129 @@ export function NowPlayingSheet({
       setIsDraggingSheet(false);
     }
   }, [isOpen]);
+
+  useEffect(() => {
+    const sheetEl = sheetRootRef.current;
+    if (!isOpen || !sheetEl) return;
+
+    const findScrollableAncestor = (startEl: HTMLElement | null): HTMLElement | null => {
+      let node = startEl;
+      while (node && node !== sheetEl) {
+        const style = window.getComputedStyle(node);
+        const canScrollY =
+          (style.overflowY === 'auto' || style.overflowY === 'scroll') &&
+          node.scrollHeight > node.clientHeight + 2;
+        if (canScrollY) return node;
+        node = node.parentElement;
+      }
+      return null;
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length !== 1) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target?.closest(
+          'input, textarea, select, [contenteditable="true"], [data-no-sheet-drag="true"]'
+        )
+      ) {
+        sheetTouchRef.current.active = false;
+        return;
+      }
+      const touch = e.touches[0];
+      const scrollableEl = findScrollableAncestor(target);
+      sheetTouchRef.current = {
+        active: true,
+        mode: 'pending',
+        startX: touch.clientX,
+        startY: touch.clientY,
+        startAt: performance.now(),
+        lastOffsetY: 0,
+        initialScrollTop: scrollableEl ? scrollableEl.scrollTop : 0,
+        scrollableEl,
+      };
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      const state = sheetTouchRef.current;
+      if (!state.active || e.touches.length !== 1) return;
+      const touch = e.touches[0];
+      const dx = touch.clientX - state.startX;
+      const dy = touch.clientY - state.startY;
+
+      if (state.mode === 'pending') {
+        if (Math.hypot(dx, dy) < 8) return;
+        if (Math.abs(dx) > Math.abs(dy) * 1.2) {
+          state.mode = 'horizontal';
+          return;
+        }
+        const nestedTop = state.scrollableEl ? state.scrollableEl.scrollTop : 0;
+        if (
+          dy > 0 &&
+          state.initialScrollTop <= 2 &&
+          nestedTop <= 2 &&
+          sheetEl.scrollTop <= 2
+        ) {
+          state.mode = 'drag';
+          setIsDraggingSheet(true);
+        } else {
+          state.mode = 'scroll';
+          return;
+        }
+      }
+
+      if (state.mode === 'drag') {
+        if (e.cancelable) e.preventDefault();
+        const offset = Math.max(0, Math.min(dy, window.innerHeight || 640));
+        state.lastOffsetY = offset;
+        setDragOffsetY(offset);
+      }
+    };
+
+    const onTouchEnd = (e: TouchEvent) => {
+      const state = sheetTouchRef.current;
+      if (!state.active) return;
+      state.active = false;
+
+      if (state.mode === 'drag') {
+        setIsDraggingSheet(false);
+        const offset = state.lastOffsetY;
+        const dt = Math.max(1, performance.now() - state.startAt);
+        const velocity = offset / dt;
+        if (offset > 14) {
+          suppressClickUntilRef.current = performance.now() + 260;
+        }
+        if (offset >= 90 || velocity > 0.45) {
+          setDragOffsetY(0);
+          onCloseRef.current();
+          return;
+        }
+        setDragOffsetY(0);
+        return;
+      }
+
+      if (state.mode === 'horizontal' && e.changedTouches.length > 0) {
+        const touch = e.changedTouches[0];
+        const dx = touch.clientX - state.startX;
+        const dy = touch.clientY - state.startY;
+        if (state.startX <= 64 && dx > 65 && dx > Math.abs(dy) * 1.35) {
+          onCloseRef.current();
+        }
+      }
+    };
+
+    sheetEl.addEventListener('touchstart', onTouchStart, { passive: true });
+    sheetEl.addEventListener('touchmove', onTouchMove, { passive: false });
+    sheetEl.addEventListener('touchend', onTouchEnd, { passive: true });
+    sheetEl.addEventListener('touchcancel', onTouchEnd, { passive: true });
+
+    return () => {
+      sheetEl.removeEventListener('touchstart', onTouchStart);
+      sheetEl.removeEventListener('touchmove', onTouchMove);
+      sheetEl.removeEventListener('touchend', onTouchEnd);
+      sheetEl.removeEventListener('touchcancel', onTouchEnd);
+    };
+  }, [isOpen, track?.id]);
 
   useEffect(() => {
     setIsEditingLyrics(false);
@@ -292,6 +434,7 @@ export function NowPlayingSheet({
   };
 
   const handleHandlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'touch') return;
     const target = e.target as HTMLElement | null;
     if (target?.closest('button[data-no-drag="true"]')) return;
     topDragRef.current = {
@@ -315,7 +458,7 @@ export function NowPlayingSheet({
       topDragRef.current.moved = true;
     }
     if (dy > 0) {
-      setDragOffsetY(Math.min(dy, 360));
+      setDragOffsetY(Math.min(dy, 480));
     } else {
       setDragOffsetY(0);
     }
@@ -343,42 +486,21 @@ export function NowPlayingSheet({
     setDragOffsetY(0);
   };
 
-  const handleSheetTouchStart = (e: ReactTouchEvent<HTMLDivElement>) => {
-    if (e.touches.length !== 1) return;
-    const target = e.target as HTMLElement | null;
-    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) {
-      lateralSwipeRef.current.active = false;
-      return;
-    }
-    const t = e.touches[0];
-    lateralSwipeRef.current = {
-      active: t.clientX <= 64,
-      startX: t.clientX,
-      startY: t.clientY,
-    };
-  };
-
-  const handleSheetTouchEnd = (e: ReactTouchEvent<HTMLDivElement>) => {
-    if (!lateralSwipeRef.current.active || e.changedTouches.length === 0) return;
-    const t = e.changedTouches[0];
-    const dx = t.clientX - lateralSwipeRef.current.startX;
-    const dy = t.clientY - lateralSwipeRef.current.startY;
-    lateralSwipeRef.current.active = false;
-    if (dx > 65 && dx > Math.abs(dy) * 1.35) {
-      onClose();
-    }
-  };
-
   return (
     <div
+      ref={sheetRootRef}
       style={{
         transform: dragOffsetY > 0 ? `translateY(${dragOffsetY}px)` : undefined,
         opacity: dragOffsetY > 0 ? Math.max(0.4, 1 - dragOffsetY / 420) : 1,
         transition: isDraggingSheet ? 'none' : 'transform 200ms ease-out, opacity 200ms ease-out',
       }}
-      onTouchStart={handleSheetTouchStart}
-      onTouchEnd={handleSheetTouchEnd}
-      className="fixed inset-0 z-50 flex flex-col bg-gradient-to-b from-[#3A3B3D] via-[#1C1D21] to-[#0B0C0F] text-white overflow-y-auto"
+      onClickCapture={(e) => {
+        if (performance.now() < suppressClickUntilRef.current) {
+          e.stopPropagation();
+          e.preventDefault();
+        }
+      }}
+      className="fixed inset-0 z-50 flex flex-col bg-gradient-to-b from-[#3A3B3D] via-[#1C1D21] to-[#0B0C0F] text-white overflow-y-auto overscroll-contain"
       role="dialog"
       aria-modal="true"
       aria-label="Lecteur immersif"
@@ -390,7 +512,7 @@ export function NowPlayingSheet({
         onPointerMove={handleHandlePointerMove}
         onPointerUp={handleHandlePointerEnd}
         onPointerCancel={handleHandlePointerEnd}
-        className="w-full max-w-lg mx-auto px-6 pb-2 flex flex-col items-center shrink-0 select-none touch-none"
+        className="w-full max-w-lg mx-auto px-6 pb-2 flex flex-col items-center shrink-0 select-none"
       >
         <div className="w-full relative flex items-center justify-center min-h-[42px] mb-1">
           <div
@@ -530,7 +652,10 @@ export function NowPlayingSheet({
                         className="fixed inset-0 z-20"
                         onClick={() => setShowMoreMenu(false)}
                       />
-                      <div className="absolute right-0 bottom-12 z-30 w-64 max-h-[60vh] overflow-y-auto rounded-2xl bg-[#1C1F28] border border-white/15 shadow-2xl py-2 text-sm">
+                      <div
+                        data-no-sheet-drag="true"
+                        className="absolute right-0 bottom-12 z-30 w-64 max-h-[60vh] overflow-y-auto rounded-2xl bg-[#1C1F28] border border-white/15 shadow-2xl py-2 text-sm"
+                      >
                         <button
                           onClick={() => {
                             onAddToQueue(track.id);
