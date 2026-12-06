@@ -418,6 +418,25 @@ export function App() {
     []
   );
 
+  const handleShuffleFromNonPlaylist = useCallback((contextTracks: Track[]) => {
+    setPlayingPlaylistId(null);
+    playerRef.current.shufflePlayTracks(contextTracks);
+  }, []);
+
+  const handleShuffleFromPlaylist = useCallback(
+    (contextTracks: Track[]) => {
+      const pid =
+        selectedPlaylistId &&
+        selectedPlaylistId !== 'favorites' &&
+        selectedPlaylistId !== 'offline'
+          ? selectedPlaylistId
+          : null;
+      setPlayingPlaylistId(pid);
+      playerRef.current.shufflePlayTracks(contextTracks);
+    },
+    [selectedPlaylistId]
+  );
+
   const handlePlayFromPlaylist = useCallback(
     (track: Track, contextTracks?: Track[], options?: { respectShuffle?: boolean }) => {
       const pid =
@@ -595,6 +614,7 @@ export function App() {
                   initialGenre={pendingSearchGenre}
                   onConsumeInitialGenre={handleConsumeInitialGenre}
                   onPlayTrack={handlePlayFromNonPlaylist}
+                  onShufflePlay={handleShuffleFromNonPlaylist}
                   onTogglePlayPause={handleTogglePlayPause}
                   onToggleFavorite={player.toggleFavorite}
                   onAddToQueue={player.addToQueue}
@@ -652,6 +672,7 @@ export function App() {
                   scrollContainerRef={mainScrollRef}
                   constrainedScroll
                   onPlayTrack={handlePlayFromNonPlaylist}
+                  onShufflePlay={handleShuffleFromNonPlaylist}
                   onTogglePlayPause={handleTogglePlayPause}
                   onToggleFavorite={player.toggleFavorite}
                   onAddToQueue={player.addToQueue}
@@ -844,6 +865,7 @@ export function App() {
                   }
                   emptySubtitle="Ajoutez des morceaux ou synchronisez vos playlists Plex, Kodi ou Amazon Music."
                   onPlayTrack={handlePlayFromPlaylist}
+                  onShufflePlay={handleShuffleFromPlaylist}
                   onTogglePlayPause={handleTogglePlayPause}
                   onToggleFavorite={player.toggleFavorite}
                   onAddToQueue={player.addToQueue}

@@ -1729,6 +1729,41 @@ export function useStreamBridge() {
     [playTrackInternal, persistPlaybackContext, pushToast]
   );
 
+  const shufflePlayTracks = useCallback(
+    (contextTracks: Track[]) => {
+      if (!contextTracks || contextTracks.length === 0) {
+        pushToast('Aucun titre disponible pour la lecture aléatoire.', 'info');
+        return;
+      }
+
+      const playableContext = contextTracks.filter((t) => !t.needsRelink || t.isOffline);
+      if (playableContext.length === 0) {
+        pushToast('Réimportez ces fichiers depuis votre appareil pour lire.', 'error');
+        return;
+      }
+
+      const ctxIds = playableContext.map((t) => t.id);
+      persistPlaybackContext(ctxIds);
+
+      stateRef.current.shuffle = true;
+      setShuffle(true);
+
+      const currId = stateRef.current.currentTrackId;
+      const candidatePool =
+        playableContext.length > 1 && currId
+          ? playableContext.filter((t) => t.id !== currId)
+          : playableContext;
+      const startTrack = candidatePool[Math.floor(Math.random() * candidatePool.length)];
+      const others = ctxIds.filter((id) => id !== startTrack.id);
+      const nextQueue = shuffleArray(others);
+
+      stateRef.current.queueIds = nextQueue;
+      setQueueIds(nextQueue);
+      playTrackInternal(startTrack);
+    },
+    [persistPlaybackContext, playTrackInternal, pushToast]
+  );
+
   const resumeOrLoadTrack = useCallback(
     (track: Track) => {
       if (track.needsRelink && !track.isOffline && track.sourceType !== 'local') {
@@ -3624,6 +3659,7 @@ export function useStreamBridge() {
     setOtaAutoCheck,
     dismissToast,
     playTrack,
+    shufflePlayTracks,
     togglePlayPause,
     playNext,
     playPrevious,

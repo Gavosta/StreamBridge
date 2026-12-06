@@ -15,6 +15,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Shuffle,
   Square,
   Trash2,
   X,
@@ -49,6 +50,7 @@ interface TrackListProps {
   emptyTitle: string;
   emptySubtitle: string;
   onPlayTrack: (track: Track, contextTracks: Track[]) => void;
+  onShufflePlay?: (contextTracks: Track[]) => void;
   onTogglePlayPause: () => void;
   onToggleFavorite: (trackId: string) => void;
   onAddToQueue: (trackId: string, playNext?: boolean) => void;
@@ -517,6 +519,7 @@ export const TrackList = memo(function TrackList({
   emptyTitle,
   emptySubtitle,
   onPlayTrack,
+  onShufflePlay,
   onTogglePlayPause,
   onToggleFavorite,
   onAddToQueue,
@@ -627,6 +630,14 @@ export const TrackList = memo(function TrackList({
 
   const orderedTracks = groupByAlphabet ? alphaData.sortedTracks : filteredTracks;
   const totalOrdered = orderedTracks.length;
+  const playableOrderedCount = useMemo(
+    () => orderedTracks.filter((t) => !t.needsRelink || t.isOffline).length,
+    [orderedTracks]
+  );
+  const selectedProvenanceLabel =
+    effectiveSelectedSource === 'all'
+      ? 'Toutes'
+      : formatSourceLabel(effectiveSelectedSource);
   const isVirtualized = Boolean(constrainedScroll && totalOrdered > 80);
 
   const letterRefCallbacks = useMemo(() => {
@@ -962,7 +973,7 @@ export const TrackList = memo(function TrackList({
       }
     >
       {/* Clean Single-Row Sort & Selection Toolbar */}
-      {(onBatchDownloadOffline || onBatchRemoveOffline || (groupByAlphabet && onChangeAlphabetSort)) && (
+      {(onShufflePlay || onBatchDownloadOffline || onBatchRemoveOffline || (groupByAlphabet && onChangeAlphabetSort)) && (
         <div
           className={`flex flex-col gap-2 ${
             constrainedScroll ? 'shrink-0' : ''
@@ -1025,7 +1036,25 @@ export const TrackList = memo(function TrackList({
               )}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {onShufflePlay && (
+                <button
+                  type="button"
+                  onClick={() => onShufflePlay(orderedTracks)}
+                  disabled={playableOrderedCount === 0}
+                  title={`Lecture aléatoire · ${selectedProvenanceLabel}`}
+                  aria-label={`Lecture aléatoire (${selectedProvenanceLabel})`}
+                  className="min-h-[34px] px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 disabled:opacity-40 disabled:pointer-events-none border border-amber-500/35 text-xs font-semibold text-amber-300 flex items-center gap-1.5 transition-colors whitespace-nowrap max-w-[220px]"
+                >
+                  <Shuffle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span className="truncate">
+                    {effectiveSelectedSource === 'all'
+                      ? 'Aléatoire'
+                      : `Aléatoire · ${selectedProvenanceLabel}`}
+                  </span>
+                </button>
+              )}
+
               {selectionMode && selectableIds.length > 0 && (
                 <button
                   onClick={toggleSelectAll}

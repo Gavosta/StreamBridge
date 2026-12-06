@@ -14,6 +14,7 @@ interface SearchViewProps {
   initialGenre?: string | null;
   onConsumeInitialGenre?: () => void;
   onPlayTrack: (track: Track, context?: Track[]) => void;
+  onShufflePlay?: (contextTracks: Track[]) => void;
   onTogglePlayPause: () => void;
   onToggleFavorite: (trackId: string) => void;
   onAddToQueue: (trackId: string, playNext?: boolean) => void;
@@ -97,6 +98,7 @@ export const SearchView = memo(function SearchView({
   initialGenre,
   onConsumeInitialGenre,
   onPlayTrack,
+  onShufflePlay,
   onTogglePlayPause,
   onToggleFavorite,
   onAddToQueue,
@@ -386,6 +388,7 @@ export const SearchView = memo(function SearchView({
             emptyTitle="Aucun résultat trouvé"
             emptySubtitle="Modifiez le genre, l'année ou le mot-clé recherché."
             onPlayTrack={onPlayTrack}
+            onShufflePlay={onShufflePlay}
             onTogglePlayPause={onTogglePlayPause}
             onToggleFavorite={onToggleFavorite}
             onAddToQueue={onAddToQueue}
