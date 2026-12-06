@@ -605,12 +605,19 @@ async function createApp() {
         trackIds: string[];
       }> = [];
 
+      const albumGenreMap = new Map<string, string>();
+      const artistGenreMap = new Map<string, string>();
+
       const mapPlexTrack = (item: {
         ratingKey?: string;
+        parentRatingKey?: string;
+        grandparentRatingKey?: string;
         title?: string;
         grandparentTitle?: string;
         originalTitle?: string;
         parentTitle?: string;
+        parentGenre?: string;
+        Genre?: Array<{ tag?: string }>;
         year?: number;
         parentYear?: number;
         duration?: number;
@@ -628,9 +635,19 @@ async function createApp() {
         const artworkUrl = item.thumb ? buildStreamProxyUrl(connId, item.thumb) : undefined;
         const rawFormat = (item.Media?.[0]?.audioCodec || part.container || preferredFormat).toUpperCase();
         const normalizedFormat = rawFormat === 'M4A' || rawFormat === 'AAC' ? 'MP4' : rawFormat;
+        const resolvedGenre =
+          item.Genre?.find((g) => g.tag?.trim())?.tag?.trim() ||
+          item.parentGenre?.trim() ||
+          (item.parentRatingKey ? albumGenreMap.get(String(item.parentRatingKey)) : undefined) ||
+          (item.grandparentRatingKey ? artistGenreMap.get(String(item.grandparentRatingKey)) : undefined) ||
+          'Plex Server';
         const trackObj = {
           id,
           externalId: String(item.ratingKey),
+          parentRatingKey: item.parentRatingKey ? String(item.parentRatingKey) : undefined,
+          grandparentRatingKey: item.grandparentRatingKey
+            ? String(item.grandparentRatingKey)
+            : undefined,
           title: item.title || 'Piste Plex',
           artist: item.grandparentTitle || item.originalTitle || 'Artiste Plex',
           album: item.parentTitle || 'Plex Music',
@@ -643,7 +660,7 @@ async function createApp() {
             ? `${Math.max(item.Media[0].bitrate, preferredBitrate)} kbps`
             : `${preferredBitrate} kbps`,
           fileSize: part.size,
-          genre: 'Plex Server',
+          genre: resolvedGenre,
           year: item.parentYear || item.year,
           addedAt: Date.now(),
           serverName: playlistsRes.MediaContainer?.friendlyName || 'Plex',
@@ -775,6 +792,31 @@ async function createApp() {
             : musicSections;
 
         for (const sec of targetSections) {
+          try {
+            const [albumsRes, artistsRes] = await Promise.all([
+              fetchJsonWithTimeout(
+                `${baseUrl}/library/sections/${encodeURIComponent(sec.key)}/all?type=9&X-Plex-Container-Start=0&X-Plex-Container-Size=2000`,
+                { headers }
+              ).catch(() => null),
+              fetchJsonWithTimeout(
+                `${baseUrl}/library/sections/${encodeURIComponent(sec.key)}/all?type=8&X-Plex-Container-Start=0&X-Plex-Container-Size=1000`,
+                { headers }
+              ).catch(() => null),
+            ]);
+            const albums = (albumsRes as { MediaContainer?: { Metadata?: Array<{ ratingKey?: string; Genre?: Array<{ tag?: string }> }> } } | null)?.MediaContainer?.Metadata || [];
+            for (const alb of albums) {
+              const g = alb.Genre?.find((x) => x.tag?.trim())?.tag?.trim();
+              if (alb.ratingKey && g) albumGenreMap.set(String(alb.ratingKey), g);
+            }
+            const artists = (artistsRes as { MediaContainer?: { Metadata?: Array<{ ratingKey?: string; Genre?: Array<{ tag?: string }> }> } } | null)?.MediaContainer?.Metadata || [];
+            for (const art of artists) {
+              const g = art.Genre?.find((x) => x.tag?.trim())?.tag?.trim();
+              if (art.ratingKey && g) artistGenreMap.set(String(art.ratingKey), g);
+            }
+          } catch {
+            // Optional album/artist genre lookup
+          }
+
           const trackIds: string[] = [];
           const pageSize = 250;
           for (let start = 0; start < 5000; start += pageSize) {
@@ -806,6 +848,26 @@ async function createApp() {
               trackIds,
             });
           }
+        }
+      }
+
+      if (albumGenreMap.size > 0 || artistGenreMap.size > 0) {
+        for (const tr of tracksMap.values()) {
+          if (tr.genre === 'Plex Server') {
+            const pKey = typeof tr.parentRatingKey === 'string' ? tr.parentRatingKey : '';
+            const gpKey = typeof tr.grandparentRatingKey === 'string' ? tr.grandparentRatingKey : '';
+            const resolved =
+              (pKey ? albumGenreMap.get(pKey) : undefined) ||
+              (gpKey ? artistGenreMap.get(gpKey) : undefined);
+            if (resolved) tr.genre = resolved;
+          }
+          delete tr.parentRatingKey;
+          delete tr.grandparentRatingKey;
+        }
+      } else {
+        for (const tr of tracksMap.values()) {
+          delete tr.parentRatingKey;
+          delete tr.grandparentRatingKey;
         }
       }
 
@@ -1045,6 +1107,7 @@ async function createApp() {
                 bitRate?: number;
                 size?: number;
                 coverArt?: string;
+                genre?: string;
               }>;
             };
           };
@@ -1066,7 +1129,7 @@ async function createApp() {
             format: (entry.suffix || 'MP3').toUpperCase(),
             bitrate: entry.bitRate ? `${entry.bitRate} kbps` : undefined,
             fileSize: entry.size,
-            genre: 'Subsonic',
+            genre: entry.genre?.trim() || 'Subsonic',
             addedAt: Date.now(),
             serverName: 'Subsonic',
           });

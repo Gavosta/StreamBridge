@@ -606,12 +606,20 @@ async function syncPlexDirect(params: {
   const serverId = params.existingServerId || `plex-direct-${Date.now()}`;
   let resolvedServerName = plJson.MediaContainer?.friendlyName || '';
 
+  const albumGenreMap = new Map<string, string>();
+  const artistGenreMap = new Map<string, string>();
+  const trackRatingKeysMap = new Map<string, { parent?: string; grandparent?: string }>();
+
   const mapItem = (item: {
     ratingKey?: string;
+    parentRatingKey?: string;
+    grandparentRatingKey?: string;
     title?: string;
     grandparentTitle?: string;
     originalTitle?: string;
     parentTitle?: string;
+    parentGenre?: string;
+    Genre?: Array<{ tag?: string }>;
     duration?: number;
     thumb?: string;
     Media?: Array<{ Part?: Array<{ key?: string }> }>;
@@ -619,7 +627,19 @@ async function syncPlexDirect(params: {
     const part = item.Media?.[0]?.Part?.[0];
     if (!part?.key || !item.ratingKey) return null;
     const tid = `plex-lan-${item.ratingKey}`;
+    if (item.parentRatingKey || item.grandparentRatingKey) {
+      trackRatingKeysMap.set(tid, {
+        parent: item.parentRatingKey ? String(item.parentRatingKey) : undefined,
+        grandparent: item.grandparentRatingKey ? String(item.grandparentRatingKey) : undefined,
+      });
+    }
     if (!trackMap.has(tid)) {
+      const resolvedGenre =
+        item.Genre?.find((g) => g.tag?.trim())?.tag?.trim() ||
+        item.parentGenre?.trim() ||
+        (item.parentRatingKey ? albumGenreMap.get(String(item.parentRatingKey)) : undefined) ||
+        (item.grandparentRatingKey ? artistGenreMap.get(String(item.grandparentRatingKey)) : undefined) ||
+        'Plex';
       trackMap.set(tid, {
         id: tid,
         externalId: String(item.ratingKey),
@@ -634,7 +654,7 @@ async function syncPlexDirect(params: {
           : undefined,
         format: params.preferredFormat.toUpperCase(),
         bitrate: `${params.preferredBitrate} kbps`,
-        genre: 'Plex',
+        genre: resolvedGenre,
         addedAt: Date.now(),
         serverName: resolvedServerName || 'Plex (Direct)',
         serverId,
@@ -755,6 +775,37 @@ async function syncPlexDirect(params: {
           : musicSections;
 
       for (const sec of targets) {
+        try {
+          const [albumsRes, artistsRes] = await Promise.all([
+            fetch(
+              `${cleanBase}/library/sections/${encodeURIComponent(sec.key)}/all?type=9&X-Plex-Container-Start=0&X-Plex-Container-Size=2000`,
+              { headers }
+            )
+              .then((r) => (r.ok ? r.json() : null))
+              .catch(() => null),
+            fetch(
+              `${cleanBase}/library/sections/${encodeURIComponent(sec.key)}/all?type=8&X-Plex-Container-Start=0&X-Plex-Container-Size=1000`,
+              { headers }
+            )
+              .then((r) => (r.ok ? r.json() : null))
+              .catch(() => null),
+          ]);
+          for (const alb of albumsRes?.MediaContainer?.Metadata || []) {
+            const g = (alb.Genre as Array<{ tag?: string }> | undefined)?.find((x) =>
+              x.tag?.trim()
+            )?.tag?.trim();
+            if (alb.ratingKey && g) albumGenreMap.set(String(alb.ratingKey), g);
+          }
+          for (const art of artistsRes?.MediaContainer?.Metadata || []) {
+            const g = (art.Genre as Array<{ tag?: string }> | undefined)?.find((x) =>
+              x.tag?.trim()
+            )?.tag?.trim();
+            if (art.ratingKey && g) artistGenreMap.set(String(art.ratingKey), g);
+          }
+        } catch {
+          // Optional album/artist genre lookup
+        }
+
         const ids: string[] = [];
         const pageSize = 250;
         for (let start = 0; start < 5000; start += pageSize) {
@@ -786,6 +837,18 @@ async function syncPlexDirect(params: {
             serverId,
           });
         }
+      }
+    }
+  }
+
+  if (albumGenreMap.size > 0 || artistGenreMap.size > 0) {
+    for (const [tid, tr] of trackMap.entries()) {
+      if (tr.genre === 'Plex') {
+        const keys = trackRatingKeysMap.get(tid);
+        const resolved =
+          (keys?.parent ? albumGenreMap.get(keys.parent) : undefined) ||
+          (keys?.grandparent ? artistGenreMap.get(keys.grandparent) : undefined);
+        if (resolved) tr.genre = resolved;
       }
     }
   }
@@ -1041,7 +1104,7 @@ export async function syncSubsonicServer(params: {
         artworkUrl: entry.coverArt ? buildUrl('getCoverArt.view', { id: entry.coverArt }) : undefined,
         format: (entry.suffix || params.preferredFormat).toUpperCase(),
         bitrate: entry.bitRate ? `${entry.bitRate} kbps` : `${params.preferredBitrate} kbps`,
-        genre: 'Subsonic',
+        genre: entry.genre?.trim() || 'Subsonic',
         addedAt: Date.now(),
         serverName: 'Subsonic (Direct)',
         serverId,

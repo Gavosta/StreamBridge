@@ -96,7 +96,30 @@ const STORAGE_KEYS = {
   currentTime: 'streambridge_current_time_v2',
   queueIds: 'streambridge_queue_v2',
   playbackContextIds: 'streambridge_playback_context_v2',
+  genreLookupCache: 'streambridge_genre_lookup_v1',
 };
+
+const PLACEHOLDER_GENRE_SET = new Set([
+  '',
+  'fichier local',
+  'web stream',
+  'radio live',
+  'plex',
+  'plex server',
+  'kodi',
+  'subsonic',
+  'amazon music',
+  'm3u playlist',
+  'playlist importée',
+  'pls playlist',
+  'unknown',
+  'genre inconnu',
+]);
+
+function isPlaceholderGenre(genre?: string): boolean {
+  if (!genre || typeof genre !== 'string') return true;
+  return PLACEHOLDER_GENRE_SET.has(genre.trim().toLowerCase());
+}
 
 function shuffleArray<T>(items: T[]): T[] {
   const arr = [...items];
@@ -764,6 +787,194 @@ export function useStreamBridge() {
       active = false;
     };
   }, []);
+
+  // Background genre enrichment for existing tracks (Plex/Subsonic/Kodi/Local without musical genre)
+  const genreMountedRef = useRef(true);
+  const recentIdsRef = useRef(recentIds);
+  recentIdsRef.current = recentIds;
+  const genreEnrichRunningRef = useRef(false);
+  const genreAttemptedRef = useRef<Record<string, number> | null>(null);
+  if (genreAttemptedRef.current === null) {
+    genreAttemptedRef.current = loadJson<Record<string, number>>(
+      STORAGE_KEYS.genreLookupCache,
+      {}
+    );
+  }
+
+  useEffect(() => {
+    genreMountedRef.current = true;
+    return () => {
+      genreMountedRef.current = false;
+    };
+  }, []);
+
+  const unresolvedGenreCount = useMemo(
+    () => tracks.filter((t) => !t.isLive && isPlaceholderGenre(t.genre)).length,
+    [tracks]
+  );
+
+  useEffect(() => {
+    if (genreEnrichRunningRef.current || unresolvedGenreCount === 0) return;
+
+    const now = Date.now();
+    const retryMs = 7 * 24 * 60 * 60 * 1000;
+    const attempted = genreAttemptedRef.current || {};
+    const snapshotTracks = stateRef.current.tracks;
+    const snapshotRecentIds = recentIdsRef.current;
+
+    const candidates = snapshotTracks.filter((t) => {
+      if (t.isLive || !isPlaceholderGenre(t.genre)) return false;
+      const lastAttempt = attempted[t.id];
+      if (lastAttempt && now - lastAttempt < retryMs) return false;
+      return Boolean(t.title && t.title.trim());
+    });
+
+    if (candidates.length === 0) return;
+
+    genreEnrichRunningRef.current = true;
+
+    const runEnrichment = async () => {
+      await new Promise((r) => setTimeout(r, 350));
+      if (!genreMountedRef.current) return;
+
+      const recentRank = new Map(snapshotRecentIds.map((id, idx) => [id, idx]));
+      const sorted = [...candidates].sort((a, b) => {
+        const ra = recentRank.has(a.id) ? recentRank.get(a.id)! : 999999;
+        const rb = recentRank.has(b.id) ? recentRank.get(b.id)! : 999999;
+        return ra - rb;
+      });
+
+      const artistGenreCache = new Map<string, string>();
+      for (const tr of stateRef.current.tracks) {
+        if (!tr.isLive && !isPlaceholderGenre(tr.genre) && tr.artist) {
+          const k = tr.artist.trim().toLowerCase();
+          if (k && !artistGenreCache.has(k)) {
+            artistGenreCache.set(k, tr.genre!.trim());
+          }
+        }
+      }
+
+      // Apply already-known artist genres immediately to any untagged tracks of those artists
+      const immediateUpdates = new Map<string, { genre: string }>();
+      const remainingForLookup: Track[] = [];
+      for (const tr of sorted) {
+        const artKey = (tr.artist || '').trim().toLowerCase();
+        const known = artKey ? artistGenreCache.get(artKey) : undefined;
+        if (known) {
+          immediateUpdates.set(tr.id, { genre: known });
+        } else {
+          remainingForLookup.push(tr);
+        }
+      }
+
+      if (immediateUpdates.size > 0 && genreMountedRef.current) {
+        setTracks((prev) =>
+          prev.map((t) => {
+            const u = immediateUpdates.get(t.id);
+            return u ? { ...t, genre: u.genre } : t;
+          })
+        );
+      }
+
+      // Prioritize 1 track per unique artist so Genres populates across the library quickly
+      const seenArtists = new Set<string>();
+      const primaryPass: Track[] = [];
+      const secondaryPass: Track[] = [];
+      for (const tr of remainingForLookup) {
+        const artKey = (tr.artist || '').trim().toLowerCase();
+        if (artKey && !seenArtists.has(artKey)) {
+          seenArtists.add(artKey);
+          primaryPass.push(tr);
+        } else {
+          secondaryPass.push(tr);
+        }
+      }
+
+      const queue = [...primaryPass, ...secondaryPass].slice(0, 50);
+      const pendingUpdates = new Map<
+        string,
+        { genre: string; year?: number; artworkUrl?: string }
+      >();
+
+      const flushUpdates = () => {
+        if (!genreMountedRef.current) return;
+        // Propagate any newly learned artist genres to all matching placeholder tracks
+        if (artistGenreCache.size > 0) {
+          for (const tr of stateRef.current.tracks) {
+            if (!tr.isLive && isPlaceholderGenre(tr.genre) && tr.artist) {
+              const k = tr.artist.trim().toLowerCase();
+              const g = artistGenreCache.get(k);
+              if (g && !pendingUpdates.has(tr.id)) {
+                pendingUpdates.set(tr.id, { genre: g });
+              }
+            }
+          }
+        }
+        if (pendingUpdates.size === 0) return;
+        const batch = new Map(pendingUpdates);
+        pendingUpdates.clear();
+        setTracks((prev) =>
+          prev.map((t) => {
+            const u = batch.get(t.id);
+            if (!u) return t;
+            return {
+              ...t,
+              genre: u.genre,
+              year: t.year || u.year,
+              artworkUrl: t.artworkUrl || u.artworkUrl,
+            };
+          })
+        );
+      };
+
+      for (let i = 0; i < queue.length; i++) {
+        if (!genreMountedRef.current) break;
+        const tr = queue[i];
+        const artKey = (tr.artist || '').trim().toLowerCase();
+        const cachedArtistGenre = artKey ? artistGenreCache.get(artKey) : undefined;
+
+        attempted[tr.id] = Date.now();
+
+        if (cachedArtistGenre) {
+          pendingUpdates.set(tr.id, { genre: cachedArtistGenre });
+          if (pendingUpdates.size >= 6) flushUpdates();
+          continue;
+        }
+
+        try {
+          const meta = await lookupOnlineTrackMetadata(tr.title, tr.artist);
+          if (!genreMountedRef.current) break;
+          if (meta?.genre && !isPlaceholderGenre(meta.genre)) {
+            const resolvedGenre = meta.genre.trim();
+            if (artKey) artistGenreCache.set(artKey, resolvedGenre);
+            pendingUpdates.set(tr.id, {
+              genre: resolvedGenre,
+              year: meta.year,
+              artworkUrl: meta.artworkUrl,
+            });
+          }
+        } catch {
+          // Ignore network lookup errors
+        }
+
+        if (pendingUpdates.size >= 3 || i === queue.length - 1) {
+          flushUpdates();
+        }
+        await new Promise((r) => setTimeout(r, 120));
+      }
+
+      flushUpdates();
+      try {
+        localStorage.setItem(STORAGE_KEYS.genreLookupCache, JSON.stringify(attempted));
+      } catch {
+        // Ignore quota errors
+      }
+    };
+
+    void runEnrichment().finally(() => {
+      genreEnrichRunningRef.current = false;
+    });
+  }, [unresolvedGenreCount]);
 
   const tracksById = useMemo(
     () => new Map(tracks.map((t) => [t.id, t])),
@@ -2288,6 +2499,11 @@ export function useStreamBridge() {
             old
               ? {
                   ...tr,
+                  genre: !isPlaceholderGenre(tr.genre)
+                    ? tr.genre
+                    : !isPlaceholderGenre(old.genre)
+                    ? old.genre
+                    : tr.genre,
                   isOffline: old.isOffline,
                   offlineSizeBytes: old.offlineSizeBytes,
                   hasCachedArtwork: old.hasCachedArtwork,

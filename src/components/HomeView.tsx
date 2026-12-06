@@ -67,6 +67,7 @@ const IGNORED_GENRE_LABELS = new Set([
   'web stream',
   'radio live',
   'plex',
+  'plex server',
   'kodi',
   'subsonic',
   'amazon music',
@@ -767,65 +768,73 @@ export const HomeView = memo(function HomeView({
       )}
 
       {/* Genres Section (Horizontal Carousel Matching Screenshot Style) */}
-      {homeSettings.showGenres !== false && genreGroups.length > 0 && (
+      {homeSettings.showGenres !== false && tracks.some((t) => !t.isLive) && (
         <section className="space-y-3">
           <div className="flex items-center justify-between gap-2">
             <h2 className="font-display text-lg font-bold text-white flex items-center gap-2">
               <Disc3 className="w-4 h-4 text-amber-400" />
               <span>Genres</span>
             </h2>
-            <span className="font-mono-tabular text-xs text-zinc-500">
-              {genreGroups.length}
-            </span>
+            {genreGroups.length > 0 && (
+              <span className="font-mono-tabular text-xs text-zinc-500">
+                {genreGroups.length}
+              </span>
+            )}
           </div>
 
-          <div className="flex gap-3 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-            {genreGroups.map((genre) => {
-              const isCurrGenre = Boolean(
-                currentTrack &&
-                  currentTrack.genre?.trim().toLowerCase() === genre.name.toLowerCase()
-              );
-              return (
-                <button
-                  key={genre.name}
-                  onClick={() =>
-                    isCurrGenre
-                      ? onTogglePlayPause()
-                      : onPlayTrack(genre.tracks[0], genre.tracks, {
-                          respectShuffle: true,
-                        })
-                  }
-                  className="w-32 sm:w-36 shrink-0 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/6 p-2.5 text-left transition-colors group"
-                >
-                  <div className="relative aspect-square w-full rounded-lg overflow-hidden mb-2">
-                    <TrackArtwork
-                      trackId={genre.coverTrackId}
-                      artworkUrl={genre.artworkUrl}
-                      hasCachedArtwork={genre.hasCachedArtwork}
-                      title={genre.name}
-                      sourceType={genre.sourceType}
-                      size="lg"
-                      isPlaying={isCurrGenre && isPlaying}
-                      className="!w-full !h-full !rounded-lg !border-0"
-                    />
-                    <span className="absolute bottom-1.5 right-1.5 w-8 h-8 rounded-full bg-amber-500 text-zinc-950 flex items-center justify-center shadow-lg lg:opacity-0 lg:translate-y-1 lg:group-hover:opacity-100 lg:group-hover:translate-y-0 transition-all">
-                      <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
-                    </span>
-                  </div>
-                  <div
-                    className={`text-xs font-semibold truncate ${
-                      isCurrGenre ? 'text-amber-400' : 'text-white'
-                    }`}
+          {genreGroups.length === 0 ? (
+            <div className="rounded-2xl border border-white/8 bg-white/[0.02] px-4 py-5 text-center text-xs text-zinc-400">
+              Détection des genres musicaux en cours…
+            </div>
+          ) : (
+            <div className="flex gap-3 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+              {genreGroups.map((genre) => {
+                const isCurrGenre = Boolean(
+                  currentTrack &&
+                    currentTrack.genre?.trim().toLowerCase() === genre.name.toLowerCase()
+                );
+                return (
+                  <button
+                    key={genre.name}
+                    onClick={() =>
+                      isCurrGenre
+                        ? onTogglePlayPause()
+                        : onPlayTrack(genre.tracks[0], genre.tracks, {
+                            respectShuffle: true,
+                          })
+                    }
+                    className="w-32 sm:w-36 shrink-0 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/6 p-2.5 text-left transition-colors group"
                   >
-                    {genre.name}
-                  </div>
-                  <div className="text-[11px] text-zinc-400 truncate mt-0.5">
-                    {genre.tracks.length} titre{genre.tracks.length > 1 ? 's' : ''}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
+                    <div className="relative aspect-square w-full rounded-lg overflow-hidden mb-2">
+                      <TrackArtwork
+                        trackId={genre.coverTrackId}
+                        artworkUrl={genre.artworkUrl}
+                        hasCachedArtwork={genre.hasCachedArtwork}
+                        title={genre.name}
+                        sourceType={genre.sourceType}
+                        size="lg"
+                        isPlaying={isCurrGenre && isPlaying}
+                        className="!w-full !h-full !rounded-lg !border-0"
+                      />
+                      <span className="absolute bottom-1.5 right-1.5 w-8 h-8 rounded-full bg-amber-500 text-zinc-950 flex items-center justify-center shadow-lg lg:opacity-0 lg:translate-y-1 lg:group-hover:opacity-100 lg:group-hover:translate-y-0 transition-all">
+                        <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                      </span>
+                    </div>
+                    <div
+                      className={`text-xs font-semibold truncate ${
+                        isCurrGenre ? 'text-amber-400' : 'text-white'
+                      }`}
+                    >
+                      {genre.name}
+                    </div>
+                    <div className="text-[11px] text-zinc-400 truncate mt-0.5">
+                      {genre.tracks.length} titre{genre.tracks.length > 1 ? 's' : ''}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </section>
       )}
 
