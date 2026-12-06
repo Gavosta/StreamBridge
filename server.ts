@@ -605,8 +605,22 @@ async function createApp() {
         trackIds: string[];
       }> = [];
 
-      const albumGenreMap = new Map<string, string>();
-      const artistGenreMap = new Map<string, string>();
+      const albumGenreMap = new Map<string, string[]>();
+      const artistGenreMap = new Map<string, string[]>();
+      const trackGenreMap = new Map<string, string[]>();
+
+      const addUniqueGenre = (target: Map<string, string[]>, key: string, genreTitle: string) => {
+        const clean = genreTitle.trim();
+        if (!key || !clean) return;
+        const arr = target.get(key);
+        if (arr) {
+          if (!arr.some((x) => x.toLowerCase() === clean.toLowerCase())) {
+            arr.push(clean);
+          }
+        } else {
+          target.set(key, [clean]);
+        }
+      };
 
       const mapPlexTrack = (item: {
         ratingKey?: string;
@@ -630,20 +644,26 @@ async function createApp() {
       }) => {
         const part = item.Media?.[0]?.Part?.[0];
         if (!part?.key || !item.ratingKey) return null;
-        const id = `plex-${item.ratingKey}`;
+        const rk = String(item.ratingKey);
+        const id = `plex-${rk}`;
         const streamUrl = buildStreamProxyUrl(connId, part.key);
         const artworkUrl = item.thumb ? buildStreamProxyUrl(connId, item.thumb) : undefined;
         const rawFormat = (item.Media?.[0]?.audioCodec || part.container || preferredFormat).toUpperCase();
         const normalizedFormat = rawFormat === 'M4A' || rawFormat === 'AAC' ? 'MP4' : rawFormat;
-        const resolvedGenre =
-          item.Genre?.find((g) => g.tag?.trim())?.tag?.trim() ||
-          item.parentGenre?.trim() ||
+        const itemGenres = (item.Genre || [])
+          .map((g) => g.tag?.trim())
+          .filter((g): g is string => Boolean(g));
+        const resolvedGenres =
+          trackGenreMap.get(rk) ||
+          (itemGenres.length > 0 ? itemGenres : undefined) ||
+          (item.parentGenre?.trim() ? [item.parentGenre.trim()] : undefined) ||
           (item.parentRatingKey ? albumGenreMap.get(String(item.parentRatingKey)) : undefined) ||
-          (item.grandparentRatingKey ? artistGenreMap.get(String(item.grandparentRatingKey)) : undefined) ||
-          'Plex Server';
+          (item.grandparentRatingKey
+            ? artistGenreMap.get(String(item.grandparentRatingKey))
+            : undefined);
         const trackObj = {
           id,
-          externalId: String(item.ratingKey),
+          externalId: rk,
           parentRatingKey: item.parentRatingKey ? String(item.parentRatingKey) : undefined,
           grandparentRatingKey: item.grandparentRatingKey
             ? String(item.grandparentRatingKey)
@@ -660,7 +680,8 @@ async function createApp() {
             ? `${Math.max(item.Media[0].bitrate, preferredBitrate)} kbps`
             : `${preferredBitrate} kbps`,
           fileSize: part.size,
-          genre: resolvedGenre,
+          genre: resolvedGenres?.[0] || 'Plex Server',
+          genres: resolvedGenres,
           year: item.parentYear || item.year,
           addedAt: Date.now(),
           serverName: playlistsRes.MediaContainer?.friendlyName || 'Plex',
@@ -791,31 +812,139 @@ async function createApp() {
             ? musicSections.filter((s) => selectedSectionKeys.includes(String(s.key)))
             : musicSections;
 
-        for (const sec of targetSections) {
+        const collectPlexSectionGenres = async (secKey: string) => {
+          const extractGenreKey = (rawKey: string, fastKey?: string): string => {
+            if (fastKey) {
+              const m = fastKey.match(/[?&](?:album\.)?genre=([^&]+)/i);
+              if (m?.[1]) return decodeURIComponent(m[1]);
+            }
+            const rm = rawKey.match(/[?&](?:album\.)?genre=([^&]+)/i);
+            if (rm?.[1]) return decodeURIComponent(rm[1]);
+            if (rawKey.startsWith('/')) {
+              return rawKey.split('/').filter(Boolean).pop() || '';
+            }
+            return rawKey.trim();
+          };
+
+          try {
+            let genreDirs: Array<{ key?: string; fastKey?: string; title?: string }> = [];
+            const gTypeRes = (await fetchJsonWithTimeout(
+              `${baseUrl}/library/sections/${encodeURIComponent(secKey)}/genre?type=10`,
+              { headers }
+            ).catch(() => null)) as {
+              MediaContainer?: {
+                Directory?: Array<{ key?: string; fastKey?: string; title?: string }>;
+              };
+            } | null;
+            genreDirs = gTypeRes?.MediaContainer?.Directory || [];
+            if (genreDirs.length === 0) {
+              const gSecRes = (await fetchJsonWithTimeout(
+                `${baseUrl}/library/sections/${encodeURIComponent(secKey)}/genre`,
+                { headers }
+              ).catch(() => null)) as {
+                MediaContainer?: {
+                  Directory?: Array<{ key?: string; fastKey?: string; title?: string }>;
+                };
+              } | null;
+              genreDirs = gSecRes?.MediaContainer?.Directory || [];
+            }
+
+            for (let idx = 0; idx < genreDirs.length; idx += 4) {
+              const chunk = genreDirs.slice(idx, idx + 4);
+              await Promise.all(
+                chunk.map(async (dir) => {
+                  const genreTitle = String(dir.title || '').trim();
+                  const genreKey = extractGenreKey(String(dir.key || ''), dir.fastKey);
+                  if (!genreTitle || !genreKey) return;
+
+                  let matchedCount = 0;
+                  const gPageSize = 1000;
+                  for (let start = 0; start < 5000; start += gPageSize) {
+                    const gTracksRes = (await fetchJsonWithTimeout(
+                      `${baseUrl}/library/sections/${encodeURIComponent(secKey)}/all?type=10&genre=${encodeURIComponent(genreKey)}&X-Plex-Container-Start=${start}&X-Plex-Container-Size=${gPageSize}`,
+                      { headers }
+                    ).catch(() => null)) as {
+                      MediaContainer?: {
+                        totalSize?: number;
+                        Metadata?: Array<{ ratingKey?: string }>;
+                      };
+                    } | null;
+                    const items = gTracksRes?.MediaContainer?.Metadata || [];
+                    for (const item of items) {
+                      if (item.ratingKey) {
+                        matchedCount++;
+                        addUniqueGenre(trackGenreMap, String(item.ratingKey), genreTitle);
+                      }
+                    }
+                    const totalSize = Number(gTracksRes?.MediaContainer?.totalSize || 0);
+                    if (items.length < gPageSize || (totalSize > 0 && start + items.length >= totalSize)) {
+                      break;
+                    }
+                  }
+
+                  if (matchedCount === 0 && dir.fastKey) {
+                    const sep = dir.fastKey.includes('?') ? '&' : '?';
+                    const fallbackRes = (await fetchJsonWithTimeout(
+                      `${baseUrl}${dir.fastKey}${sep}type=10&X-Plex-Container-Start=0&X-Plex-Container-Size=2000`,
+                      { headers }
+                    ).catch(() => null)) as {
+                      MediaContainer?: { Metadata?: Array<{ ratingKey?: string }> };
+                    } | null;
+                    for (const item of fallbackRes?.MediaContainer?.Metadata || []) {
+                      if (item.ratingKey) {
+                        addUniqueGenre(trackGenreMap, String(item.ratingKey), genreTitle);
+                      }
+                    }
+                  }
+                })
+              );
+            }
+          } catch {
+            // Best-effort /genre query
+          }
+
           try {
             const [albumsRes, artistsRes] = await Promise.all([
               fetchJsonWithTimeout(
-                `${baseUrl}/library/sections/${encodeURIComponent(sec.key)}/all?type=9&X-Plex-Container-Start=0&X-Plex-Container-Size=2000`,
+                `${baseUrl}/library/sections/${encodeURIComponent(secKey)}/all?type=9&X-Plex-Container-Start=0&X-Plex-Container-Size=2000`,
                 { headers }
               ).catch(() => null),
               fetchJsonWithTimeout(
-                `${baseUrl}/library/sections/${encodeURIComponent(sec.key)}/all?type=8&X-Plex-Container-Start=0&X-Plex-Container-Size=1000`,
+                `${baseUrl}/library/sections/${encodeURIComponent(secKey)}/all?type=8&X-Plex-Container-Start=0&X-Plex-Container-Size=1000`,
                 { headers }
               ).catch(() => null),
             ]);
-            const albums = (albumsRes as { MediaContainer?: { Metadata?: Array<{ ratingKey?: string; Genre?: Array<{ tag?: string }> }> } } | null)?.MediaContainer?.Metadata || [];
+            const albums =
+              (albumsRes as {
+                MediaContainer?: {
+                  Metadata?: Array<{ ratingKey?: string; Genre?: Array<{ tag?: string }> }>;
+                };
+              } | null)?.MediaContainer?.Metadata || [];
             for (const alb of albums) {
-              const g = alb.Genre?.find((x) => x.tag?.trim())?.tag?.trim();
-              if (alb.ratingKey && g) albumGenreMap.set(String(alb.ratingKey), g);
+              if (!alb.ratingKey) continue;
+              for (const g of alb.Genre || []) {
+                if (g.tag?.trim()) addUniqueGenre(albumGenreMap, String(alb.ratingKey), g.tag);
+              }
             }
-            const artists = (artistsRes as { MediaContainer?: { Metadata?: Array<{ ratingKey?: string; Genre?: Array<{ tag?: string }> }> } } | null)?.MediaContainer?.Metadata || [];
+            const artists =
+              (artistsRes as {
+                MediaContainer?: {
+                  Metadata?: Array<{ ratingKey?: string; Genre?: Array<{ tag?: string }> }>;
+                };
+              } | null)?.MediaContainer?.Metadata || [];
             for (const art of artists) {
-              const g = art.Genre?.find((x) => x.tag?.trim())?.tag?.trim();
-              if (art.ratingKey && g) artistGenreMap.set(String(art.ratingKey), g);
+              if (!art.ratingKey) continue;
+              for (const g of art.Genre || []) {
+                if (g.tag?.trim()) addUniqueGenre(artistGenreMap, String(art.ratingKey), g.tag);
+              }
             }
           } catch {
             // Optional album/artist genre lookup
           }
+        };
+
+        for (const sec of targetSections) {
+          await collectPlexSectionGenres(String(sec.key));
 
           const trackIds: string[] = [];
           const pageSize = 250;
@@ -851,24 +980,21 @@ async function createApp() {
         }
       }
 
-      if (albumGenreMap.size > 0 || artistGenreMap.size > 0) {
-        for (const tr of tracksMap.values()) {
-          if (tr.genre === 'Plex Server') {
-            const pKey = typeof tr.parentRatingKey === 'string' ? tr.parentRatingKey : '';
-            const gpKey = typeof tr.grandparentRatingKey === 'string' ? tr.grandparentRatingKey : '';
-            const resolved =
-              (pKey ? albumGenreMap.get(pKey) : undefined) ||
-              (gpKey ? artistGenreMap.get(gpKey) : undefined);
-            if (resolved) tr.genre = resolved;
-          }
-          delete tr.parentRatingKey;
-          delete tr.grandparentRatingKey;
+      for (const tr of tracksMap.values()) {
+        const rk = typeof tr.externalId === 'string' ? tr.externalId : '';
+        const pKey = typeof tr.parentRatingKey === 'string' ? tr.parentRatingKey : '';
+        const gpKey = typeof tr.grandparentRatingKey === 'string' ? tr.grandparentRatingKey : '';
+        const resolved =
+          (rk ? trackGenreMap.get(rk) : undefined) ||
+          (Array.isArray(tr.genres) && tr.genres.length > 0 ? (tr.genres as string[]) : undefined) ||
+          (pKey ? albumGenreMap.get(pKey) : undefined) ||
+          (gpKey ? artistGenreMap.get(gpKey) : undefined);
+        if (resolved && resolved.length > 0) {
+          tr.genre = resolved[0];
+          tr.genres = resolved;
         }
-      } else {
-        for (const tr of tracksMap.values()) {
-          delete tr.parentRatingKey;
-          delete tr.grandparentRatingKey;
-        }
+        delete tr.parentRatingKey;
+        delete tr.grandparentRatingKey;
       }
 
       res.json({
@@ -880,6 +1006,148 @@ async function createApp() {
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Erreur de synchronisation Plex.',
+      });
+    }
+  });
+
+  app.post('/api/plex/genres', async (req: Request, res: Response) => {
+    try {
+      const serverUrl = String(req.body?.serverUrl || '').trim();
+      const authToken = String(req.body?.authToken || '').trim();
+      const clientId = String(req.body?.clientId || 'streambridge-web').trim();
+      const selectedSectionKeys = Array.isArray(req.body?.selectedSectionKeys)
+        ? (req.body.selectedSectionKeys as string[]).map(String)
+        : [];
+
+      if (!serverUrl || !authToken) {
+        return res.status(400).json({ error: 'URL du serveur Plex et X-Plex-Token requis.' });
+      }
+
+      const validated = await assertSafeExternalUrl(serverUrl);
+      const baseUrl = validated.toString().replace(/\/$/, '');
+      const headers = {
+        Accept: 'application/json',
+        'X-Plex-Token': authToken,
+        'X-Plex-Client-Identifier': clientId,
+      };
+
+      const sectionsRes = (await fetchJsonWithTimeout(`${baseUrl}/library/sections`, {
+        headers,
+      })) as {
+        MediaContainer?: {
+          Directory?: Array<{ key: string; type: string; title: string }>;
+        };
+      };
+      const musicSections = (sectionsRes.MediaContainer?.Directory || []).filter(
+        (d) => d.type === 'artist'
+      );
+      const targetSections =
+        selectedSectionKeys.length > 0
+          ? musicSections.filter((s) => selectedSectionKeys.includes(String(s.key)))
+          : musicSections;
+
+      const genresByExternalId: Record<string, string[]> = {};
+      const addGenre = (rk: string, title: string) => {
+        const clean = title.trim();
+        if (!rk || !clean) return;
+        const arr = genresByExternalId[rk] || (genresByExternalId[rk] = []);
+        if (!arr.some((x) => x.toLowerCase() === clean.toLowerCase())) {
+          arr.push(clean);
+        }
+      };
+
+      const extractGenreKey = (rawKey: string, fastKey?: string): string => {
+        if (fastKey) {
+          const m = fastKey.match(/[?&](?:album\.)?genre=([^&]+)/i);
+          if (m?.[1]) return decodeURIComponent(m[1]);
+        }
+        const rm = rawKey.match(/[?&](?:album\.)?genre=([^&]+)/i);
+        if (rm?.[1]) return decodeURIComponent(rm[1]);
+        if (rawKey.startsWith('/')) {
+          return rawKey.split('/').filter(Boolean).pop() || '';
+        }
+        return rawKey.trim();
+      };
+
+      for (const sec of targetSections) {
+        let genreDirs: Array<{ key?: string; fastKey?: string; title?: string }> = [];
+        const gTypeRes = (await fetchJsonWithTimeout(
+          `${baseUrl}/library/sections/${encodeURIComponent(sec.key)}/genre?type=10`,
+          { headers }
+        ).catch(() => null)) as {
+          MediaContainer?: {
+            Directory?: Array<{ key?: string; fastKey?: string; title?: string }>;
+          };
+        } | null;
+        genreDirs = gTypeRes?.MediaContainer?.Directory || [];
+        if (genreDirs.length === 0) {
+          const gSecRes = (await fetchJsonWithTimeout(
+            `${baseUrl}/library/sections/${encodeURIComponent(sec.key)}/genre`,
+            { headers }
+          ).catch(() => null)) as {
+            MediaContainer?: {
+              Directory?: Array<{ key?: string; fastKey?: string; title?: string }>;
+            };
+          } | null;
+          genreDirs = gSecRes?.MediaContainer?.Directory || [];
+        }
+
+        for (let idx = 0; idx < genreDirs.length; idx += 4) {
+          const chunk = genreDirs.slice(idx, idx + 4);
+          await Promise.all(
+            chunk.map(async (dir) => {
+              const genreTitle = String(dir.title || '').trim();
+              const genreKey = extractGenreKey(String(dir.key || ''), dir.fastKey);
+              if (!genreTitle || !genreKey) return;
+
+              let matchedCount = 0;
+              const pageSize = 1000;
+              for (let start = 0; start < 5000; start += pageSize) {
+                const gTracksRes = (await fetchJsonWithTimeout(
+                  `${baseUrl}/library/sections/${encodeURIComponent(sec.key)}/all?type=10&genre=${encodeURIComponent(genreKey)}&X-Plex-Container-Start=${start}&X-Plex-Container-Size=${pageSize}`,
+                  { headers }
+                ).catch(() => null)) as {
+                  MediaContainer?: {
+                    totalSize?: number;
+                    Metadata?: Array<{ ratingKey?: string }>;
+                  };
+                } | null;
+                const items = gTracksRes?.MediaContainer?.Metadata || [];
+                for (const item of items) {
+                  if (item.ratingKey) {
+                    matchedCount++;
+                    addGenre(String(item.ratingKey), genreTitle);
+                  }
+                }
+                const totalSize = Number(gTracksRes?.MediaContainer?.totalSize || 0);
+                if (items.length < pageSize || (totalSize > 0 && start + items.length >= totalSize)) {
+                  break;
+                }
+              }
+
+              if (matchedCount === 0 && dir.fastKey) {
+                const sep = dir.fastKey.includes('?') ? '&' : '?';
+                const fallbackRes = (await fetchJsonWithTimeout(
+                  `${baseUrl}${dir.fastKey}${sep}type=10&X-Plex-Container-Start=0&X-Plex-Container-Size=2000`,
+                  { headers }
+                ).catch(() => null)) as {
+                  MediaContainer?: { Metadata?: Array<{ ratingKey?: string }> };
+                } | null;
+                for (const item of fallbackRes?.MediaContainer?.Metadata || []) {
+                  if (item.ratingKey) {
+                    addGenre(String(item.ratingKey), genreTitle);
+                  }
+                }
+              }
+            })
+          );
+        }
+      }
+
+      res.json({ genresByExternalId });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Erreur de lecture des genres Plex.',
       });
     }
   });

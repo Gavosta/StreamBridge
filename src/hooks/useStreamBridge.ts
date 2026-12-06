@@ -42,6 +42,7 @@ import {
 import {
   downloadTextFile,
   ensureProxyConnection,
+  fetchPlexTrackGenres,
   invalidateProxyConnection,
   parsePlaylistFile,
   pushPlaylistToServer,
@@ -97,6 +98,7 @@ const STORAGE_KEYS = {
   queueIds: 'streambridge_queue_v2',
   playbackContextIds: 'streambridge_playback_context_v2',
   genreLookupCache: 'streambridge_genre_lookup_v1',
+  plexGenreSyncCache: 'streambridge_plex_genre_sync_v1',
 };
 
 const PLACEHOLDER_GENRE_SET = new Set([
@@ -809,9 +811,89 @@ export function useStreamBridge() {
   }, []);
 
   const unresolvedGenreCount = useMemo(
-    () => tracks.filter((t) => !t.isLive && isPlaceholderGenre(t.genre)).length,
+    () =>
+      tracks.filter(
+        (t) =>
+          !t.isLive &&
+          (t.sourceType === 'local' || t.sourceType === 'url') &&
+          isPlaceholderGenre(t.genre)
+      ).length,
     [tracks]
   );
+
+  // Sync exact Plex server genres once automatically for connected Plex servers
+  const plexGenreSyncRunningRef = useRef<Set<string>>(new Set());
+  const plexGenreSyncedRef = useRef<Record<string, number> | null>(null);
+  if (plexGenreSyncedRef.current === null) {
+    plexGenreSyncedRef.current = loadJson<Record<string, number>>(
+      STORAGE_KEYS.plexGenreSyncCache,
+      {}
+    );
+  }
+
+  useEffect(() => {
+    const plexServers = servers.filter(
+      (s) => s.provider === 'plex' && s.serverUrl && s.syncConfig?.authToken
+    );
+    if (plexServers.length === 0) return;
+
+    const syncedMap = plexGenreSyncedRef.current || {};
+    const pendingServers = plexServers.filter(
+      (s) => !syncedMap[s.id] && !plexGenreSyncRunningRef.current.has(s.id)
+    );
+    if (pendingServers.length === 0) return;
+
+    const otherPlexExists = plexServers.length > 1;
+    for (const srv of pendingServers) {
+      plexGenreSyncRunningRef.current.add(srv.id);
+      void fetchPlexTrackGenres(srv)
+        .then((genresByExternalId) => {
+          if (!genreMountedRef.current) return;
+          const totalMapped = Object.keys(genresByExternalId).length;
+          if (totalMapped === 0) return;
+
+          setTracks((prev) =>
+            prev.map((t) => {
+              const belongsToSrv =
+                t.serverId === srv.id ||
+                (!otherPlexExists && !t.serverId && t.sourceType === 'plex');
+              if (!belongsToSrv) return t;
+              const rk =
+                t.externalId || t.id.replace(/^plex-(?:lan-)?/, '');
+              const plexGenres = rk ? genresByExternalId[rk] : undefined;
+              if (plexGenres && plexGenres.length > 0) {
+                return {
+                  ...t,
+                  genre: plexGenres[0],
+                  genres: plexGenres,
+                };
+              }
+              return {
+                ...t,
+                genre: srv.connectionMode === 'browser' ? 'Plex' : 'Plex Server',
+                genres: undefined,
+              };
+            })
+          );
+
+          syncedMap[srv.id] = Date.now();
+          try {
+            localStorage.setItem(
+              STORAGE_KEYS.plexGenreSyncCache,
+              JSON.stringify(syncedMap)
+            );
+          } catch {
+            // Ignore quota errors
+          }
+        })
+        .catch(() => {
+          // Retry on next launch if Plex server unreachable
+        })
+        .finally(() => {
+          plexGenreSyncRunningRef.current.delete(srv.id);
+        });
+    }
+  }, [servers]);
 
   useEffect(() => {
     if (genreEnrichRunningRef.current || unresolvedGenreCount === 0) return;
@@ -823,7 +905,9 @@ export function useStreamBridge() {
     const snapshotRecentIds = recentIdsRef.current;
 
     const candidates = snapshotTracks.filter((t) => {
-      if (t.isLive || !isPlaceholderGenre(t.genre)) return false;
+      if (t.isLive) return false;
+      if (t.sourceType !== 'local' && t.sourceType !== 'url') return false;
+      if (!isPlaceholderGenre(t.genre)) return false;
       const lastAttempt = attempted[t.id];
       if (lastAttempt && now - lastAttempt < retryMs) return false;
       return Boolean(t.title && t.title.trim());
@@ -2485,6 +2569,22 @@ export function useStreamBridge() {
         return [normalizedConnection, ...prev];
       });
 
+      const serverAuthoritativePlex =
+        connection.provider === 'plex' &&
+        normalizedTracks.some((t) => Array.isArray(t.genres) && t.genres.length > 0);
+
+      if (serverAuthoritativePlex && plexGenreSyncedRef.current) {
+        plexGenreSyncedRef.current[targetServerId] = Date.now();
+        try {
+          localStorage.setItem(
+            STORAGE_KEYS.plexGenreSyncCache,
+            JSON.stringify(plexGenreSyncedRef.current)
+          );
+        } catch {
+          // Ignore quota errors
+        }
+      }
+
       setTracks((prev) => {
         const existingMap = new Map(prev.map((t) => [t.id, t]));
         if (replaceExisting) {
@@ -2494,16 +2594,27 @@ export function useStreamBridge() {
         }
         for (const tr of normalizedTracks) {
           const old = existingMap.get(tr.id);
+          const nextGenres = serverAuthoritativePlex
+            ? tr.genres
+            : tr.genres && tr.genres.length > 0
+            ? tr.genres
+            : !isPlaceholderGenre(tr.genre)
+            ? undefined
+            : old?.genres;
+          const nextGenre = serverAuthoritativePlex
+            ? tr.genre
+            : !isPlaceholderGenre(tr.genre)
+            ? tr.genre
+            : old && !isPlaceholderGenre(old.genre)
+            ? old.genre
+            : tr.genre;
           existingMap.set(
             tr.id,
             old
               ? {
                   ...tr,
-                  genre: !isPlaceholderGenre(tr.genre)
-                    ? tr.genre
-                    : !isPlaceholderGenre(old.genre)
-                    ? old.genre
-                    : tr.genre,
+                  genre: nextGenre,
+                  genres: nextGenres,
                   isOffline: old.isOffline,
                   offlineSizeBytes: old.offlineSizeBytes,
                   hasCachedArtwork: old.hasCachedArtwork,

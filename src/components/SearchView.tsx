@@ -125,7 +125,13 @@ export const SearchView = memo(function SearchView({
   const availableGenres = useMemo(() => {
     const set = new Set<string>();
     for (const t of tracks) {
-      if (t.genre && t.genre.trim()) set.add(t.genre.trim());
+      if (Array.isArray(t.genres) && t.genres.length > 0) {
+        for (const g of t.genres) {
+          if (g && g.trim()) set.add(g.trim());
+        }
+      } else if (t.genre && t.genre.trim()) {
+        set.add(t.genre.trim());
+      }
     }
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [tracks]);
@@ -163,7 +169,14 @@ export const SearchView = memo(function SearchView({
       }
 
       if (selectedGenre !== 'all') {
-        if ((t.genre || '').toLowerCase() !== selectedGenre.toLowerCase()) return false;
+        const target = selectedGenre.toLowerCase();
+        const tGenres =
+          Array.isArray(t.genres) && t.genres.length > 0
+            ? t.genres.map((g) => g.toLowerCase())
+            : t.genre
+            ? [t.genre.toLowerCase()]
+            : [];
+        if (!tGenres.includes(target)) return false;
       }
 
       if (selectedYear !== 'all') {
@@ -177,6 +190,8 @@ export const SearchView = memo(function SearchView({
         t.artist.toLowerCase().includes(q) ||
         t.album.toLowerCase().includes(q) ||
         (t.genre && t.genre.toLowerCase().includes(q)) ||
+        (Array.isArray(t.genres) &&
+          t.genres.some((g) => g.toLowerCase().includes(q))) ||
         (t.year && String(t.year).includes(q)) ||
         (t.format && t.format.toLowerCase().includes(q))
       );

@@ -94,6 +94,7 @@ export interface Track {
   format?: string;
   bitrate?: string;
   genre?: string;
+  genres?: string[];
   year?: number;
   lyrics?: string;
   addedAt: number;

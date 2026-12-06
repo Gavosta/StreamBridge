@@ -265,28 +265,36 @@ export const HomeView = memo(function HomeView({
 
     for (const tr of tracks) {
       if (tr.isLive) continue;
-      const rawGenre = tr.genre?.trim();
-      if (!rawGenre) continue;
-      const key = rawGenre.toLowerCase();
-      if (IGNORED_GENRE_LABELS.has(key)) continue;
+      const trackGenres =
+        Array.isArray(tr.genres) && tr.genres.length > 0
+          ? tr.genres
+          : tr.genre?.trim()
+          ? [tr.genre.trim()]
+          : [];
+      for (const rawGenre of trackGenres) {
+        const cleanGenre = rawGenre.trim();
+        if (!cleanGenre) continue;
+        const key = cleanGenre.toLowerCase();
+        if (IGNORED_GENRE_LABELS.has(key)) continue;
 
-      const existing = genreMap.get(key);
-      if (existing) {
-        existing.tracks.push(tr);
-        if (!existing.artworkUrl && (tr.artworkUrl || tr.hasCachedArtwork)) {
-          existing.coverTrackId = tr.id;
-          existing.artworkUrl = tr.artworkUrl;
-          existing.hasCachedArtwork = tr.hasCachedArtwork;
+        const existing = genreMap.get(key);
+        if (existing) {
+          existing.tracks.push(tr);
+          if (!existing.artworkUrl && (tr.artworkUrl || tr.hasCachedArtwork)) {
+            existing.coverTrackId = tr.id;
+            existing.artworkUrl = tr.artworkUrl;
+            existing.hasCachedArtwork = tr.hasCachedArtwork;
+          }
+        } else {
+          genreMap.set(key, {
+            name: cleanGenre,
+            tracks: [tr],
+            coverTrackId: tr.id,
+            artworkUrl: tr.artworkUrl,
+            hasCachedArtwork: tr.hasCachedArtwork,
+            sourceType: tr.sourceType,
+          });
         }
-      } else {
-        genreMap.set(key, {
-          name: rawGenre,
-          tracks: [tr],
-          coverTrackId: tr.id,
-          artworkUrl: tr.artworkUrl,
-          hasCachedArtwork: tr.hasCachedArtwork,
-          sourceType: tr.sourceType,
-        });
       }
     }
 
@@ -789,10 +797,15 @@ export const HomeView = memo(function HomeView({
           ) : (
             <div className="flex gap-3 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
               {genreGroups.map((genre) => {
-                const isCurrGenre = Boolean(
-                  currentTrack &&
-                    currentTrack.genre?.trim().toLowerCase() === genre.name.toLowerCase()
-                );
+                const currGenres = currentTrack
+                  ? (Array.isArray(currentTrack.genres) && currentTrack.genres.length > 0
+                      ? currentTrack.genres
+                      : currentTrack.genre?.trim()
+                      ? [currentTrack.genre.trim()]
+                      : []
+                    ).map((g) => g.trim().toLowerCase())
+                  : [];
+                const isCurrGenre = currGenres.includes(genre.name.toLowerCase());
                 return (
                   <button
                     key={genre.name}
