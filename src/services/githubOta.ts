@@ -21,10 +21,6 @@ interface AndroidOtaPlugin {
   rollbackFailedOta?: () => Promise<{ ok: boolean }>;
   openAuthTab?: (options: { url: string }) => Promise<{ opened?: boolean }>;
   openExternalUrl?: (options: { url: string }) => Promise<{ opened?: boolean }>;
-  installApkUpdate?: (options: {
-    url: string;
-    version?: string;
-  }) => Promise<{ ok: boolean; path?: string; fallbackBrowser?: boolean }>;
 }
 
 declare global {
@@ -412,33 +408,18 @@ function triggerBrowserDownload(url: string, filename?: string): void {
 }
 
 export async function triggerAndroidApkInstall(info: GitHubUpdateInfo): Promise<{
-  mode: 'native_installer' | 'external_browser' | 'browser_download';
+  mode: 'external_browser' | 'browser_download';
   message: string;
 }> {
   const apkUrl = info.latestRelease?.apkAsset?.url;
   const apkName = info.latestRelease?.apkAsset?.name || 'StreamBridge-android.apk';
   const tagName = info.latestRelease?.tagName || '';
-  const cleanVer = tagName.replace(/^v/i, '');
 
   if (!apkUrl) {
     throw new Error('Aucun fichier APK disponible pour cette version.');
   }
 
   const androidPlugin = getAndroidOtaPlugin();
-  if (androidPlugin?.installApkUpdate) {
-    const res = await androidPlugin.installApkUpdate({ url: apkUrl, version: cleanVer });
-    if (res?.fallbackBrowser) {
-      return {
-        mode: 'external_browser',
-        message: `Téléchargement de l’APK ${tagName} lancé dans le navigateur. Ouvrez le fichier téléchargé pour installer.`,
-      };
-    }
-    return {
-      mode: 'native_installer',
-      message: `Installateur Android ouvert pour l’APK ${tagName}.`,
-    };
-  }
-
   if (androidPlugin?.openExternalUrl) {
     await androidPlugin.openExternalUrl({ url: apkUrl });
     return {
