@@ -2026,6 +2026,16 @@ export function useStreamBridge() {
           stateRef.current.queueIds = nextQueue;
           setQueueIds(nextQueue);
         }
+      } else {
+        const currentQueue = stateRef.current.queueIds;
+        const qIdx = currentQueue.indexOf(startTrack.id);
+        if (qIdx > -1) {
+          const nextQueue = isShuffle
+            ? currentQueue.filter((id) => id !== startTrack.id)
+            : currentQueue.slice(qIdx + 1);
+          stateRef.current.queueIds = nextQueue;
+          setQueueIds(nextQueue);
+        }
       }
 
       playTrackInternal(startTrack);
@@ -2109,8 +2119,10 @@ export function useStreamBridge() {
       : currentTrack;
 
     if (!track) {
-      const first = stateRef.current.tracks.find((t) => !t.needsRelink || t.isOffline);
-      if (first) playTrackInternal(first, false);
+      const playable = stateRef.current.tracks.filter((t) => !t.needsRelink || t.isOffline);
+      if (playable.length > 0) {
+        playTrack(playable[0], playable, { respectShuffle: true });
+      }
       return;
     }
 
@@ -2130,7 +2142,7 @@ export function useStreamBridge() {
     } else {
       audioEngine.pause();
     }
-  }, [currentTrack, playTrackInternal, resumeOrLoadTrack]);
+  }, [currentTrack, playTrack, resumeOrLoadTrack]);
 
   const seekTo = useCallback(
     (seconds: number) => {

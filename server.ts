@@ -8,7 +8,8 @@ import express from 'express';
 import type { Request, Response } from 'express';
 
 const PORT = Number(process.env.PORT) || 3000;
-const HOST = '0.0.0.0';
+const HOST = process.env.HOST || '0.0.0.0';
+const IS_LOCAL_DESKTOP = process.env.STREAMBRIDGE_DESKTOP === '1';
 const APP_ROOT = process.env.STREAMBRIDGE_ROOT
   ? path.resolve(process.env.STREAMBRIDGE_ROOT)
   : process.cwd();
@@ -62,6 +63,10 @@ async function assertSafeExternalUrl(rawUrl: string): Promise<URL> {
 
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error('Seuls les protocoles HTTP et HTTPS sont autorisés.');
+  }
+
+  if (IS_LOCAL_DESKTOP) {
+    return parsed;
   }
 
   const hostname = parsed.hostname.toLowerCase();
@@ -2510,18 +2515,55 @@ export class ErrorOverlay {
     app.use(vite.middlewares);
   } else {
     const otaDir = process.env.OTA_DIST_DIR ? path.resolve(process.env.OTA_DIST_DIR) : '';
-    const distDir =
+    const bundledDistDir = path.resolve(APP_ROOT, 'dist');
+    const resolveActiveDistDir = () =>
       otaDir && fsSync.existsSync(path.join(otaDir, 'index.html'))
         ? otaDir
-        : path.resolve(APP_ROOT, 'dist');
-    app.use(express.static(distDir));
+        : bundledDistDir;
+
+    app.use((req: Request, res: Response, next) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        next();
+        return;
+      }
+      const activeDistDir = resolveActiveDistDir();
+      const rawPath = req.path === '/' ? 'index.html' : req.path;
+      const safeRel = path
+        .normalize(rawPath)
+        .replace(/^(\.\.(\/|\\|$))+/, '')
+        .replace(/^[/\\]+/, '');
+      const candidate = path.resolve(activeDistDir, safeRel);
+      const normalizedRel = safeRel.replace(/\\/g, '/');
+      if (
+        (candidate === activeDistDir || candidate.startsWith(activeDistDir + path.sep)) &&
+        fsSync.existsSync(candidate) &&
+        fsSync.statSync(candidate).isFile()
+      ) {
+        if (
+          normalizedRel === 'index.html' ||
+          normalizedRel === 'ota-manifest.json' ||
+          normalizedRel === 'sw.js'
+        ) {
+          res.setHeader('Cache-Control', 'no-store, must-revalidate');
+        }
+        res.sendFile(candidate);
+        return;
+      }
+      next();
+    });
+
     app.get('/{*splat}', (_req: Request, res: Response) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+      const activeDistDir = resolveActiveDistDir();
+      res.setHeader('Cache-Control', 'no-store, must-revalidate');
+      res.sendFile(path.join(activeDistDir, 'index.html'));
     });
   }
 
-  app.listen(PORT, HOST, () => {
+  const server = app.listen(PORT, HOST, () => {
     console.log(`StreamBridge server listening on http://${HOST}:${PORT}`);
+  });
+  server.on('error', (err) => {
+    console.error('StreamBridge HTTP server error:', err);
   });
 }
 

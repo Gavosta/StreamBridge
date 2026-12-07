@@ -133,7 +133,7 @@ const TrackRow = memo(function TrackRow({
   return (
     <div
       ref={rowRef}
-      className={`group grid grid-cols-[1fr_auto] sm:grid-cols-[40px_minmax(0,2.2fr)_minmax(0,1.2fr)_72px_136px] items-center gap-3 sm:gap-4 px-3 sm:px-4 transition-colors ${
+      className={`group grid grid-cols-[1fr_auto] sm:grid-cols-[40px_minmax(0,2.2fr)_minmax(0,1.2fr)_72px_156px] items-center gap-3 sm:gap-4 px-3 sm:px-4 transition-colors ${
         fixedHeight
           ? 'h-[61px] border-b border-white/5 box-border'
           : 'py-2.5'
@@ -865,7 +865,7 @@ export const TrackList = memo(function TrackList({
           : 'border border-white/8 bg-[#11141A] rounded-2xl overflow-visible'
       }
     >
-      <div className="hidden sm:grid shrink-0 grid-cols-[40px_minmax(0,2.2fr)_minmax(0,1.2fr)_72px_136px] gap-4 px-4 py-3 border-b border-white/6 text-xs font-medium text-zinc-500">
+      <div className="hidden sm:grid shrink-0 grid-cols-[40px_minmax(0,2.2fr)_minmax(0,1.2fr)_72px_156px] gap-4 px-4 py-3 border-b border-white/6 text-xs font-medium text-zinc-500">
         <span className="text-center">{selectionMode ? 'Choix' : '#'}</span>
         <span>Titre & Artiste</span>
         <span>Source · Qualité</span>

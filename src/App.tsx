@@ -4,6 +4,7 @@ import {
   Play,
   Plus,
   Search,
+  Shuffle,
   Trash2,
   Upload,
   X,
@@ -94,11 +95,19 @@ export function App() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (handleGoBackRef.current(false)) {
+          e.preventDefault();
+        }
+        return;
+      }
+
       const target = e.target as HTMLElement | null;
       if (
         target &&
         (target.tagName === 'INPUT' ||
           target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
           target.isContentEditable)
       ) {
         return;
@@ -108,8 +117,10 @@ export function App() {
       if (e.code === 'Space') {
         e.preventDefault();
         void p.togglePlayPause();
-      } else if (e.code === 'KeyM') {
+      } else if (e.code === 'KeyM' && !e.ctrlKey && !e.metaKey && !e.altKey) {
         p.toggleMute();
+      } else if (e.code === 'KeyS' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        p.toggleShuffle();
       } else if (e.code === 'ArrowRight' && p.currentTrack && !p.currentTrack.isLive) {
         p.seekTo(Math.min(p.duration, p.currentTime + 5));
       } else if (e.code === 'ArrowLeft' && p.currentTrack && !p.currentTrack.isLive) {
@@ -802,17 +813,27 @@ export function App() {
 
                   <div className="flex flex-wrap items-center gap-2">
                     {playlistTracks.length > 0 && (
-                      <button
-                        onClick={() =>
-                          handlePlayFromPlaylist(playlistTracks[0], playlistTracks, {
-                            respectShuffle: true,
-                          })
-                        }
-                        className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold text-sm flex items-center gap-2 transition-colors whitespace-nowrap"
-                      >
-                        <Play className="w-4 h-4 fill-current" />
-                        <span>Tout lire</span>
-                      </button>
+                      <>
+                        <button
+                          onClick={() =>
+                            handlePlayFromPlaylist(playlistTracks[0], playlistTracks, {
+                              respectShuffle: true,
+                            })
+                          }
+                          className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold text-sm flex items-center gap-2 transition-colors whitespace-nowrap"
+                        >
+                          <Play className="w-4 h-4 fill-current" />
+                          <span>Tout lire</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleShuffleFromPlaylist(playlistTracks)}
+                          className="px-4 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-300 font-semibold text-sm flex items-center gap-2 transition-colors whitespace-nowrap"
+                        >
+                          <Shuffle className="w-4 h-4 text-amber-400" />
+                          <span>Aléatoire</span>
+                        </button>
+                      </>
                     )}
 
                     {selectedPlaylistId && selectedPlaylistId !== 'offline' && playlistTracks.length > 0 && (
@@ -900,6 +921,8 @@ export function App() {
         isBuffering={player.isBuffering}
         currentTime={player.currentTime}
         duration={player.duration}
+        volume={player.volume}
+        isMuted={player.isMuted}
         shuffle={player.shuffle}
         repeatMode={player.repeatMode}
         isFavorite={isCurrentFavorite}
@@ -911,6 +934,8 @@ export function App() {
         onNext={player.playNext}
         onPrevious={player.playPrevious}
         onSeek={player.seekTo}
+        onVolumeChange={player.setVolume}
+        onToggleMute={player.toggleMute}
         onToggleShuffle={handleToggleShuffle}
         onCycleRepeat={player.cycleRepeat}
         onToggleFavorite={handleToggleFavoriteCurrent}
@@ -926,6 +951,8 @@ export function App() {
             isBuffering={player.isBuffering}
             currentTime={player.currentTime}
             duration={player.duration}
+            volume={player.volume}
+            isMuted={player.isMuted}
             shuffle={player.shuffle}
             repeatMode={player.repeatMode}
             isDownloading={
@@ -946,6 +973,8 @@ export function App() {
             onNext={player.playNext}
             onPrevious={player.playPrevious}
             onSeek={player.seekTo}
+            onVolumeChange={player.setVolume}
+            onToggleMute={player.toggleMute}
             onToggleShuffle={handleToggleShuffle}
             onCycleRepeat={player.cycleRepeat}
             onDownloadOffline={handleDownloadOffline}
