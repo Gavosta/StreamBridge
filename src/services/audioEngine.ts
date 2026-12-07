@@ -506,8 +506,12 @@ class StreamBridgeAudioEngine {
     const ctxSuspended = Boolean(this.audioCtx && this.audioCtx.state !== 'running');
 
     if (this.audioCtx && ctxSuspended) {
-      await this.resumeAudioContextWithTimeout(120);
-      if (myLoadId !== this.loadId) return;
+      if (isHidden) {
+        await this.resumeAudioContextWithTimeout(120);
+        if (myLoadId !== this.loadId) return;
+      } else {
+        void this.audioCtx.resume().catch(() => {});
+      }
     }
 
     const canUseWebAudio =
@@ -582,13 +586,17 @@ class StreamBridgeAudioEngine {
     const isHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
     const ctxNeedsResume = Boolean(this.audioCtx && this.audioCtx.state !== 'running');
     if (this.activeElement === this.corsAudio && this.audioCtx && ctxNeedsResume) {
-      await this.resumeAudioContextWithTimeout(120);
-      if (isHidden && this.audioCtx.state !== 'running') {
-        const resumePos = this.getResumePositionSec();
-        if (resumePos > 0) this.pendingSeekSec = resumePos;
-        this.triedFallbackForCurrent = true;
-        await this.switchToFallbackAndPlay(this.loadId);
-        return !this.activeElement.paused;
+      if (isHidden) {
+        await this.resumeAudioContextWithTimeout(120);
+        if (this.audioCtx.state !== 'running') {
+          const resumePos = this.getResumePositionSec();
+          if (resumePos > 0) this.pendingSeekSec = resumePos;
+          this.triedFallbackForCurrent = true;
+          await this.switchToFallbackAndPlay(this.loadId);
+          return !this.activeElement.paused;
+        }
+      } else {
+        void this.audioCtx.resume().catch(() => {});
       }
     }
 

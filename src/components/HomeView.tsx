@@ -825,8 +825,10 @@ export const HomeView = memo(function HomeView({
                   : [];
                 const isCurrGenre = currGenres.includes(genre.name.toLowerCase());
                 return (
-                  <button
+                  <div
                     key={genre.name}
+                    role="button"
+                    tabIndex={0}
                     onClick={() =>
                       isCurrGenre
                         ? onTogglePlayPause()
@@ -834,7 +836,19 @@ export const HomeView = memo(function HomeView({
                             respectShuffle: true,
                           })
                     }
-                    className="w-32 sm:w-36 shrink-0 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/6 p-2.5 text-left transition-colors group"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        if (isCurrGenre) {
+                          onTogglePlayPause();
+                        } else {
+                          onPlayTrack(genre.tracks[0], genre.tracks, {
+                            respectShuffle: true,
+                          });
+                        }
+                      }
+                    }}
+                    className="w-32 sm:w-36 shrink-0 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/6 p-2.5 text-left transition-colors group cursor-pointer"
                   >
                     <div className="relative aspect-square w-full rounded-lg overflow-hidden mb-2">
                       <TrackArtwork
@@ -845,11 +859,39 @@ export const HomeView = memo(function HomeView({
                         sourceType={genre.sourceType}
                         size="lg"
                         isPlaying={isCurrGenre && isPlaying}
-                        className="!w-full !h-full !rounded-lg !border-0"
+                        className="!w-full !h-full !rounded-lg !border-0 pointer-events-none"
                       />
-                      <span className="absolute bottom-1.5 right-1.5 w-8 h-8 rounded-full bg-amber-500 text-zinc-950 flex items-center justify-center shadow-lg lg:opacity-0 lg:translate-y-1 lg:group-hover:opacity-100 lg:group-hover:translate-y-0 transition-all">
+                      {onShufflePlaylist && genre.tracks.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onShufflePlaylist(genre.tracks);
+                          }}
+                          title={`Lecture aléatoire · ${genre.name}`}
+                          aria-label={`Lecture aléatoire ${genre.name}`}
+                          className="absolute bottom-1.5 left-1.5 w-8 h-8 rounded-full bg-zinc-950/80 hover:bg-zinc-900 border border-white/15 text-amber-400 backdrop-blur-md shadow-lg flex items-center justify-center lg:opacity-0 lg:translate-y-1 lg:group-hover:opacity-100 lg:group-hover:translate-y-0 transition-all active:scale-95"
+                        >
+                          <Shuffle className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (isCurrGenre) {
+                            onTogglePlayPause();
+                          } else {
+                            onPlayTrack(genre.tracks[0], genre.tracks, {
+                              respectShuffle: true,
+                            });
+                          }
+                        }}
+                        aria-label={`Lire ${genre.name}`}
+                        className="absolute bottom-1.5 right-1.5 w-8 h-8 rounded-full bg-amber-500 hover:bg-amber-400 text-zinc-950 flex items-center justify-center shadow-lg lg:opacity-0 lg:translate-y-1 lg:group-hover:opacity-100 lg:group-hover:translate-y-0 transition-all active:scale-95"
+                      >
                         <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
-                      </span>
+                      </button>
                     </div>
                     <div
                       className={`text-xs font-semibold truncate ${
@@ -861,7 +903,7 @@ export const HomeView = memo(function HomeView({
                     <div className="text-[11px] text-zinc-400 truncate mt-0.5">
                       {genre.tracks.length} titre{genre.tracks.length > 1 ? 's' : ''}
                     </div>
-                  </button>
+                  </div>
                 );
               })}
             </div>
