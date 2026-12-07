@@ -6,6 +6,7 @@ const { spawn, execFile } = require('node:child_process');
 
 const OTA_DIR = path.join(app.getPath('userData'), 'ota-dist');
 const OTA_META_FILE = path.join(app.getPath('userData'), 'ota-meta.json');
+const VAULT_FILE = path.join(app.getPath('userData'), 'streambridge-vault.json');
 const LOCAL_SERVER_URL = 'http://127.0.0.1:3000';
 let mainWindow = null;
 let serverProcess = null;
@@ -193,6 +194,24 @@ ipcMain.handle('ota:apply-github-bundle', async (_event, payload) => {
     mainWindow.reload();
   }
   return { ok: true, version };
+});
+
+ipcMain.handle('vault:load', async () => {
+  try {
+    const raw = await fsp.readFile(VAULT_FILE, 'utf8');
+    return { data: raw || null };
+  } catch {
+    return { data: null };
+  }
+});
+
+ipcMain.handle('vault:save', async (_event, payload) => {
+  const raw = typeof payload?.data === 'string' ? payload.data : '';
+  if (!raw) return { ok: false };
+  const tmp = `${VAULT_FILE}.tmp`;
+  await fsp.writeFile(tmp, raw, 'utf8');
+  await fsp.rename(tmp, VAULT_FILE);
+  return { ok: true };
 });
 
 app.whenReady().then(() => {

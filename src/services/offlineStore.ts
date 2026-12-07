@@ -2,11 +2,12 @@ import { AudioQualityFormat, CacheOptions, Track } from '../types/audio';
 import { getSynthTrackBlobUrl } from '../utils/synthTracks';
 
 const DB_NAME = 'streambridge_offline_v2';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const AUDIO_STORE = 'audio_blobs';
 const ARTWORK_STORE = 'artwork_blobs';
 const LYRICS_STORE = 'lyrics_cache';
 const META_STORE = 'offline_meta';
+const VAULT_STORE = 'vault_store';
 const MAX_ARTWORK_DIM = 600;
 const ARTWORK_COMPRESS_THRESHOLD_BYTES = 90 * 1024;
 
@@ -69,6 +70,9 @@ function openDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(META_STORE)) {
         db.createObjectStore(META_STORE, { keyPath: 'trackId' });
+      }
+      if (!db.objectStoreNames.contains(VAULT_STORE)) {
+        db.createObjectStore(VAULT_STORE, { keyPath: 'id' });
       }
     };
     req.onsuccess = () => {
@@ -943,4 +947,31 @@ export async function cacheTrackForOffline(
   }
 
   return { sizeBytes, objectUrl, cachedArtworkUrl, hasSavedArtwork, cachedLyrics };
+}
+
+export async function saveVaultRecord<T extends object>(payload: T): Promise<void> {
+  const db = await openDb();
+  if (!db.objectStoreNames.contains(VAULT_STORE)) return;
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(VAULT_STORE, 'readwrite');
+    tx.objectStore(VAULT_STORE).put({ id: 'primary', payload });
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('Erreur sauvegarde coffre IndexedDB'));
+  });
+}
+
+export async function loadVaultRecord<T>(): Promise<T | null> {
+  try {
+    const db = await openDb();
+    if (!db.objectStoreNames.contains(VAULT_STORE)) return null;
+    const record = await new Promise<{ id?: string; payload?: T } | undefined>((resolve, reject) => {
+      const tx = db.transaction(VAULT_STORE, 'readonly');
+      const req = tx.objectStore(VAULT_STORE).get('primary');
+      req.onsuccess = () => resolve(req.result as { id?: string; payload?: T } | undefined);
+      req.onerror = () => reject(req.error);
+    });
+    return record?.payload ?? null;
+  } catch {
+    return null;
+  }
 }

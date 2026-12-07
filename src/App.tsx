@@ -423,6 +423,14 @@ export function App() {
     playerRef.current.shufflePlayTracks(contextTracks);
   }, []);
 
+  const handleShufflePlaylistFromHome = useCallback(
+    (contextTracks: Track[], playlistId?: string) => {
+      setPlayingPlaylistId(playlistId ?? null);
+      playerRef.current.shufflePlayTracks(contextTracks);
+    },
+    []
+  );
+
   const handleShuffleFromPlaylist = useCallback(
     (contextTracks: Track[]) => {
       const pid =
@@ -598,6 +606,7 @@ export function App() {
                 onPlayTrack={handlePlayFromNonPlaylist}
                 onTogglePlayPause={handleTogglePlayPause}
                 onDownloadPlaylistOffline={handleDownloadPlaylistOffline}
+                onShufflePlaylist={handleShufflePlaylistFromHome}
                 onReorderPlaylists={player.reorderPlaylists}
               />
             )}

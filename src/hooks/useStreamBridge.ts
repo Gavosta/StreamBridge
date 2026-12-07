@@ -40,6 +40,14 @@ import {
   triggerAndroidApkInstall,
 } from '../services/githubOta';
 import {
+  getLocalVaultTimestamp,
+  loadPersistentVault,
+  PLEX_CID_KEY,
+  savePersistentVault,
+  setLocalVaultTimestamp,
+  StreamBridgeVaultPayload,
+} from '../services/persistentVault';
+import {
   downloadTextFile,
   ensureProxyConnection,
   fetchPlexTrackGenres,
@@ -300,8 +308,7 @@ function loadJson<T>(key: string, fallback: T): T {
   }
 }
 
-function loadSanitizedPlaylists(): Playlist[] {
-  const rawList = loadJson<unknown[]>(STORAGE_KEYS.playlists, DEFAULT_PLAYLISTS);
+function sanitizePlaylistList(rawList: unknown[]): Playlist[] {
   return rawList
     .filter(
       (item): item is Record<string, unknown> =>
@@ -341,8 +348,12 @@ function loadSanitizedPlaylists(): Playlist[] {
     .filter((p): p is Playlist => Boolean(p));
 }
 
-function loadSanitizedServers(): ServerConnection[] {
-  const rawList = loadJson<unknown[]>(STORAGE_KEYS.servers, []);
+function loadSanitizedPlaylists(): Playlist[] {
+  const rawList = loadJson<unknown[]>(STORAGE_KEYS.playlists, DEFAULT_PLAYLISTS);
+  return sanitizePlaylistList(rawList);
+}
+
+function sanitizeServerList(rawList: unknown[]): ServerConnection[] {
   const now = Date.now();
   return rawList
     .filter(
@@ -405,6 +416,11 @@ function loadSanitizedServers(): ServerConnection[] {
       };
     })
     .filter((s): s is ServerConnection => s !== null);
+}
+
+function loadSanitizedServers(): ServerConnection[] {
+  const rawList = loadJson<unknown[]>(STORAGE_KEYS.servers, []);
+  return sanitizeServerList(rawList);
 }
 
 function loadSanitizedStringArray(key: string): string[] {
@@ -1261,23 +1277,47 @@ export function useStreamBridge() {
     tracks,
     playlists,
     servers,
+    favoriteIds,
+    recentIds,
+    eqBands,
+    eqEnabled,
+    volume,
     currentTrackId,
     queueIds,
     shuffle,
     repeatMode,
     cacheOptions,
+    homeSettings,
     preferredFormat,
+    preferredBitrate,
+    lyricsAutoScroll,
+    lyricsScrollSpeed,
+    githubRepo,
+    otaAutoCheck,
+    otaState,
   });
   stateRef.current = {
     tracks,
     playlists,
     servers,
+    favoriteIds,
+    recentIds,
+    eqBands,
+    eqEnabled,
+    volume,
     currentTrackId,
     queueIds,
     shuffle,
     repeatMode,
     cacheOptions,
+    homeSettings,
     preferredFormat,
+    preferredBitrate,
+    lyricsAutoScroll,
+    lyricsScrollSpeed,
+    githubRepo,
+    otaAutoCheck,
+    otaState,
   };
 
   const batchCacheQueueRef = useRef<{
@@ -1304,6 +1344,261 @@ export function useStreamBridge() {
   const historyIdsRef = useRef(historyIds);
   historyIdsRef.current = historyIds;
   const lastSavedTimeAtRef = useRef(0);
+  const vaultHydratedRef = useRef(false);
+
+  const buildVaultSnapshot = useCallback((): StreamBridgeVaultPayload => {
+    const s = stateRef.current;
+    let plexCid: string | undefined;
+    try {
+      plexCid = localStorage.getItem(PLEX_CID_KEY) || undefined;
+    } catch {
+      // Ignore storage error
+    }
+    return {
+      version: 1,
+      updatedAt: Date.now(),
+      servers: s.servers,
+      playlists: s.playlists,
+      tracks: s.tracks,
+      favoriteIds: s.favoriteIds,
+      recentIds: s.recentIds,
+      eqBands: s.eqBands,
+      eqEnabled: s.eqEnabled,
+      volume: s.volume,
+      preferredFormat: s.preferredFormat,
+      preferredBitrate: s.preferredBitrate,
+      cacheOptions: s.cacheOptions,
+      homeSettings: s.homeSettings,
+      lyricsAutoScroll: s.lyricsAutoScroll,
+      lyricsScrollSpeed: s.lyricsScrollSpeed,
+      shuffle: s.shuffle,
+      repeatMode: s.repeatMode,
+      githubRepo: s.githubRepo,
+      otaAutoCheck: s.otaAutoCheck,
+      otaState: s.otaState,
+      plexClientId: plexCid,
+      plexGenreSyncCache: plexGenreSyncedRef.current || undefined,
+      genreLookupCache: genreAttemptedRef.current || undefined,
+      currentTrackId: s.currentTrackId,
+      currentTime: currentTimeRef.current || 0,
+      queueIds: s.queueIds,
+      playbackContextIds: playbackContextIdsRef.current,
+    };
+  }, []);
+
+  const flushPersistentVault = useCallback(async () => {
+    const snapshot = buildVaultSnapshot();
+    await savePersistentVault(snapshot);
+  }, [buildVaultSnapshot]);
+
+  // Restore saved servers, cloud repo/OTA settings, and library from persistent vault if localStorage was cleared/quota-reset during update
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      try {
+        const localTs = getLocalVaultTimestamp();
+        const vault = await loadPersistentVault();
+        if (!active) return;
+
+        if (vault) {
+          const cur = stateRef.current;
+          const needsServers = cur.servers.length === 0 && vault.servers.length > 0;
+          const needsTracks = cur.tracks.length === 0 && vault.tracks.length > 0;
+          const needsPlaylists = cur.playlists.length === 0 && vault.playlists.length > 0;
+          const shouldRestoreAll = localTs === 0 || vault.updatedAt > localTs;
+
+          if (shouldRestoreAll || needsServers || needsTracks || needsPlaylists) {
+            if ((shouldRestoreAll || needsServers) && vault.servers.length > 0) {
+              const restoredServers = sanitizeServerList(vault.servers);
+              stateRef.current.servers = restoredServers;
+              setServers(restoredServers);
+              try {
+                localStorage.setItem(STORAGE_KEYS.servers, JSON.stringify(restoredServers));
+              } catch {
+                // Ignore quota
+              }
+            }
+
+            if ((shouldRestoreAll || needsPlaylists) && vault.playlists.length > 0) {
+              const restoredPlaylists = sanitizePlaylistList(vault.playlists);
+              stateRef.current.playlists = restoredPlaylists;
+              setPlaylists(restoredPlaylists);
+              try {
+                localStorage.setItem(STORAGE_KEYS.playlists, JSON.stringify(restoredPlaylists));
+              } catch {
+                // Ignore quota
+              }
+            }
+
+            if ((shouldRestoreAll || needsTracks) && vault.tracks.length > 0) {
+              const sanitized = vault.tracks
+                .map((item) => sanitizeTrack(item))
+                .filter((t): t is Track => Boolean(t));
+              let merged = sanitized;
+              try {
+                const { audioBytes, artworkIds, lyricsMap } = await getAllOfflineSnapshot();
+                if (!active) return;
+                merged = sanitized.map((t) => {
+                  const cachedBytes = audioBytes[t.id];
+                  const cachedLyric = lyricsMap[t.id];
+                  const hasArt = artworkIds.has(t.id);
+                  const syncArt = hasArt ? getCachedOfflineArtworkUrlSync(t.id) : null;
+                  return {
+                    ...t,
+                    isOffline: cachedBytes !== undefined,
+                    offlineSizeBytes:
+                      cachedBytes !== undefined
+                        ? cachedBytes > 0
+                          ? cachedBytes
+                          : t.offlineSizeBytes
+                        : undefined,
+                    needsRelink: cachedBytes !== undefined ? false : t.needsRelink,
+                    hasCachedArtwork: hasArt,
+                    artworkUrl: syncArt || t.artworkUrl,
+                    hasCachedLyrics: Boolean(cachedLyric),
+                    lyrics: cachedLyric || t.lyrics,
+                  };
+                });
+              } catch {
+                // Use sanitized tracks directly
+              }
+              stateRef.current.tracks = merged;
+              setTracks(merged);
+              persistTracksSnapshot(merged);
+            }
+
+            if (shouldRestoreAll) {
+              if (vault.favoriteIds.length > 0) {
+                setFavoriteIds(vault.favoriteIds);
+              }
+              if (vault.recentIds.length > 0) {
+                setRecentIds(vault.recentIds);
+              }
+              if (vault.eqBands.length === DEFAULT_EQ_BANDS.length) {
+                setEqBandsState(vault.eqBands);
+              }
+              setEqEnabledState(vault.eqEnabled);
+              setPreferredFormat(vault.preferredFormat);
+              setPreferredBitrate(vault.preferredBitrate);
+              setCacheOptions(vault.cacheOptions);
+              setHomeSettings({ ...DEFAULT_HOME_SETTINGS, ...vault.homeSettings });
+              setLyricsAutoScroll(vault.lyricsAutoScroll);
+              setLyricsScrollSpeed(vault.lyricsScrollSpeed);
+              setShuffle(vault.shuffle);
+              setRepeatMode(vault.repeatMode);
+              if (vault.githubRepo) {
+                setGithubRepo(vault.githubRepo);
+                try {
+                  localStorage.setItem(STORAGE_KEYS.githubRepo, JSON.stringify(vault.githubRepo));
+                } catch {
+                  // Ignore
+                }
+              }
+              setOtaAutoCheck(vault.otaAutoCheck);
+              if (vault.otaState) {
+                setOtaState(vault.otaState);
+              }
+              if (vault.plexClientId) {
+                try {
+                  if (!localStorage.getItem(PLEX_CID_KEY)) {
+                    localStorage.setItem(PLEX_CID_KEY, vault.plexClientId);
+                  }
+                } catch {
+                  // Ignore
+                }
+              }
+              if (vault.plexGenreSyncCache) {
+                plexGenreSyncedRef.current = {
+                  ...(plexGenreSyncedRef.current || {}),
+                  ...vault.plexGenreSyncCache,
+                };
+                try {
+                  localStorage.setItem(
+                    STORAGE_KEYS.plexGenreSyncCache,
+                    JSON.stringify(plexGenreSyncedRef.current)
+                  );
+                } catch {
+                  // Ignore
+                }
+              }
+              if (vault.genreLookupCache) {
+                genreAttemptedRef.current = {
+                  ...(genreAttemptedRef.current || {}),
+                  ...vault.genreLookupCache,
+                };
+              }
+              if (!cur.currentTrackId && vault.currentTrackId) {
+                stateRef.current.currentTrackId = vault.currentTrackId;
+                setCurrentTrackId(vault.currentTrackId);
+                if (vault.currentTime > 0) {
+                  currentTimeRef.current = vault.currentTime;
+                  setCurrentTime(vault.currentTime);
+                }
+              }
+              if (cur.queueIds.length === 0 && vault.queueIds.length > 0) {
+                stateRef.current.queueIds = vault.queueIds;
+                setQueueIds(vault.queueIds);
+              }
+              if (
+                playbackContextIdsRef.current.length === 0 &&
+                vault.playbackContextIds.length > 0
+              ) {
+                playbackContextIdsRef.current = vault.playbackContextIds;
+              }
+            }
+
+            setLocalVaultTimestamp(vault.updatedAt);
+          }
+        }
+      } finally {
+        if (active) {
+          vaultHydratedRef.current = true;
+          const s = stateRef.current;
+          if (s.servers.length > 0 || s.tracks.length > 0 || s.playlists.length > 0) {
+            void flushPersistentVault();
+          }
+        }
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Keep native/IndexedDB/Electron persistent vault synchronized across edits
+  useEffect(() => {
+    if (!vaultHydratedRef.current) return;
+    const timer = setTimeout(() => {
+      void flushPersistentVault();
+    }, 900);
+    return () => clearTimeout(timer);
+  }, [
+    servers,
+    playlists,
+    tracks,
+    favoriteIds,
+    recentIds,
+    githubRepo,
+    otaAutoCheck,
+    otaState,
+    cacheOptions,
+    homeSettings,
+    preferredFormat,
+    preferredBitrate,
+    eqBands,
+    eqEnabled,
+    shuffle,
+    repeatMode,
+    flushPersistentVault,
+  ]);
+
+  // Immediately persist critical server & cloud changes so OTA/APK restarts never drop them
+  useEffect(() => {
+    if (!vaultHydratedRef.current) return;
+    void flushPersistentVault();
+  }, [servers, githubRepo, flushPersistentVault]);
 
   const persistPlaybackContext = useCallback((ids: string[]) => {
     playbackContextIdsRef.current = ids;
@@ -1349,6 +1644,9 @@ export function useStreamBridge() {
         // Ignore
       }
       persistPlaybackPosition(s.currentTrackId, currentTimeRef.current);
+      if (vaultHydratedRef.current) {
+        void flushPersistentVault();
+      }
     };
 
     const onVisibilityChange = () => {
@@ -1365,7 +1663,7 @@ export function useStreamBridge() {
       window.removeEventListener('beforeunload', flushSession);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [persistTracksSnapshot, persistPlaybackPosition]);
+  }, [persistTracksSnapshot, persistPlaybackPosition, flushPersistentVault]);
 
   const getContextPlayableTracks = useCallback(
     (allTracks: Track[]) => {
@@ -1644,8 +1942,14 @@ export function useStreamBridge() {
       onWebAudioModeChange: (active) => {
         setEqActive(active);
       },
+      onResumeRecoveryNeeded: (track, resumeSec) => {
+        if (stateRef.current.currentTrackId === track.id) {
+          invalidateProxyConnection(track.streamUrl);
+          startPlaybackWithProxyCheck(track, resumeSec);
+        }
+      },
     });
-  }, [playNext, pushToast, persistPlaybackPosition]);
+  }, [playNext, pushToast, persistPlaybackPosition, startPlaybackWithProxyCheck]);
 
   useEffect(() => {
     if (sleepTimerMinutes === null) return;
@@ -1765,7 +2069,7 @@ export function useStreamBridge() {
   );
 
   const resumeOrLoadTrack = useCallback(
-    (track: Track) => {
+    (track: Track, overrideTimeSec?: number) => {
       if (track.needsRelink && !track.isOffline && track.sourceType !== 'local') {
         pushToast(`Réimportez "${track.title}" depuis votre appareil pour lire.`, 'error');
         return;
@@ -1788,7 +2092,11 @@ export function useStreamBridge() {
         }
       }
 
-      const resumeAt = track.isLive ? 0 : Math.max(0, currentTimeRef.current || 0);
+      const rawResume =
+        typeof overrideTimeSec === 'number' && Number.isFinite(overrideTimeSec)
+          ? overrideTimeSec
+          : Math.max(currentTimeRef.current || 0, audioEngine.getResumePositionSec());
+      const resumeAt = track.isLive ? 0 : Math.max(0, rawResume);
       playTrackInternal(track, false, resumeAt);
     },
     [persistPlaybackContext, playTrackInternal, pushToast]
@@ -1811,7 +2119,17 @@ export function useStreamBridge() {
       return;
     }
 
-    await audioEngine.togglePlay();
+    if (audioEngine.isPaused()) {
+      const resumed = await audioEngine.playIfPaused();
+      if (!resumed) {
+        resumeOrLoadTrack(
+          track,
+          Math.max(currentTimeRef.current || 0, audioEngine.getResumePositionSec())
+        );
+      }
+    } else {
+      audioEngine.pause();
+    }
   }, [currentTrack, playTrackInternal, resumeOrLoadTrack]);
 
   const seekTo = useCallback(
@@ -3176,6 +3494,7 @@ export function useStreamBridge() {
     setApplyingOta(true);
     setOtaFeedback(null);
     try {
+      await flushPersistentVault();
       const info = await fetchGitHubUpdates(githubRepo);
       setGithubUpdateInfo(info);
       const result = await applyInAppOtaUpdate(info);
@@ -3190,7 +3509,7 @@ export function useStreamBridge() {
       applyingOtaRef.current = false;
       setApplyingOta(false);
     }
-  }, [githubRepo]);
+  }, [githubRepo, flushPersistentVault]);
 
   const installAndroidApk = useCallback(async () => {
     if (applyingOtaRef.current) return;
@@ -3198,6 +3517,7 @@ export function useStreamBridge() {
     setApplyingOta(true);
     setOtaFeedback(null);
     try {
+      await flushPersistentVault();
       const info = await fetchGitHubUpdates(githubRepo);
       setGithubUpdateInfo(info);
       const res = await triggerAndroidApkInstall(info);
@@ -3211,7 +3531,7 @@ export function useStreamBridge() {
       applyingOtaRef.current = false;
       setApplyingOta(false);
     }
-  }, [githubRepo]);
+  }, [githubRepo, flushPersistentVault]);
 
   useEffect(() => {
     if (!otaAutoCheck) return;
@@ -3235,6 +3555,7 @@ export function useStreamBridge() {
 
         if (canNativeInAppOta && info.updateAvailable && info.latestRelease?.otaBundleAsset?.url) {
           try {
+            await flushPersistentVault();
             pushToast(
               `Téléchargement et installation interne de ${info.latestRelease.tagName}...`,
               'info'
@@ -3555,19 +3876,32 @@ export function useStreamBridge() {
     playPrevious,
     seekTo,
     togglePlayPause,
+    resumeOrLoadTrack,
   });
   mediaControlRef.current = {
     playNext,
     playPrevious,
     seekTo,
     togglePlayPause,
+    resumeOrLoadTrack,
   };
 
   useEffect(() => {
     return registerMediaControlHandlers({
       onPlay: () => {
-        if (audioEngine.hasLoadedTrack()) {
-          void audioEngine.playIfPaused();
+        const currId = stateRef.current.currentTrackId;
+        const curr = currId
+          ? stateRef.current.tracks.find((t) => t.id === currId) ?? null
+          : null;
+        if (curr && audioEngine.hasLoadedTrack(curr.id)) {
+          void audioEngine.playIfPaused().then((ok) => {
+            if (!ok) {
+              mediaControlRef.current.resumeOrLoadTrack(
+                curr,
+                Math.max(currentTimeRef.current || 0, audioEngine.getResumePositionSec())
+              );
+            }
+          });
         } else {
           void mediaControlRef.current.togglePlayPause();
         }

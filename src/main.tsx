@@ -71,12 +71,38 @@ const STREAMBRIDGE_OBJECT_KEYS = [
   'streambridge_ota_state_v1',
 ];
 
+const PRESERVED_CORE_KEYS = new Set([
+  'streambridge_servers_v2',
+  'streambridge_playlists_v2',
+  'streambridge_tracks_v2',
+  'streambridge_favorites_v2',
+  'streambridge_recent_v2',
+  'streambridge_plex_cid',
+  'streambridge_github_repo_v1',
+  'streambridge_ota_autocheck_v1',
+  'streambridge_ota_state_v1',
+  'streambridge_plex_genre_sync_v1',
+  'streambridge_vault_ts_v1',
+]);
+
 function repairCorruptedLocalStorage(resetUiAndPrefs: boolean): boolean {
   let modified = false;
   try {
     if (resetUiAndPrefs) {
       for (const k of Object.keys(localStorage)) {
-        if (k.startsWith('streambridge_')) {
+        if (k.startsWith('streambridge_') && !PRESERVED_CORE_KEYS.has(k)) {
+          localStorage.removeItem(k);
+          modified = true;
+        }
+      }
+      // Also clean only genuinely unparseable core entries without wiping valid servers/cloud
+      for (const k of PRESERVED_CORE_KEYS) {
+        const raw = localStorage.getItem(k);
+        if (!raw) continue;
+        if (k === 'streambridge_plex_cid' || k === 'streambridge_vault_ts_v1') continue;
+        try {
+          JSON.parse(raw);
+        } catch {
           localStorage.removeItem(k);
           modified = true;
         }

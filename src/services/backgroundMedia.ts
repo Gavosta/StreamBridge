@@ -25,6 +25,7 @@ interface MediaPlaybackPlugin {
     position: number;
   }) => Promise<{ active?: boolean }>;
   stopMediaPlayback?: () => Promise<{ stopped?: boolean }>;
+  consumePendingMediaControl?: () => Promise<{ ok?: boolean }>;
   addListener?: (
     eventName: 'mediaControl',
     cb: (data: NativeMediaControlEvent) => void
@@ -251,6 +252,9 @@ export function registerMediaControlHandlers(handlers: {
             }
           } else {
             nativeRemove = handle.remove;
+            if (typeof plugin.consumePendingMediaControl === 'function') {
+              void Promise.resolve(plugin.consumePendingMediaControl()).catch(() => {});
+            }
           }
         })
         .catch(() => {});

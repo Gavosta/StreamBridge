@@ -43,9 +43,11 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.os.Build;
 import android.os.Bundle;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebView;
 import androidx.activity.OnBackPressedCallback;
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.BridgeWebViewClient;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -250,6 +252,26 @@ public class MainActivity extends BridgeActivity {
     registerPlugin(MediaVolumePlugin.class);
     super.onCreate(savedInstanceState);
 
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && getBridge() != null && getBridge().getWebView() != null) {
+      final WebView webView = getBridge().getWebView();
+      try {
+        webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
+      } catch (Exception ignored) {
+      }
+      getBridge().setWebViewClient(new BridgeWebViewClient(getBridge()) {
+        @Override
+        public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+          runOnUiThread(() -> {
+            try {
+              recreate();
+            } catch (Exception ignored) {
+            }
+          });
+          return true;
+        }
+      });
+    }
+
     getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
       @Override
       public void handleOnBackPressed() {
@@ -291,6 +313,12 @@ public class MainActivity extends BridgeActivity {
       }
     } catch (Exception ignored) {
     }
+  }
+
+  @Override
+  public void onResume() {
+    super.onResume();
+    keepWebViewAliveIfNeeded();
   }
 
   @Override

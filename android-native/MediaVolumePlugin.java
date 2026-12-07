@@ -90,21 +90,41 @@ public class MediaVolumePlugin extends Plugin {
       .registerContentObserver(Settings.System.CONTENT_URI, true, volumeObserver);
 
     MediaPlaybackService.setControlListener((action, seekPositionMs) -> {
-      keepWebViewAwakeInBackground(true);
       JSObject payload = new JSObject();
       payload.put("action", action);
       if (seekPositionMs >= 0L) {
         payload.put("positionSec", (double) seekPositionMs / 1000.0);
       }
-      notifyListeners("mediaControl", payload);
+      Activity activity = getActivity();
+      if (activity != null && getBridge() != null && getBridge().getWebView() != null) {
+        final WebView wv = getBridge().getWebView();
+        activity.runOnUiThread(() -> {
+          try {
+            wv.onResume();
+            wv.resumeTimers();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+              wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
+            }
+          } catch (Exception ignored) {
+          }
+          notifyListeners("mediaControl", payload);
+        });
+      } else {
+        notifyListeners("mediaControl", payload);
+      }
     });
   }
 
   @Override
   protected void handleOnDestroy() {
     MediaPlaybackService.setControlListener(null);
-    MediaPlaybackService.stop(getContext());
-    OfflineCacheService.stop(getContext());
+    Activity activity = getActivity();
+    if (activity != null && activity.isFinishing() && !MediaPlaybackService.isPlayingNow()) {
+      MediaPlaybackService.stop(getContext());
+    }
+    if (activity != null && activity.isFinishing()) {
+      OfflineCacheService.stop(getContext());
+    }
     stopAuthPolling();
     if (authScheduler != null) {
       authScheduler.shutdownNow();
@@ -1069,5 +1089,107 @@ public class MediaVolumePlugin extends Plugin {
     JSObject res = new JSObject();
     res.put("ok", true);
     call.resolve(res);
+  }
+
+  @PluginMethod
+  public void consumePendingMediaControl(PluginCall call) {
+    MediaPlaybackService.consumePendingControl((action, seekPositionMs) -> {
+      JSObject payload = new JSObject();
+      payload.put("action", action);
+      if (seekPositionMs >= 0L) {
+        payload.put("positionSec", (double) seekPositionMs / 1000.0);
+      }
+      Activity activity = getActivity();
+      if (activity != null) {
+        activity.runOnUiThread(() -> notifyListeners("mediaControl", payload));
+      } else {
+        notifyListeners("mediaControl", payload);
+      }
+    });
+    JSObject res = new JSObject();
+    res.put("ok", true);
+    call.resolve(res);
+  }
+
+  private static final String VAULT_FILE_NAME = "streambridge-vault.json";
+  private static final String VAULT_PREFS = "StreamBridgeVaultPrefs";
+
+  @PluginMethod
+  public synchronized void savePersistentVault(PluginCall call) {
+    String data = call.getString("data", "");
+    if (data == null || data.isEmpty()) {
+      call.reject("Données du coffre manquantes");
+      return;
+    }
+    try {
+      File vaultFile = new File(getContext().getFilesDir(), VAULT_FILE_NAME);
+      File tempFile = new File(getContext().getFilesDir(), VAULT_FILE_NAME + ".tmp");
+      try (FileOutputStream fos = new FileOutputStream(tempFile)) {
+        fos.write(data.getBytes(StandardCharsets.UTF_8));
+        fos.getFD().sync();
+      }
+      if (!tempFile.renameTo(vaultFile)) {
+        try (FileOutputStream fos = new FileOutputStream(vaultFile)) {
+          fos.write(data.getBytes(StandardCharsets.UTF_8));
+          fos.getFD().sync();
+        }
+        //noinspection ResultOfMethodCallIgnored
+        tempFile.delete();
+      }
+
+      try {
+        JSONObject parsed = new JSONObject(data);
+        SharedPreferences vaultPrefs = getContext().getSharedPreferences(VAULT_PREFS, Context.MODE_PRIVATE);
+        SharedPreferences.Editor editor = vaultPrefs.edit();
+        if (parsed.has("updatedAt")) {
+          editor.putLong("updatedAt", parsed.optLong("updatedAt", System.currentTimeMillis()));
+        }
+        if (parsed.has("servers")) {
+          editor.putString("serversJson", parsed.getJSONArray("servers").toString());
+        }
+        if (parsed.has("playlists")) {
+          editor.putString("playlistsJson", parsed.getJSONArray("playlists").toString());
+        }
+        if (parsed.has("githubRepo")) {
+          editor.putString("githubRepo", parsed.optString("githubRepo", "Gavosta/StreamBridge"));
+        }
+        if (parsed.has("plexClientId")) {
+          editor.putString("plexClientId", parsed.optString("plexClientId", ""));
+        }
+        editor.apply();
+      } catch (Exception ignored) {
+      }
+
+      JSObject res = new JSObject();
+      res.put("ok", true);
+      call.resolve(res);
+    } catch (Exception ex) {
+      call.reject(ex.getMessage() != null ? ex.getMessage() : "Erreur sauvegarde coffre natif.");
+    }
+  }
+
+  @PluginMethod
+  public synchronized void loadPersistentVault(PluginCall call) {
+    try {
+      File vaultFile = new File(getContext().getFilesDir(), VAULT_FILE_NAME);
+      File targetFile = vaultFile.isFile() ? vaultFile : new File(getContext().getFilesDir(), VAULT_FILE_NAME + ".tmp");
+      String data = null;
+      if (targetFile.isFile() && targetFile.length() > 0) {
+        data = readUtf8Bounded(targetFile, 32 * 1024 * 1024);
+      }
+      SharedPreferences vaultPrefs = getContext().getSharedPreferences(VAULT_PREFS, Context.MODE_PRIVATE);
+      JSObject res = new JSObject();
+      res.put("data", data != null && !data.isEmpty() ? data : null);
+      res.put("updatedAt", vaultPrefs.getLong("updatedAt", 0L));
+      res.put("serversFallback", vaultPrefs.getString("serversJson", null));
+      res.put("playlistsFallback", vaultPrefs.getString("playlistsJson", null));
+      res.put("githubRepoFallback", vaultPrefs.getString("githubRepo", null));
+      res.put("plexClientIdFallback", vaultPrefs.getString("plexClientId", null));
+      call.resolve(res);
+    } catch (Exception ex) {
+      JSObject res = new JSObject();
+      res.put("data", null);
+      call.resolve(res);
+    }
   }
 }

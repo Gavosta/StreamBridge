@@ -48,6 +48,7 @@ interface HomeViewProps {
   ) => void;
   onTogglePlayPause: () => void;
   onDownloadPlaylistOffline: (playlistId: string) => void;
+  onShufflePlaylist?: (contextTracks: Track[], playlistId?: string) => void;
   onReorderPlaylists?: (fromPlaylistId: string, toPlaylistId: string) => void;
 }
 
@@ -95,6 +96,7 @@ export const HomeView = memo(function HomeView({
   onPlayTrack,
   onTogglePlayPause,
   onDownloadPlaylistOffline,
+  onShufflePlaylist,
   onReorderPlaylists,
 }: HomeViewProps) {
   const [showQualityMenu, setShowQualityMenu] = useState(false);
@@ -428,7 +430,23 @@ export const HomeView = memo(function HomeView({
             size="xl"
             className="!w-full !h-full !rounded-xl !border-0 pointer-events-none"
           />
+          {reorderable && onShufflePlaylist && plTracks.length > 0 && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (suppressPlaylistClickRef.current || draggingPlaylistId) return;
+                onShufflePlaylist(plTracks, pl.id);
+              }}
+              title={`Lecture aléatoire · ${safeName}`}
+              aria-label={`Lecture aléatoire ${safeName}`}
+              className="absolute bottom-2.5 left-2.5 w-10 h-10 rounded-full bg-zinc-950/80 hover:bg-zinc-900 border border-white/15 text-amber-400 backdrop-blur-md shadow-xl flex items-center justify-center lg:opacity-0 lg:translate-y-1 lg:group-hover:opacity-100 lg:group-hover:translate-y-0 transition-all active:scale-95"
+            >
+              <Shuffle className="w-4 h-4" />
+            </button>
+          )}
           <button
+            type="button"
             onClick={(e) => {
               e.stopPropagation();
               if (suppressPlaylistClickRef.current || draggingPlaylistId) return;
