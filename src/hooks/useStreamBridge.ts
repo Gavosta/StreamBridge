@@ -52,6 +52,7 @@ import {
   ensureProxyConnection,
   fetchPlexTrackGenres,
   invalidateProxyConnection,
+  isProxyConnectionVerified,
   parsePlaylistFile,
   pushPlaylistToServer,
   serializePlaylistToJson,
@@ -1227,6 +1228,14 @@ export function useStreamBridge() {
 
   const isMutedRef = useRef(isMuted);
   isMutedRef.current = isMuted;
+  const isPlayingRef = useRef(isPlaying);
+  isPlayingRef.current = isPlaying;
+  const isBufferingRef = useRef(isBuffering);
+  isBufferingRef.current = isBuffering;
+  const lastPlayInitiatedRef = useRef<{ trackId: string; at: number }>({
+    trackId: '',
+    at: 0,
+  });
 
   // Initialize hardware volume from Android STREAM_MUSIC on native mobile and listen to physical volume buttons.
   useEffect(() => {
@@ -1686,12 +1695,16 @@ export function useStreamBridge() {
 
   const startPlaybackWithProxyCheck = useCallback(
     (activeTrack: Track, startTimeSec = 0) => {
+      audioEngine.primeForUserGesture();
       const needsProxyPrecheck =
         !activeTrack.isOffline &&
         Boolean(activeTrack.streamUrl) &&
-        activeTrack.streamUrl.startsWith('/api/proxy/stream?');
+        activeTrack.streamUrl.startsWith('/api/proxy/stream?') &&
+        !isProxyConnectionVerified(activeTrack);
 
       if (needsProxyPrecheck) {
+        isBufferingRef.current = true;
+        setIsBuffering(true);
         void ensureProxyConnection(activeTrack, stateRef.current.servers).finally(() => {
           if (stateRef.current.currentTrackId === activeTrack.id) {
             void audioEngine.loadAndPlay(activeTrack, true, startTimeSec);
@@ -1706,6 +1719,7 @@ export function useStreamBridge() {
 
   const playTrackInternal = useCallback(
     (track: Track, pushToHistory = true, startTimeSec = 0) => {
+      audioEngine.primeForUserGesture();
       const prevId = stateRef.current.currentTrackId;
       if (pushToHistory && prevId && prevId !== track.id) {
         setHistoryIds((prev) => {
@@ -1722,6 +1736,9 @@ export function useStreamBridge() {
 
       stateRef.current.currentTrackId = activeTrack.id;
       setCurrentTrackId(activeTrack.id);
+      lastPlayInitiatedRef.current = { trackId: activeTrack.id, at: Date.now() };
+      isBufferingRef.current = true;
+      setIsBuffering(true);
       currentTimeRef.current = resumeAt;
       setCurrentTime(resumeAt);
       setDuration(activeTrack.duration || 0);
@@ -1922,12 +1939,14 @@ export function useStreamBridge() {
         }
       },
       onPlayStateChange: (playing) => {
+        isPlayingRef.current = playing;
         setIsPlaying(playing);
         if (!playing) {
           persistPlaybackPosition(stateRef.current.currentTrackId, currentTimeRef.current);
         }
       },
       onBufferingChange: (buffering) => {
+        isBufferingRef.current = buffering;
         setIsBuffering(buffering);
       },
       onEnded: () => {
@@ -1983,6 +2002,7 @@ export function useStreamBridge() {
 
   const playTrack = useCallback(
     (track: Track, contextTracks?: Track[], options?: { respectShuffle?: boolean }) => {
+      audioEngine.primeForUserGesture();
       if (track.needsRelink && !track.isOffline) {
         pushToast(`Réimportez "${track.title}" depuis votre appareil pour lire.`, 'error');
         return;
@@ -2045,6 +2065,7 @@ export function useStreamBridge() {
 
   const shufflePlayTracks = useCallback(
     (contextTracks: Track[]) => {
+      audioEngine.primeForUserGesture();
       if (!contextTracks || contextTracks.length === 0) {
         pushToast('Aucun titre disponible pour la lecture aléatoire.', 'info');
         return;
@@ -2080,6 +2101,7 @@ export function useStreamBridge() {
 
   const resumeOrLoadTrack = useCallback(
     (track: Track, overrideTimeSec?: number) => {
+      audioEngine.primeForUserGesture();
       if (track.needsRelink && !track.isOffline && track.sourceType !== 'local') {
         pushToast(`Réimportez "${track.title}" depuis votre appareil pour lire.`, 'error');
         return;
@@ -2113,6 +2135,7 @@ export function useStreamBridge() {
   );
 
   const togglePlayPause = useCallback(async () => {
+    audioEngine.primeForUserGesture();
     const currId = stateRef.current.currentTrackId;
     const track = currId
       ? stateRef.current.tracks.find((t) => t.id === currId) ?? null
@@ -2126,20 +2149,41 @@ export function useStreamBridge() {
       return;
     }
 
+    const recentlyInitiated =
+      lastPlayInitiatedRef.current.trackId === track.id &&
+      Date.now() - lastPlayInitiatedRef.current.at < 450;
+
+    if (
+      audioEngine.isStartingPlayback(track.id) ||
+      (recentlyInitiated && !isPlayingRef.current)
+    ) {
+      return;
+    }
+
     if (!audioEngine.hasLoadedTrack(track.id)) {
       resumeOrLoadTrack(track);
       return;
     }
 
     if (audioEngine.isPaused()) {
+      lastPlayInitiatedRef.current = { trackId: track.id, at: Date.now() };
+      isBufferingRef.current = true;
+      setIsBuffering(true);
       const resumed = await audioEngine.playIfPaused();
-      if (!resumed) {
+      if (!resumed && !audioEngine.isStartingPlayback(track.id)) {
         resumeOrLoadTrack(
           track,
           Math.max(currentTimeRef.current || 0, audioEngine.getResumePositionSec())
         );
       }
     } else {
+      if (!isPlayingRef.current || recentlyInitiated) {
+        isPlayingRef.current = true;
+        setIsPlaying(true);
+        isBufferingRef.current = false;
+        setIsBuffering(false);
+        return;
+      }
       audioEngine.pause();
     }
   }, [currentTrack, playTrack, resumeOrLoadTrack]);
@@ -3905,9 +3949,12 @@ export function useStreamBridge() {
         const curr = currId
           ? stateRef.current.tracks.find((t) => t.id === currId) ?? null
           : null;
+        if (curr && audioEngine.isStartingPlayback(curr.id)) {
+          return;
+        }
         if (curr && audioEngine.hasLoadedTrack(curr.id)) {
           void audioEngine.playIfPaused().then((ok) => {
-            if (!ok) {
+            if (!ok && !audioEngine.isStartingPlayback(curr.id)) {
               mediaControlRef.current.resumeOrLoadTrack(
                 curr,
                 Math.max(currentTimeRef.current || 0, audioEngine.getResumePositionSec())

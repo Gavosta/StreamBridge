@@ -9,6 +9,9 @@ const OTA_DIR = path.join(app.getPath('userData'), 'ota-dist');
 const OTA_META_FILE = path.join(app.getPath('userData'), 'ota-meta.json');
 const VAULT_FILE = path.join(app.getPath('userData'), 'streambridge-vault.json');
 
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+
 let mainWindow = null;
 let serverProcess = null;
 let activeServerUrl = 'http://127.0.0.1:3000';

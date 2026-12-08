@@ -1937,6 +1937,19 @@ export async function pushPlaylistToServer(params: {
 
 const verifiedProxyConnections = new Set<string>();
 
+export function isProxyConnectionVerified(track: Track): boolean {
+  if (track.isOffline || !track.streamUrl || !track.streamUrl.startsWith('/api/proxy/stream?')) {
+    return true;
+  }
+  try {
+    const q = new URLSearchParams(track.streamUrl.split('?')[1] || '');
+    const connId = q.get('conn') || '';
+    return Boolean(connId && verifiedProxyConnections.has(connId));
+  } catch {
+    return false;
+  }
+}
+
 export function invalidateProxyConnection(streamUrl?: string): void {
   if (!streamUrl || !streamUrl.startsWith('/api/proxy/stream?')) return;
   try {

@@ -252,11 +252,17 @@ public class MainActivity extends BridgeActivity {
     registerPlugin(MediaVolumePlugin.class);
     super.onCreate(savedInstanceState);
 
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && getBridge() != null && getBridge().getWebView() != null) {
+    if (getBridge() != null && getBridge().getWebView() != null) {
       final WebView webView = getBridge().getWebView();
       try {
-        webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
+        webView.getSettings().setMediaPlaybackRequiresUserGesture(false);
       } catch (Exception ignored) {
+      }
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        try {
+          webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
+        } catch (Exception ignored) {
+        }
       }
       getBridge().setWebViewClient(new BridgeWebViewClient(getBridge()) {
         @Override
