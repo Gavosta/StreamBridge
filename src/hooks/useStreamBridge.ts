@@ -1694,7 +1694,7 @@ export function useStreamBridge() {
   );
 
   const startPlaybackWithProxyCheck = useCallback(
-    (activeTrack: Track, startTimeSec = 0) => {
+    (activeTrack: Track, startTimeSec = 0, fromExternalControl = false) => {
       const needsProxyPrecheck =
         !activeTrack.isOffline &&
         Boolean(activeTrack.streamUrl) &&
@@ -1707,20 +1707,33 @@ export function useStreamBridge() {
         setIsBuffering(true);
         void ensureProxyConnection(activeTrack, stateRef.current.servers).finally(() => {
           if (stateRef.current.currentTrackId === activeTrack.id) {
-            void audioEngine.loadAndPlay(activeTrack, true, startTimeSec);
+            void audioEngine.loadAndPlay(activeTrack, true, startTimeSec, fromExternalControl);
           }
         });
       } else {
-        audioEngine.primeForUserGesture();
-        void audioEngine.loadAndPlay(activeTrack, true, startTimeSec);
+        if (fromExternalControl) {
+          audioEngine.prepareForAsyncPlayback();
+        } else {
+          audioEngine.primeForUserGesture();
+        }
+        void audioEngine.loadAndPlay(activeTrack, true, startTimeSec, fromExternalControl);
       }
     },
     []
   );
 
   const playTrackInternal = useCallback(
-    (track: Track, pushToHistory = true, startTimeSec = 0) => {
-      audioEngine.primeForUserGesture();
+    (
+      track: Track,
+      pushToHistory = true,
+      startTimeSec = 0,
+      fromExternalControl = false
+    ) => {
+      if (fromExternalControl) {
+        audioEngine.prepareForAsyncPlayback();
+      } else {
+        audioEngine.primeForUserGesture();
+      }
       const prevId = stateRef.current.currentTrackId;
       if (pushToHistory && prevId && prevId !== track.id) {
         setHistoryIds((prev) => {
@@ -1755,7 +1768,7 @@ export function useStreamBridge() {
         currentTime: resumeAt,
       });
 
-      startPlaybackWithProxyCheck(activeTrack, resumeAt);
+      startPlaybackWithProxyCheck(activeTrack, resumeAt, fromExternalControl);
       void prewarmTrackArtwork(activeTrack);
 
       const allTracks = stateRef.current.tracks;
@@ -2101,8 +2114,12 @@ export function useStreamBridge() {
   );
 
   const resumeOrLoadTrack = useCallback(
-    (track: Track, overrideTimeSec?: number) => {
-      audioEngine.primeForUserGesture();
+    (track: Track, overrideTimeSec?: number, fromExternalControl = false) => {
+      if (fromExternalControl) {
+        audioEngine.prepareForAsyncPlayback();
+      } else {
+        audioEngine.primeForUserGesture();
+      }
       if (track.needsRelink && !track.isOffline && track.sourceType !== 'local') {
         pushToast(`Réimportez "${track.title}" depuis votre appareil pour lire.`, 'error');
         return;
@@ -2130,7 +2147,7 @@ export function useStreamBridge() {
           ? overrideTimeSec
           : Math.max(currentTimeRef.current || 0, audioEngine.getResumePositionSec());
       const resumeAt = track.isLive ? 0 : Math.max(0, rawResume);
-      playTrackInternal(track, false, resumeAt);
+      playTrackInternal(track, false, resumeAt, fromExternalControl);
     },
     [persistPlaybackContext, playTrackInternal, pushToast]
   );
@@ -3946,25 +3963,46 @@ export function useStreamBridge() {
   useEffect(() => {
     return registerMediaControlHandlers({
       onPlay: () => {
+        audioEngine.prepareForAsyncPlayback();
         const currId = stateRef.current.currentTrackId;
         const curr = currId
           ? stateRef.current.tracks.find((t) => t.id === currId) ?? null
-          : null;
-        if (curr && audioEngine.isStartingPlayback(curr.id)) {
+          : stateRef.current.tracks.find((t) => !t.needsRelink || t.isOffline) ?? null;
+        if (!curr) {
+          void mediaControlRef.current.togglePlayPause();
           return;
         }
-        if (curr && audioEngine.hasLoadedTrack(curr.id)) {
-          if (!audioEngine.isPaused()) return;
-          void audioEngine.playIfPaused().then((ok) => {
+        if (audioEngine.isStartingPlayback(curr.id)) {
+          return;
+        }
+        lastPlayInitiatedRef.current = { trackId: curr.id, at: Date.now() };
+        if (audioEngine.hasLoadedTrack(curr.id)) {
+          if (!audioEngine.isPaused()) {
+            isPlayingRef.current = true;
+            setIsPlaying(true);
+            isBufferingRef.current = false;
+            setIsBuffering(false);
+            return;
+          }
+          isBufferingRef.current = true;
+          setIsBuffering(true);
+          void audioEngine.playIfPaused(true).then((ok) => {
             if (!ok && !audioEngine.isStartingPlayback(curr.id)) {
               mediaControlRef.current.resumeOrLoadTrack(
                 curr,
-                Math.max(currentTimeRef.current || 0, audioEngine.getResumePositionSec())
+                Math.max(currentTimeRef.current || 0, audioEngine.getResumePositionSec()),
+                true
               );
             }
           });
         } else {
-          void mediaControlRef.current.togglePlayPause();
+          mediaControlRef.current.resumeOrLoadTrack(
+            curr,
+            stateRef.current.currentTrackId === curr.id
+              ? Math.max(currentTimeRef.current || 0, audioEngine.getResumePositionSec())
+              : 0,
+            true
+          );
         }
       },
       onPause: () => {

@@ -52,6 +52,9 @@ let lastNativePositionSyncAt = 0;
 let lastNativeTrackId = '';
 let lastNativePlaying = false;
 let lastNativeBuffering = false;
+let lastWebMetadataKey = '';
+let lastWebPlaybackState: 'none' | 'paused' | 'playing' = 'none';
+let lastWebPositionSyncAt = 0;
 
 export function syncBackgroundMediaState(params: {
   track: Track | null;
@@ -70,21 +73,35 @@ export function syncBackgroundMediaState(params: {
   const safePosition =
     Number.isFinite(currentTime) && currentTime >= 0 ? currentTime : 0;
 
-  // 1. Web / Chromium / iOS MediaSession API
-  if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+  const plugin = getNativeMediaPlugin();
+
+  // 1. Web / Chromium / Electron / iOS MediaSession API
+  // When native Android MediaPlaybackService owns the system MediaSession, avoid publishing a competing
+  // WebView MediaMetadata/playbackState so Bluetooth AVRCP commands always route to StreamBridge.
+  if (!plugin?.updateMediaPlayback && typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
     try {
       const ms = navigator.mediaSession;
       if (!track) {
-        ms.metadata = null;
-        ms.playbackState = 'none';
+        if (lastWebMetadataKey) {
+          ms.metadata = null;
+          lastWebMetadataKey = '';
+        }
+        if (lastWebPlaybackState !== 'none') {
+          ms.playbackState = 'none';
+          lastWebPlaybackState = 'none';
+        }
       } else {
-        if (typeof MediaMetadata !== 'undefined') {
-          const artwork: MediaImage[] = [];
-          if (track.artworkUrl && !track.artworkUrl.startsWith('blob:')) {
-            artwork.push({ src: track.artworkUrl, sizes: '512x512' });
-          } else {
-            artwork.push({ src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png' });
-          }
+        const artworkUrl =
+          track.artworkUrl && !track.artworkUrl.startsWith('blob:')
+            ? track.artworkUrl
+            : '/pwa-512x512.png';
+        const metaKey = `${track.id}|${track.title || ''}|${track.artist || ''}|${track.album || ''}|${artworkUrl}`;
+        if (typeof MediaMetadata !== 'undefined' && metaKey !== lastWebMetadataKey) {
+          lastWebMetadataKey = metaKey;
+          const artwork: MediaImage[] =
+            artworkUrl === '/pwa-512x512.png'
+              ? [{ src: artworkUrl, sizes: '512x512', type: 'image/png' }]
+              : [{ src: artworkUrl, sizes: '512x512' }];
           ms.metadata = new MediaMetadata({
             title: track.title || 'StreamBridge',
             artist: track.artist || 'StreamBridge',
@@ -92,20 +109,36 @@ export function syncBackgroundMediaState(params: {
             artwork,
           });
         }
-        ms.playbackState = isPlaying || isBuffering ? 'playing' : 'paused';
+        const nextPlaybackState = isPlaying || isBuffering ? 'playing' : 'paused';
+        const playbackStateChanged = nextPlaybackState !== lastWebPlaybackState;
+        if (playbackStateChanged) {
+          ms.playbackState = nextPlaybackState;
+          lastWebPlaybackState = nextPlaybackState;
+        }
+        const now = Date.now();
         if (
           typeof ms.setPositionState === 'function' &&
           !track.isLive &&
-          safeDuration > 0
+          safeDuration > 0 &&
+          (playbackStateChanged || now - lastWebPositionSyncAt >= 1500)
         ) {
+          lastWebPositionSyncAt = now;
           try {
             ms.setPositionState({
               duration: safeDuration,
-              playbackRate: 1,
+              playbackRate: isPlaying ? 1 : 0,
               position: Math.min(safeDuration, safePosition),
             });
           } catch {
-            // Some WebViews throw if duration/position mismatch slightly
+            try {
+              ms.setPositionState({
+                duration: safeDuration,
+                playbackRate: 1,
+                position: Math.min(safeDuration, safePosition),
+              });
+            } catch {
+              // Ignore unsupported MediaSession setPositionState errors
+            }
           }
         }
       }
@@ -115,7 +148,6 @@ export function syncBackgroundMediaState(params: {
   }
 
   // 2. Android Native Foreground MediaPlaybackService
-  const plugin = getNativeMediaPlugin();
   if (!plugin?.updateMediaPlayback) return;
 
   if (!track) {

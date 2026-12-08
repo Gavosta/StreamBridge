@@ -108,6 +108,9 @@ public class MediaVolumePlugin extends Plugin {
           } catch (Exception ignored) {
           }
           notifyListeners("mediaControl", payload);
+          if ("play".equals(action) || "next".equals(action) || "previous".equals(action)) {
+            keepWebViewAwakeInBackground(true);
+          }
         });
       } else {
         notifyListeners("mediaControl", payload);

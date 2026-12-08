@@ -10,6 +10,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
@@ -20,6 +22,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.view.KeyEvent;
 import java.util.concurrent.atomic.AtomicReference;
 
 public class MediaPlaybackService extends Service {
@@ -62,18 +65,51 @@ public class MediaPlaybackService extends Service {
   private static long pendingSeekPositionMs = -1L;
 
   private MediaSession mediaSession;
+  private AudioManager audioManager;
+  private AudioFocusRequest audioFocusRequest;
+  private volatile boolean hasAudioFocus = false;
+  private volatile boolean pausedByTransientFocusLoss = false;
   private volatile boolean foregroundStarted = false;
   private PowerManager.WakeLock wakeLock;
   private WifiManager.WifiLock wifiLock;
   private final Handler mainHandler = new Handler(Looper.getMainLooper());
   private final Runnable releaseLocksRunnable = this::releaseLocks;
 
+  private final AudioManager.OnAudioFocusChangeListener audioFocusChangeListener = focusChange -> {
+    switch (focusChange) {
+      case AudioManager.AUDIOFOCUS_GAIN:
+        hasAudioFocus = true;
+        if (pausedByTransientFocusLoss) {
+          pausedByTransientFocusLoss = false;
+          mainHandler.post(this::handleExternalPlayRequest);
+        }
+        break;
+      case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT:
+      case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK:
+        if (playingNow || bufferingNow) {
+          pausedByTransientFocusLoss = true;
+          mainHandler.post(this::handleExternalPauseRequest);
+        }
+        break;
+      case AudioManager.AUDIOFOCUS_LOSS:
+        hasAudioFocus = false;
+        pausedByTransientFocusLoss = false;
+        if (playingNow || bufferingNow) {
+          mainHandler.post(this::handleExternalPauseRequest);
+        }
+        break;
+      default:
+        break;
+    }
+  };
+
   private final BroadcastReceiver becomingNoisyReceiver = new BroadcastReceiver() {
     @Override
     public void onReceive(Context context, Intent intent) {
       if (intent != null && AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())) {
-        if (playingNow) {
-          dispatchControl("pause", -1L);
+        if (playingNow || bufferingNow) {
+          pausedByTransientFocusLoss = false;
+          mainHandler.post(() -> handleExternalPauseRequest());
         }
       }
     }
@@ -333,49 +369,178 @@ public class MediaPlaybackService extends Service {
     return builder.build();
   }
 
+  @SuppressWarnings("deprecation")
+  private void requestAudioFocus() {
+    if (audioManager == null) {
+      audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+    }
+    if (audioManager == null || hasAudioFocus) return;
+    try {
+      int result;
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        if (audioFocusRequest == null) {
+          AudioAttributes attrs = new AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+            .build();
+          audioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(attrs)
+            .setWillPauseWhenDucked(false)
+            .setAcceptsDelayedFocusGain(true)
+            .setOnAudioFocusChangeListener(audioFocusChangeListener, mainHandler)
+            .build();
+        }
+        result = audioManager.requestAudioFocus(audioFocusRequest);
+      } else {
+        result = audioManager.requestAudioFocus(
+          audioFocusChangeListener,
+          AudioManager.STREAM_MUSIC,
+          AudioManager.AUDIOFOCUS_GAIN
+        );
+      }
+      hasAudioFocus = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+    } catch (Exception ignored) {
+    }
+  }
+
+  @SuppressWarnings("deprecation")
+  private void abandonAudioFocus() {
+    hasAudioFocus = false;
+    pausedByTransientFocusLoss = false;
+    if (audioManager == null) return;
+    try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && audioFocusRequest != null) {
+        audioManager.abandonAudioFocusRequest(audioFocusRequest);
+      } else {
+        audioManager.abandonAudioFocus(audioFocusChangeListener);
+      }
+    } catch (Exception ignored) {
+    }
+  }
+
+  private void handleExternalPlayRequest() {
+    pausedByTransientFocusLoss = false;
+    acquireLocks();
+    requestAudioFocus();
+    if (!playingNow && !bufferingNow) {
+      bufferingNow = true;
+      sessionActive = true;
+      applyStateAndNotification(
+        false,
+        true,
+        lastTitle,
+        lastArtist,
+        lastAlbum,
+        lastDurationMs,
+        lastPositionMs
+      );
+    }
+    dispatchControl("play", -1L);
+  }
+
+  private void handleExternalPauseRequest() {
+    if (playingNow || bufferingNow) {
+      playingNow = false;
+      bufferingNow = false;
+      sessionActive = true;
+      applyStateAndNotification(
+        false,
+        false,
+        lastTitle,
+        lastArtist,
+        lastAlbum,
+        lastDurationMs,
+        lastPositionMs
+      );
+    }
+    dispatchControl("pause", -1L);
+  }
+
+  @SuppressWarnings("deprecation")
   private void initMediaSession() {
     if (mediaSession != null) return;
     mediaSession = new MediaSession(this, "StreamBridgeMediaSession");
+    mediaSession.setFlags(
+      MediaSession.FLAG_HANDLES_MEDIA_BUTTONS | MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS
+    );
     mediaSession.setCallback(new MediaSession.Callback() {
       @Override
+      @SuppressWarnings("deprecation")
+      public boolean onMediaButtonEvent(Intent mediaButtonIntent) {
+        if (
+          mediaButtonIntent != null &&
+          Intent.ACTION_MEDIA_BUTTON.equals(mediaButtonIntent.getAction())
+        ) {
+          KeyEvent ke = Build.VERSION.SDK_INT >= 33
+            ? mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent.class)
+            : mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
+          if (ke != null && ke.getAction() == KeyEvent.ACTION_DOWN) {
+            int code = ke.getKeyCode();
+            if (code == KeyEvent.KEYCODE_MEDIA_PLAY) {
+              handleExternalPlayRequest();
+              return true;
+            }
+            if (code == KeyEvent.KEYCODE_MEDIA_PAUSE || code == KeyEvent.KEYCODE_MEDIA_STOP) {
+              pausedByTransientFocusLoss = false;
+              handleExternalPauseRequest();
+              return true;
+            }
+            if (code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || code == KeyEvent.KEYCODE_HEADSETHOOK) {
+              if (playingNow || bufferingNow) {
+                pausedByTransientFocusLoss = false;
+                handleExternalPauseRequest();
+              } else {
+                handleExternalPlayRequest();
+              }
+              return true;
+            }
+            if (code == KeyEvent.KEYCODE_MEDIA_NEXT) {
+              acquireLocks();
+              requestAudioFocus();
+              dispatchControl("next", -1L);
+              return true;
+            }
+            if (code == KeyEvent.KEYCODE_MEDIA_PREVIOUS) {
+              acquireLocks();
+              requestAudioFocus();
+              dispatchControl("previous", -1L);
+              return true;
+            }
+          }
+        }
+        return super.onMediaButtonEvent(mediaButtonIntent);
+      }
+
+      @Override
       public void onPlay() {
-        acquireLocks();
-        dispatchControl("play", -1L);
+        handleExternalPlayRequest();
       }
 
       @Override
       public void onPause() {
-        dispatchControl("pause", -1L);
+        pausedByTransientFocusLoss = false;
+        handleExternalPauseRequest();
       }
 
       @Override
       public void onSkipToNext() {
         acquireLocks();
+        requestAudioFocus();
         dispatchControl("next", -1L);
       }
 
       @Override
       public void onSkipToPrevious() {
         acquireLocks();
+        requestAudioFocus();
         dispatchControl("previous", -1L);
       }
 
       @Override
       public void onStop() {
         // Keep session active & paused so external Bluetooth / Android Auto devices can resume seamlessly later
-        playingNow = false;
-        bufferingNow = false;
-        sessionActive = true;
-        applyStateAndNotification(
-          false,
-          false,
-          lastTitle,
-          lastArtist,
-          lastAlbum,
-          lastDurationMs,
-          lastPositionMs
-        );
-        dispatchControl("pause", -1L);
+        pausedByTransientFocusLoss = false;
+        handleExternalPauseRequest();
       }
 
       @Override
@@ -383,7 +548,7 @@ public class MediaPlaybackService extends Service {
         acquireLocks();
         dispatchControl("seekTo", Math.max(0L, pos));
       }
-    });
+    }, mainHandler);
     mediaSession.setActive(true);
   }
 
@@ -511,7 +676,9 @@ public class MediaPlaybackService extends Service {
     long positionMs
   ) {
     if (isPlaying || isBuffering) {
+      pausedByTransientFocusLoss = false;
       acquireLocks();
+      requestAudioFocus();
     } else {
       scheduleLockReleaseIfPaused();
     }
@@ -534,6 +701,7 @@ public class MediaPlaybackService extends Service {
     playingNow = false;
     bufferingNow = false;
     foregroundStarted = false;
+    abandonAudioFocus();
     releaseLocks();
     if (mediaSession != null) {
       try {
@@ -560,6 +728,7 @@ public class MediaPlaybackService extends Service {
   public void onCreate() {
     super.onCreate();
     instanceRef.set(this);
+    audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
     ensureChannel(this);
     initMediaSession();
     try {
@@ -592,17 +761,19 @@ public class MediaPlaybackService extends Service {
         );
       }
       if (ACTION_TOGGLE.equals(action)) {
-        if (playingNow) {
-          dispatchControl("pause", -1L);
+        if (playingNow || bufferingNow) {
+          pausedByTransientFocusLoss = false;
+          handleExternalPauseRequest();
         } else {
-          acquireLocks();
-          dispatchControl("play", -1L);
+          handleExternalPlayRequest();
         }
       } else if (ACTION_NEXT.equals(action)) {
         acquireLocks();
+        requestAudioFocus();
         dispatchControl("next", -1L);
       } else {
         acquireLocks();
+        requestAudioFocus();
         dispatchControl("previous", -1L);
       }
       return START_STICKY;
@@ -627,7 +798,9 @@ public class MediaPlaybackService extends Service {
     }
 
     if (playingNow || bufferingNow) {
+      pausedByTransientFocusLoss = false;
       acquireLocks();
+      requestAudioFocus();
     } else {
       scheduleLockReleaseIfPaused();
     }
@@ -680,6 +853,7 @@ public class MediaPlaybackService extends Service {
       }
       noisyReceiverRegistered = false;
     }
+    abandonAudioFocus();
     releaseLocks();
     if (mediaSession != null) {
       try {
