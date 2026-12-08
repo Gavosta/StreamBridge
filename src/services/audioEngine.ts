@@ -51,6 +51,7 @@ class StreamBridgeAudioEngine {
   private lastPausedAt = 0;
   private lastResumeAt = 0;
   private triedResumeReload = false;
+  private audioDeviceChangedWhilePaused = false;
   private endWatchdogTimer: ReturnType<typeof setInterval> | null = null;
   private audioCtxFallbackTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -90,6 +91,9 @@ class StreamBridgeAudioEngine {
     if (existingSrc && existingSrc !== SILENT_UNLOCK_WAV && this.loadedSourceTrackId) {
       return;
     }
+    if (existingSrc === SILENT_UNLOCK_WAV) {
+      return;
+    }
 
     const wasTransitioning = this.transitioning;
     this.transitioning = true;
@@ -100,25 +104,14 @@ class StreamBridgeAudioEngine {
       if (p && typeof p.then === 'function') {
         void p
           .then(() => {
-            if (el.getAttribute('src') === SILENT_UNLOCK_WAV && el !== this.activeElement) {
-              const t = this.transitioning;
-              this.transitioning = true;
-              try {
-                el.pause();
-                el.removeAttribute('src');
-                el.load();
-              } finally {
-                this.transitioning = t;
-              }
-            } else if (
+            if (
               el.getAttribute('src') === SILENT_UNLOCK_WAV &&
-              el === this.activeElement &&
-              !this.loadedSourceTrackId
+              (el !== this.activeElement || !this.loadedSourceTrackId)
             ) {
               const t = this.transitioning;
               this.transitioning = true;
               try {
-                el.pause();
+                if (!el.paused) el.pause();
                 el.removeAttribute('src');
                 el.load();
               } finally {
@@ -127,8 +120,8 @@ class StreamBridgeAudioEngine {
             }
           })
           .catch(() => {
-            this.unlockedElements.delete(el);
             if (el.getAttribute('src') === SILENT_UNLOCK_WAV) {
+              this.unlockedElements.delete(el);
               const t = this.transitioning;
               this.transitioning = true;
               try {
@@ -164,9 +157,9 @@ class StreamBridgeAudioEngine {
 
   public prepareForAsyncPlayback() {
     this.primeForUserGesture();
-    const allowActiveUnlock = !this.loadedSourceTrackId;
-    this.unlockElementSync(this.corsAudio, allowActiveUnlock);
-    this.unlockElementSync(this.fallbackAudio, allowActiveUnlock);
+    const idleEl =
+      this.activeElement === this.corsAudio ? this.fallbackAudio : this.corsAudio;
+    this.unlockElementSync(idleEl, false);
   }
 
   public hasLoadedTrack(trackId?: string): boolean {
@@ -273,6 +266,9 @@ class StreamBridgeAudioEngine {
     if (typeof navigator !== 'undefined' && navigator.mediaDevices?.addEventListener) {
       try {
         navigator.mediaDevices.addEventListener('devicechange', () => {
+          if (this.activeElement.paused) {
+            this.audioDeviceChangedWhilePaused = true;
+          }
           if (
             !this.userPaused &&
             this.currentTrack &&
@@ -598,7 +594,7 @@ class StreamBridgeAudioEngine {
       if (resumePos > 0) this.pendingSeekSec = resumePos;
       this.triedFallbackForCurrent = true;
       void this.switchToFallbackAndPlay(expectedLoadId, preResolvedUrl);
-    }, 320);
+    }, 850);
   }
 
   private async switchToFallbackAndPlay(expectedLoadId?: number, preResolvedUrl?: string) {
@@ -772,8 +768,10 @@ class StreamBridgeAudioEngine {
     let url = this.resolvePlayableUrlSync(track);
     if (autoPlay) {
       if (url === null) {
-        // Unlock both elements synchronously before yielding for async IndexedDB lookup
         this.prepareForAsyncPlayback();
+        if (!this.loadedSourceTrackId) {
+          this.unlockElementSync(this.activeElement, true);
+        }
       } else {
         this.primeForUserGesture();
       }
@@ -892,6 +890,9 @@ class StreamBridgeAudioEngine {
       return false;
     }
 
+    const deviceChangedWhilePaused = this.audioDeviceChangedWhilePaused;
+    this.audioDeviceChangedWhilePaused = false;
+
     const expectedLoadId = this.loadId;
     const targetEl = this.activeElement;
     this.clearAudioCtxFallbackTimer();
@@ -904,7 +905,7 @@ class StreamBridgeAudioEngine {
 
     if (targetEl === this.corsAudio && this.audioCtx && this.audioCtx.state !== 'running') {
       void this.audioCtx.resume().catch(() => {});
-      if (fromExternalControl) {
+      if (fromExternalControl || deviceChangedWhilePaused) {
         const syncUrl = this.resolvePlayableUrlSync(track);
         if (syncUrl) {
           const resumePos = this.getResumePositionSec();

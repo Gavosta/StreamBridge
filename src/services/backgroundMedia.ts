@@ -54,6 +54,7 @@ let lastNativePlaying = false;
 let lastNativeBuffering = false;
 let lastWebMetadataKey = '';
 let lastWebPlaybackState: 'none' | 'paused' | 'playing' = 'none';
+let lastWebIsPlaying = false;
 let lastWebPositionSyncAt = 0;
 
 export function syncBackgroundMediaState(params: {
@@ -90,6 +91,7 @@ export function syncBackgroundMediaState(params: {
           ms.playbackState = 'none';
           lastWebPlaybackState = 'none';
         }
+        lastWebIsPlaying = false;
       } else {
         const artworkUrl =
           track.artworkUrl && !track.artworkUrl.startsWith('blob:')
@@ -111,30 +113,32 @@ export function syncBackgroundMediaState(params: {
         }
         const nextPlaybackState = isPlaying || isBuffering ? 'playing' : 'paused';
         const playbackStateChanged = nextPlaybackState !== lastWebPlaybackState;
+        const playingFlagChanged = isPlaying !== lastWebIsPlaying;
         if (playbackStateChanged) {
           ms.playbackState = nextPlaybackState;
           lastWebPlaybackState = nextPlaybackState;
         }
+        lastWebIsPlaying = isPlaying;
         const now = Date.now();
         if (
           typeof ms.setPositionState === 'function' &&
           !track.isLive &&
           safeDuration > 0 &&
-          (playbackStateChanged || now - lastWebPositionSyncAt >= 1500)
+          (playbackStateChanged || playingFlagChanged || now - lastWebPositionSyncAt >= 1500)
         ) {
           lastWebPositionSyncAt = now;
           try {
             ms.setPositionState({
               duration: safeDuration,
               playbackRate: isPlaying ? 1 : 0,
-              position: Math.min(safeDuration, safePosition),
+              position: Math.max(0, Math.min(safeDuration, safePosition)),
             });
           } catch {
             try {
               ms.setPositionState({
                 duration: safeDuration,
                 playbackRate: 1,
-                position: Math.min(safeDuration, safePosition),
+                position: Math.max(0, Math.min(safeDuration, safePosition)),
               });
             } catch {
               // Ignore unsupported MediaSession setPositionState errors
