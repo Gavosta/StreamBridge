@@ -10,8 +10,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
-import android.media.AudioAttributes;
-import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
@@ -66,8 +64,6 @@ public class MediaPlaybackService extends Service {
   private static long pendingSeekPositionMs = -1L;
 
   private MediaSession mediaSession;
-  private AudioManager audioManager;
-  private AudioFocusRequest audioFocusRequest;
   private volatile boolean foregroundStarted = false;
   private PowerManager.WakeLock wakeLock;
   private WifiManager.WifiLock wifiLock;
@@ -353,51 +349,8 @@ public class MediaPlaybackService extends Service {
     return builder.build();
   }
 
-  @SuppressWarnings("deprecation")
-  private void requestPlaybackAudioFocus() {
-    try {
-      if (audioManager == null) {
-        audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
-      }
-      if (audioManager == null) return;
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        if (audioFocusRequest == null) {
-          AudioAttributes attrs = new AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_MEDIA)
-            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-            .build();
-          audioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-            .setAudioAttributes(attrs)
-            .setAcceptsDelayedFocusGain(false)
-            .setWillPauseWhenDucked(false)
-            .build();
-        }
-        audioManager.requestAudioFocus(audioFocusRequest);
-      } else {
-        audioManager.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
-      }
-    } catch (Exception ignored) {
-    }
-  }
-
-  @SuppressWarnings("deprecation")
-  private void abandonPlaybackAudioFocus() {
-    try {
-      if (audioManager == null) return;
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        if (audioFocusRequest != null) {
-          audioManager.abandonAudioFocusRequest(audioFocusRequest);
-        }
-      } else {
-        audioManager.abandonAudioFocus(null);
-      }
-    } catch (Exception ignored) {
-    }
-  }
-
   private void handleExternalPlayRequest() {
     acquireLocks();
-    requestPlaybackAudioFocus();
     if (!playingNow && !bufferingNow) {
       bufferingNow = true;
       sessionActive = true;
@@ -473,12 +426,10 @@ public class MediaPlaybackService extends Service {
     }
     if (code == KeyEvent.KEYCODE_MEDIA_NEXT) {
       acquireLocks();
-      requestPlaybackAudioFocus();
       dispatchControl("next", -1L);
       return true;
     }
     acquireLocks();
-    requestPlaybackAudioFocus();
     dispatchControl("previous", -1L);
     return true;
   }
@@ -534,14 +485,12 @@ public class MediaPlaybackService extends Service {
       @Override
       public void onSkipToNext() {
         acquireLocks();
-        requestPlaybackAudioFocus();
         dispatchControl("next", -1L);
       }
 
       @Override
       public void onSkipToPrevious() {
         acquireLocks();
-        requestPlaybackAudioFocus();
         dispatchControl("previous", -1L);
       }
 
@@ -688,7 +637,6 @@ public class MediaPlaybackService extends Service {
     }
     if (isPlaying || isBuffering) {
       acquireLocks();
-      requestPlaybackAudioFocus();
     } else {
       scheduleLockReleaseIfPaused();
     }
@@ -713,7 +661,6 @@ public class MediaPlaybackService extends Service {
     foregroundStarted = false;
     mainHandler.removeCallbacks(bufferingTimeoutRunnable);
     releaseLocks();
-    abandonPlaybackAudioFocus();
     if (mediaSession != null) {
       try {
         mediaSession.setActive(false);
@@ -795,11 +742,9 @@ public class MediaPlaybackService extends Service {
         }
       } else if (ACTION_NEXT.equals(action)) {
         acquireLocks();
-        requestPlaybackAudioFocus();
         dispatchControl("next", -1L);
       } else {
         acquireLocks();
-        requestPlaybackAudioFocus();
         dispatchControl("previous", -1L);
       }
       return START_STICKY;
@@ -829,7 +774,6 @@ public class MediaPlaybackService extends Service {
 
     if (playingNow || bufferingNow) {
       acquireLocks();
-      requestPlaybackAudioFocus();
     } else {
       scheduleLockReleaseIfPaused();
     }
@@ -884,7 +828,6 @@ public class MediaPlaybackService extends Service {
       noisyReceiverRegistered = false;
     }
     releaseLocks();
-    abandonPlaybackAudioFocus();
     if (mediaSession != null) {
       try {
         mediaSession.setActive(false);

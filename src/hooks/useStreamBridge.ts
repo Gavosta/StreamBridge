@@ -1762,7 +1762,7 @@ export function useStreamBridge() {
       );
       syncBackgroundMediaState({
         track: activeTrack,
-        isPlaying: true,
+        isPlaying: isPlayingRef.current,
         isBuffering: true,
         duration: activeTrack.duration || 0,
         currentTime: resumeAt,

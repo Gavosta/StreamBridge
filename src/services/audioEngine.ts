@@ -604,7 +604,7 @@ class StreamBridgeAudioEngine {
   private scheduleAudioCtxFallbackCheck(
     expectedLoadId: number,
     preResolvedUrl?: string,
-    delayMs = 850
+    delayMs = 1200
   ) {
     this.clearAudioCtxFallbackTimer();
     if (!this.audioCtx || this.audioCtx.state === 'running') return;
@@ -620,10 +620,40 @@ class StreamBridgeAudioEngine {
         return;
       }
       if (this.triedFallbackForCurrent) return;
-      const resumePos = this.getResumePositionSec();
-      if (resumePos > 0) this.pendingSeekSec = resumePos;
-      this.triedFallbackForCurrent = true;
-      void this.switchToFallbackAndPlay(expectedLoadId, preResolvedUrl);
+      void this.audioCtx
+        .resume()
+        .then(() => {
+          if (
+            expectedLoadId !== this.loadId ||
+            this.userPaused ||
+            this.activeElement !== this.corsAudio ||
+            !this.audioCtx ||
+            this.audioCtx.state === 'running' ||
+            this.triedFallbackForCurrent
+          ) {
+            return;
+          }
+          const resumePos = this.getResumePositionSec();
+          if (resumePos > 0) this.pendingSeekSec = resumePos;
+          this.triedFallbackForCurrent = true;
+          void this.switchToFallbackAndPlay(expectedLoadId, preResolvedUrl);
+        })
+        .catch(() => {
+          if (
+            expectedLoadId !== this.loadId ||
+            this.userPaused ||
+            this.activeElement !== this.corsAudio ||
+            !this.audioCtx ||
+            this.audioCtx.state === 'running' ||
+            this.triedFallbackForCurrent
+          ) {
+            return;
+          }
+          const resumePos = this.getResumePositionSec();
+          if (resumePos > 0) this.pendingSeekSec = resumePos;
+          this.triedFallbackForCurrent = true;
+          void this.switchToFallbackAndPlay(expectedLoadId, preResolvedUrl);
+        });
     }, delayMs);
   }
 
@@ -683,13 +713,17 @@ class StreamBridgeAudioEngine {
         return true;
       }
       return targetLoadId === this.loadId && !this.fallbackAudio.paused;
-    } catch {
+    } catch (err) {
       if (
         targetLoadId !== this.loadId ||
         this.activeElement !== this.fallbackAudio ||
         this.userPaused
       ) {
         return false;
+      }
+      const isAbort = err instanceof DOMException && err.name === 'AbortError';
+      if (isAbort && !this.fallbackAudio.paused) {
+        return true;
       }
       if (
         this.externalControlActive &&

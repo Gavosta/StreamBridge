@@ -130,7 +130,7 @@ export function syncBackgroundMediaState(params: {
           try {
             ms.setPositionState({
               duration: safeDuration,
-              playbackRate: isPlaying ? 1 : 0,
+              playbackRate: isPlaying || isBuffering ? 1 : 0,
               position: Math.max(0, Math.min(safeDuration, safePosition)),
             });
           } catch {
