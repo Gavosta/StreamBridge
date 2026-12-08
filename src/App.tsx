@@ -115,6 +115,7 @@ export function App() {
 
       const p = playerRef.current;
       if (e.code === 'Space') {
+        if (e.repeat) return;
         e.preventDefault();
         void p.togglePlayPause();
       } else if (e.code === 'KeyM' && !e.ctrlKey && !e.metaKey && !e.altKey) {

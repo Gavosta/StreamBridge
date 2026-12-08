@@ -1695,7 +1695,6 @@ export function useStreamBridge() {
 
   const startPlaybackWithProxyCheck = useCallback(
     (activeTrack: Track, startTimeSec = 0) => {
-      audioEngine.primeForUserGesture();
       const needsProxyPrecheck =
         !activeTrack.isOffline &&
         Boolean(activeTrack.streamUrl) &&
@@ -1703,6 +1702,7 @@ export function useStreamBridge() {
         !isProxyConnectionVerified(activeTrack);
 
       if (needsProxyPrecheck) {
+        audioEngine.prepareForAsyncPlayback();
         isBufferingRef.current = true;
         setIsBuffering(true);
         void ensureProxyConnection(activeTrack, stateRef.current.servers).finally(() => {
@@ -1711,6 +1711,7 @@ export function useStreamBridge() {
           }
         });
       } else {
+        audioEngine.primeForUserGesture();
         void audioEngine.loadAndPlay(activeTrack, true, startTimeSec);
       }
     },
@@ -3953,6 +3954,7 @@ export function useStreamBridge() {
           return;
         }
         if (curr && audioEngine.hasLoadedTrack(curr.id)) {
+          if (!audioEngine.isPaused()) return;
           void audioEngine.playIfPaused().then((ok) => {
             if (!ok && !audioEngine.isStartingPlayback(curr.id)) {
               mediaControlRef.current.resumeOrLoadTrack(
