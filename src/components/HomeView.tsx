@@ -487,7 +487,7 @@ export const HomeView = memo(function HomeView({
             title={
               allOffline
                 ? 'Disponible hors ligne'
-                : 'Mettre toute la liste en cache (320 kbps)'
+                : 'Mettre toute la liste en cache (320 kbps · 48 kHz)'
             }
             aria-label={`Mettre ${pl.name} hors ligne`}
             className={`min-w-[34px] min-h-[34px] rounded-full flex items-center justify-center shrink-0 transition-colors ${
@@ -529,7 +529,7 @@ export const HomeView = memo(function HomeView({
           >
             <SlidersHorizontal className="w-3.5 h-3.5 text-amber-400" />
             <span className="font-mono-tabular">
-              {(preferredFormat || 'mp3').toUpperCase()} · {preferredBitrate || 320}k
+              {(preferredFormat || 'mp3').toUpperCase()} · {preferredBitrate || 320}k · 48 kHz
             </span>
           </button>
 

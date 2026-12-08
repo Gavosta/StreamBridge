@@ -2334,6 +2334,7 @@ export function useStreamBridge() {
         let resolvedGenre = tags.genre || 'Fichier local';
         let resolvedYear = tags.year || new Date().getFullYear();
         const resolvedBitrate = tags.bitrate || (meta.format === 'WAV' ? '1411 kbps' : '320 kbps');
+        const resolvedSampleRate = tags.sampleRate || 48000;
 
         const existingRelink = tracks.find(
           (t) =>
@@ -2350,7 +2351,14 @@ export function useStreamBridge() {
         let offlineSize = file.size;
         let savedOffline = false;
         try {
-          const saved = await saveOfflineBlob(trackId, file, meta.format, 320);
+          const saved = await saveOfflineBlob(
+            trackId,
+            file,
+            meta.format,
+            320,
+            true,
+            resolvedSampleRate
+          );
           offlineUrl = saved.objectUrl;
           offlineSize = saved.sizeBytes;
           savedOffline = true;
@@ -2436,6 +2444,7 @@ export function useStreamBridge() {
                     offlineSizeBytes: offlineSize,
                     duration: probedDuration || t.duration,
                     bitrate: resolvedBitrate || t.bitrate,
+                    sampleRate: resolvedSampleRate,
                     fileSize: file.size,
                     artworkUrl: cachedArtUrl || t.artworkUrl,
                     hasCachedArtwork: Boolean(cachedArtUrl) || t.hasCachedArtwork,
@@ -2458,6 +2467,7 @@ export function useStreamBridge() {
             hasCachedArtwork: Boolean(cachedArtUrl),
             format: meta.format,
             bitrate: resolvedBitrate,
+            sampleRate: resolvedSampleRate,
             fileSize: file.size,
             genre: resolvedGenre,
             year: resolvedYear,
@@ -2520,6 +2530,7 @@ export function useStreamBridge() {
                   isOffline: opts.cacheAudio ? true : t.isOffline,
                   offlineSizeBytes: opts.cacheAudio ? res.sizeBytes : t.offlineSizeBytes,
                   bitrate: opts.cacheAudio ? '320 kbps' : t.bitrate,
+                  sampleRate: opts.cacheAudio ? 48000 : t.sampleRate,
                   needsRelink: false,
                   streamUrl: t.sourceType === 'local' && res.objectUrl ? res.objectUrl : t.streamUrl,
                   artworkUrl: res.cachedArtworkUrl || t.artworkUrl,
@@ -2530,7 +2541,7 @@ export function useStreamBridge() {
               : t
           )
         );
-        pushToast(`"${track.title}" mis en cache hors ligne (320 kbps).`, 'success');
+        pushToast(`"${track.title}" mis en cache hors ligne (320 kbps · 48 kHz).`, 'success');
       } catch (err) {
         pushToast(
           err instanceof Error ? err.message : `Échec mise hors ligne de "${track.title}".`,
@@ -2682,6 +2693,7 @@ export function useStreamBridge() {
                           isOffline: needsAudio || hasAudioInDb ? true : t.isOffline,
                           offlineSizeBytes: needsAudio ? res.sizeBytes : t.offlineSizeBytes,
                           bitrate: needsAudio ? '320 kbps' : t.bitrate,
+                          sampleRate: needsAudio ? 48000 : t.sampleRate,
                           needsRelink: false,
                           hasCachedArtwork: Boolean(res.hasSavedArtwork) || t.hasCachedArtwork,
                           lyrics: res.cachedLyrics || t.lyrics,
@@ -2738,7 +2750,7 @@ export function useStreamBridge() {
         pushToast(
           skippedCount > 0
             ? `${okCount} titre(s) mis en cache (${skippedCount} déjà en cache).`
-            : `${okCount} titre(s) mis en cache hors ligne (320 kbps).`,
+            : `${okCount} titre(s) mis en cache hors ligne (320 kbps · 48 kHz).`,
           'success'
         );
       } else if (skippedCount > 0) {
@@ -3229,6 +3241,7 @@ export function useStreamBridge() {
                                 ? cached.sizeBytes
                                 : item.offlineSizeBytes,
                               bitrate: cacheOptions.cacheAudio ? '320 kbps' : item.bitrate,
+                              sampleRate: cacheOptions.cacheAudio ? 48000 : item.sampleRate,
                               hasCachedArtwork:
                                 Boolean(cached.hasSavedArtwork) || item.hasCachedArtwork,
                               lyrics: cached.cachedLyrics || item.lyrics,
@@ -3690,6 +3703,7 @@ export function useStreamBridge() {
         streamUrl: cleanUrl,
         format,
         bitrate: input.isLive ? undefined : `${preferredBitrate} kbps`,
+        sampleRate: 48000,
         genre: input.genre?.trim() || (input.isLive ? 'Radio Live' : 'Web Stream'),
         year: input.year || new Date().getFullYear(),
         isLive: input.isLive,
@@ -3728,6 +3742,7 @@ export function useStreamBridge() {
             : undefined,
         format: station.codec || 'MP3',
         bitrate: station.bitrate ? `${station.bitrate} kbps` : '320 kbps',
+        sampleRate: 48000,
         genre: station.tags ? station.tags.split(',')[0]?.trim() : 'Radio Live',
         year: new Date().getFullYear(),
         isLive: true,

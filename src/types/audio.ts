@@ -93,6 +93,7 @@ export interface Track {
   artworkUrl?: string;
   format?: string;
   bitrate?: string;
+  sampleRate?: number;
   genre?: string;
   genres?: string[];
   year?: number;

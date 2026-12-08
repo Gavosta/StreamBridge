@@ -307,6 +307,7 @@ const TrackRow = memo(function TrackRow({
               {formatSourceLabel(track.sourceType)}
               {track.format ? ` · ${track.format}` : ''}
               {track.bitrate ? ` · ${track.bitrate}` : ''}
+              {track.sampleRate ? ` · ${(track.sampleRate / 1000).toFixed(track.sampleRate % 1000 === 0 ? 0 : 1)} kHz` : ''}
               {track.offlineSizeBytes || track.fileSize
                 ? ` · ${formatFileSize(track.offlineSizeBytes || track.fileSize)}`
                 : ''}

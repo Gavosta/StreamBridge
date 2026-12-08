@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { RepeatMode, Track } from '../types/audio';
 import { formatDuration, formatSourceLabel } from '../utils/formatters';
+import { isMobilePlatform } from '../utils/platform';
 import { TrackArtwork } from './TrackArtwork';
 
 interface PlayerBarProps {
@@ -78,6 +79,7 @@ export const PlayerBar = memo(function PlayerBar({
     effectiveDuration > 0
       ? Math.min(100, Math.max(0, (currentTime / effectiveDuration) * 100))
       : 0;
+  const showVolumeControl = !isMobilePlatform();
 
   return (
     <>
@@ -338,38 +340,40 @@ export const PlayerBar = memo(function PlayerBar({
               </span>
             )}
 
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={onToggleMute}
-                aria-label={isMuted || volume === 0 ? 'Activer le son' : 'Couper le son'}
-                title={isMuted || volume === 0 ? 'Activer le son (M)' : 'Couper le son (M)'}
-                className="min-w-[34px] min-h-[34px] rounded-lg flex items-center justify-center text-zinc-400 hover:text-zinc-100 hover:bg-white/6 transition-colors"
-              >
-                {isMuted || volume === 0 ? (
-                  <VolumeX className="w-4 h-4 text-zinc-400" />
-                ) : volume < 0.5 ? (
-                  <Volume1 className="w-4 h-4" />
-                ) : (
-                  <Volume2 className="w-4 h-4" />
-                )}
-              </button>
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.02}
-                value={isMuted ? 0 : volume}
-                onChange={(e) => onVolumeChange(Number(e.target.value))}
-                aria-label="Volume"
-                style={{
-                  background: `linear-gradient(to right, #92d813 ${Math.round(
-                    (isMuted ? 0 : volume) * 100
-                  )}%, rgba(255,255,255,0.14) ${Math.round((isMuted ? 0 : volume) * 100)}%)`,
-                }}
-                className="studio-slider w-24 h-1 rounded-full"
-              />
-            </div>
+            {showVolumeControl && (
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={onToggleMute}
+                  aria-label={isMuted || volume === 0 ? 'Activer le son' : 'Couper le son'}
+                  title={isMuted || volume === 0 ? 'Activer le son (M)' : 'Couper le son (M)'}
+                  className="min-w-[34px] min-h-[34px] rounded-lg flex items-center justify-center text-zinc-400 hover:text-zinc-100 hover:bg-white/6 transition-colors"
+                >
+                  {isMuted || volume === 0 ? (
+                    <VolumeX className="w-4 h-4 text-zinc-400" />
+                  ) : volume < 0.5 ? (
+                    <Volume1 className="w-4 h-4" />
+                  ) : (
+                    <Volume2 className="w-4 h-4" />
+                  )}
+                </button>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.02}
+                  value={isMuted ? 0 : volume}
+                  onChange={(e) => onVolumeChange(Number(e.target.value))}
+                  aria-label="Volume"
+                  style={{
+                    background: `linear-gradient(to right, #92d813 ${Math.round(
+                      (isMuted ? 0 : volume) * 100
+                    )}%, rgba(255,255,255,0.14) ${Math.round((isMuted ? 0 : volume) * 100)}%)`,
+                  }}
+                  className="studio-slider w-24 h-1 rounded-full"
+                />
+              </div>
+            )}
 
             <button
               onClick={onToggleQueue}

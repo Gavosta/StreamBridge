@@ -844,7 +844,7 @@ export function App() {
                           className="px-3.5 py-2 rounded-xl bg-white/8 hover:bg-white/14 text-xs font-semibold text-white flex items-center gap-1.5 transition-colors whitespace-nowrap"
                         >
                           <Download className="w-3.5 h-3.5 text-emerald-400" />
-                          <span>Mettre hors ligne (320k)</span>
+                          <span>Mettre hors ligne (320k · 48 kHz)</span>
                         </button>
                         <button
                           onClick={() => openTransferModal('push')}

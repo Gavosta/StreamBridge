@@ -491,7 +491,12 @@ class StreamBridgeAudioEngine {
     const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
 
-    const ctx = new AudioCtx();
+    let ctx: AudioContext;
+    try {
+      ctx = new AudioCtx({ sampleRate: 48000, latencyHint: 'playback' });
+    } catch {
+      ctx = new AudioCtx();
+    }
     const source = ctx.createMediaElementSource(this.corsAudio);
     const filters = this.eqBands.map((band) => {
       const filter = ctx.createBiquadFilter();
@@ -505,18 +510,27 @@ class StreamBridgeAudioEngine {
     const gain = ctx.createGain();
     gain.gain.value = this.muted ? 0 : this.volume;
 
+    // Soft-knee output limiter prevents digital clipping when EQ bands are boosted (+6 to +12 dB)
+    const compressor = ctx.createDynamicsCompressor();
+    compressor.threshold.value = -1.5;
+    compressor.knee.value = 6;
+    compressor.ratio.value = 12;
+    compressor.attack.value = 0.002;
+    compressor.release.value = 0.12;
+
     const analyser = ctx.createAnalyser();
     analyser.fftSize = 128;
     analyser.smoothingTimeConstant = 0.82;
 
-    // Chain: source -> filters -> gain -> analyser -> destination
+    // Chain: source -> filters -> gain -> compressor -> analyser -> destination
     let prev: AudioNode = source;
     for (const f of filters) {
       prev.connect(f);
       prev = f;
     }
     prev.connect(gain);
-    gain.connect(analyser);
+    gain.connect(compressor);
+    compressor.connect(analyser);
     analyser.connect(ctx.destination);
 
     this.audioCtx = ctx;
@@ -575,7 +589,11 @@ class StreamBridgeAudioEngine {
     }
   }
 
-  private scheduleAudioCtxFallbackCheck(expectedLoadId: number, preResolvedUrl?: string) {
+  private scheduleAudioCtxFallbackCheck(
+    expectedLoadId: number,
+    preResolvedUrl?: string,
+    delayMs = 850
+  ) {
     this.clearAudioCtxFallbackTimer();
     if (!this.audioCtx || this.audioCtx.state === 'running') return;
     this.audioCtxFallbackTimer = setTimeout(() => {
@@ -594,7 +612,7 @@ class StreamBridgeAudioEngine {
       if (resumePos > 0) this.pendingSeekSec = resumePos;
       this.triedFallbackForCurrent = true;
       void this.switchToFallbackAndPlay(expectedLoadId, preResolvedUrl);
-    }, 850);
+    }, delayMs);
   }
 
   private async switchToFallbackAndPlay(expectedLoadId?: number, preResolvedUrl?: string) {
@@ -905,25 +923,8 @@ class StreamBridgeAudioEngine {
 
     if (targetEl === this.corsAudio && this.audioCtx && this.audioCtx.state !== 'running') {
       void this.audioCtx.resume().catch(() => {});
-      if (fromExternalControl || deviceChangedWhilePaused) {
-        const syncUrl = this.resolvePlayableUrlSync(track);
-        if (syncUrl) {
-          const resumePos = this.getResumePositionSec();
-          if (resumePos > 0) this.pendingSeekSec = resumePos;
-          this.triedFallbackForCurrent = true;
-          this.startPlaybackOnElement(
-            this.fallbackAudio,
-            this.corsAudio,
-            syncUrl,
-            track,
-            true,
-            expectedLoadId,
-            false
-          );
-          return true;
-        }
-      }
-      this.scheduleAudioCtxFallbackCheck(expectedLoadId);
+      const fallbackDelayMs = fromExternalControl || deviceChangedWhilePaused ? 350 : 850;
+      this.scheduleAudioCtxFallbackCheck(expectedLoadId, undefined, fallbackDelayMs);
     }
 
     try {
@@ -1150,7 +1151,11 @@ class StreamBridgeAudioEngine {
 
     if (this.activeElement === this.corsAudio && this.gainNode) {
       this.corsAudio.volume = 1;
-      this.gainNode.gain.value = effective;
+      if (this.audioCtx) {
+        this.gainNode.gain.setTargetAtTime(effective, this.audioCtx.currentTime, 0.015);
+      } else {
+        this.gainNode.gain.value = effective;
+      }
     } else {
       this.fallbackAudio.volume = effective;
       this.corsAudio.volume = effective;
@@ -1167,9 +1172,15 @@ class StreamBridgeAudioEngine {
   public setEqBands(bands: EqBand[], enabled: boolean) {
     this.eqBands = bands.map((b) => ({ ...b }));
     this.eqEnabled = enabled;
+    const now = this.audioCtx?.currentTime ?? 0;
     this.filterNodes.forEach((node, idx) => {
       if (this.eqBands[idx]) {
-        node.gain.value = enabled ? this.eqBands[idx].gain : 0;
+        const targetGain = enabled ? this.eqBands[idx].gain : 0;
+        if (this.audioCtx) {
+          node.gain.setTargetAtTime(targetGain, now, 0.015);
+        } else {
+          node.gain.value = targetGain;
+        }
       }
     });
   }

@@ -8,6 +8,7 @@ export interface ExtractedAudioTags {
   year?: number;
   duration?: number;
   bitrate?: string;
+  sampleRate?: number;
   lyrics?: string;
   artworkBlob?: Blob;
 }
@@ -44,6 +45,11 @@ export async function extractAudioTags(blob: Blob): Promise<ExtractedAudioTags> 
     const bitrate =
       typeof format.bitrate === 'number' && Number.isFinite(format.bitrate) && format.bitrate > 0
         ? `${Math.round(format.bitrate / 1000)} kbps`
+        : undefined;
+
+    const sampleRate =
+      typeof format.sampleRate === 'number' && Number.isFinite(format.sampleRate) && format.sampleRate > 0
+        ? Math.round(format.sampleRate)
         : undefined;
 
     let lyrics: string | undefined;
@@ -83,6 +89,7 @@ export async function extractAudioTags(blob: Blob): Promise<ExtractedAudioTags> 
       year,
       duration,
       bitrate,
+      sampleRate,
       lyrics,
       artworkBlob,
     };

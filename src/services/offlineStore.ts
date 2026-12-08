@@ -18,6 +18,7 @@ interface StoredAudioRecord {
   sizeBytes: number;
   format: string;
   bitrate: number;
+  sampleRate?: number;
   cachedAt: number;
 }
 
@@ -116,7 +117,8 @@ export async function saveOfflineBlob(
   blob: Blob,
   format = 'MP3',
   bitrate = 320,
-  createObjectUrl = true
+  createObjectUrl = true,
+  sampleRate = 48000
 ): Promise<{ sizeBytes: number; objectUrl: string }> {
   const db = await openDb();
   const now = Date.now();
@@ -127,6 +129,7 @@ export async function saveOfflineBlob(
     sizeBytes: blob.size,
     format,
     bitrate,
+    sampleRate,
     cachedAt: now,
   };
   const metaRecord: StoredAudioMetaRecord = {
@@ -878,7 +881,8 @@ export async function cacheTrackForOffline(
     throw new Error('Les radios en direct ne peuvent pas être enregistrées hors ligne.');
   }
 
-  const targetBitrate = options.enforce320Kbps ? 320 : 320;
+  const targetBitrate = 320;
+  const targetSampleRate = 48000;
   const createObjUrl = !options.skipObjectUrl;
   let sizeBytes = track.offlineSizeBytes || 0;
   let objectUrl = '';
@@ -890,6 +894,14 @@ export async function cacheTrackForOffline(
     }
     if (!sourceUrl) {
       throw new Error('Aucune URL source disponible pour le téléchargement hors ligne.');
+    }
+
+    if (
+      track.sourceType === 'subsonic' &&
+      sourceUrl.includes('stream.view') &&
+      !sourceUrl.includes('maxBitRate=')
+    ) {
+      sourceUrl += `${sourceUrl.includes('?') ? '&' : '?'}maxBitRate=${targetBitrate}`;
     }
 
     let blob: Blob | null = null;
@@ -909,7 +921,8 @@ export async function cacheTrackForOffline(
       blob,
       formatLabel,
       targetBitrate,
-      createObjUrl
+      createObjUrl,
+      targetSampleRate
     );
     sizeBytes = saved.sizeBytes;
     objectUrl = saved.objectUrl;

@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { EqBand, Playlist, RepeatMode, Track } from '../types/audio';
 import { formatDuration } from '../utils/formatters';
+import { isMobilePlatform } from '../utils/platform';
 import { EqualizerView } from './EqualizerView';
 import { TrackArtwork } from './TrackArtwork';
 
@@ -168,6 +169,7 @@ export function NowPlayingSheet({
   const [fetchingLyrics, setFetchingLyrics] = useState(false);
   const [dragOffsetY, setDragOffsetY] = useState(0);
   const [isDraggingSheet, setIsDraggingSheet] = useState(false);
+  const showVolumeControl = !isMobilePlatform();
 
   const sheetRootRef = useRef<HTMLDivElement | null>(null);
   const lyricsContainerRef = useRef<HTMLDivElement | null>(null);
@@ -655,6 +657,7 @@ export function NowPlayingSheet({
                   <p className="text-xs text-white/50 font-mono-tabular truncate mt-1">
                     {track.format || 'MP3'}
                     {track.bitrate ? ` · ${track.bitrate}` : ''}
+                    {track.sampleRate ? ` · ${track.sampleRate} Hz` : ''}
                     {track.year ? ` · ${track.year}` : ''}
                     {track.isOffline ? ' · Hors ligne' : ''}
                   </p>
@@ -699,7 +702,7 @@ export function NowPlayingSheet({
                           >
                             {track.isOffline
                               ? 'Supprimer du cache hors ligne'
-                              : 'Mettre en cache (320 kbps)'}
+                              : 'Mettre en cache (320 kbps · 48 kHz)'}
                           </button>
                         )}
                         {onRemoveFromPlaylist && activePlaylistMatch && (
@@ -1077,7 +1080,7 @@ export function NowPlayingSheet({
 
           {/* Bottom Utility Dock */}
           <div className="flex items-center justify-between gap-4 pt-1">
-            {onVolumeChange && onToggleMute ? (
+            {showVolumeControl && onVolumeChange && onToggleMute ? (
               <div className="flex items-center gap-2 min-w-0">
                 <button
                   type="button"

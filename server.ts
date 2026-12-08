@@ -684,6 +684,7 @@ async function createApp() {
           bitrate: item.Media?.[0]?.bitrate
             ? `${Math.max(item.Media[0].bitrate, preferredBitrate)} kbps`
             : `${preferredBitrate} kbps`,
+          sampleRate: 48000,
           fileSize: part.size,
           genre: resolvedGenres?.[0] || 'Plex Server',
           genres: resolvedGenres,
@@ -1250,6 +1251,8 @@ async function createApp() {
             streamUrl: buildStreamProxyUrl(connId, vfsPath),
             artworkUrl: thumbPath ? buildStreamProxyUrl(connId, thumbPath) : undefined,
             format: ext && ext.length <= 5 ? ext : 'FLAC',
+            bitrate: '320 kbps',
+            sampleRate: 48000,
             genre: Array.isArray(s.genre) && s.genre[0] ? s.genre[0] : 'Kodi',
             year: s.year && s.year > 0 ? s.year : undefined,
             addedAt: Date.now(),
@@ -1315,6 +1318,7 @@ async function createApp() {
       const serverUrl = String(req.body?.serverUrl || '').trim();
       const username = String(req.body?.username || '').trim();
       const password = String(req.body?.password || '').trim();
+      const preferredBitrate = Number(req.body?.preferredBitrate || 320);
 
       if (!serverUrl || !username || !password) {
         return res.status(400).json({ error: 'URL, identifiant et mot de passe requis.' });
@@ -1395,12 +1399,16 @@ async function createApp() {
             album: entry.album || pl.name,
             duration: entry.duration || 0,
             sourceType: 'subsonic',
-            streamUrl: buildStreamProxyUrl(connId, `/rest/stream.view?id=${encodeURIComponent(entry.id)}`),
+            streamUrl: buildStreamProxyUrl(
+              connId,
+              `/rest/stream.view?id=${encodeURIComponent(entry.id)}&maxBitRate=${preferredBitrate}`
+            ),
             artworkUrl: entry.coverArt
               ? buildStreamProxyUrl(connId, `/rest/getCoverArt.view?id=${encodeURIComponent(entry.coverArt)}`)
               : undefined,
             format: (entry.suffix || 'MP3').toUpperCase(),
-            bitrate: entry.bitRate ? `${entry.bitRate} kbps` : undefined,
+            bitrate: entry.bitRate ? `${entry.bitRate} kbps` : `${preferredBitrate} kbps`,
+            sampleRate: 48000,
             fileSize: entry.size,
             genre: entry.genre?.trim() || 'Subsonic',
             addedAt: Date.now(),
@@ -2368,6 +2376,14 @@ async function createApp() {
     }
   });
 
+  app.options('/api/proxy/stream', (_req: Request, res: Response) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Range, Content-Type');
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges, Content-Type');
+    res.status(204).end();
+  });
+
   app.get('/api/proxy/stream', async (req: Request, res: Response) => {
     try {
       const connId = String(req.query.conn || '');
@@ -2392,6 +2408,13 @@ async function createApp() {
           }
         }
       }
+      if (
+        conn.provider === 'subsonic' &&
+        relPath.startsWith('/rest/stream.view') &&
+        !target.searchParams.has('maxBitRate')
+      ) {
+        target.searchParams.set('maxBitRate', '320');
+      }
 
       const forwardHeaders: Record<string, string> = { ...conn.headers };
       if (typeof req.headers.range === 'string') {
@@ -2404,6 +2427,10 @@ async function createApp() {
       }
 
       res.status(upstream.status);
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Range, Content-Type');
+      res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges, Content-Type');
       const copyHeaders = ['content-type', 'content-length', 'content-range', 'accept-ranges', 'cache-control'];
       for (const h of copyHeaders) {
         const val = upstream.headers.get(h);
