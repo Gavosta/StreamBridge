@@ -1795,152 +1795,160 @@ export function useStreamBridge() {
     [persistPlaybackPosition, startPlaybackWithProxyCheck]
   );
 
-  const playNext = useCallback(() => {
-    const {
-      tracks: allTracks,
-      currentTrackId: currId,
-      queueIds: qIds,
-      shuffle: isShuffle,
-      repeatMode: repeat,
-    } = stateRef.current;
+  const playNext = useCallback(
+    (fromExternalControl = false) => {
+      const isExternal = fromExternalControl === true;
+      const {
+        tracks: allTracks,
+        currentTrackId: currId,
+        queueIds: qIds,
+        shuffle: isShuffle,
+        repeatMode: repeat,
+      } = stateRef.current;
 
-    if (repeat === 'one' && currId) {
-      const curr = allTracks.find((t) => t.id === currId);
-      if (curr) {
-        currentTimeRef.current = 0;
-        setCurrentTime(0);
-        persistPlaybackPosition(curr.id, 0);
-        if (!audioEngine.hasLoadedTrack(curr.id)) {
-          startPlaybackWithProxyCheck(curr, 0);
-        } else {
-          void audioEngine.replayCurrent();
-        }
-        return;
-      }
-    }
-
-    if (qIds.length > 0) {
-      const playableById = new Map<string, Track>();
-      for (const t of allTracks) {
-        if (!t.needsRelink || t.isOffline) {
-          playableById.set(t.id, t);
-        }
-      }
-
-      let pickedTrack: Track | null = null;
-      let remainingQueue: string[] = [];
-
-      if (isShuffle) {
-        // Check if queue matches random pool or already shuffled order; pick valid playable from queue
-        for (let i = 0; i < qIds.length; i++) {
-          const candidate = playableById.get(qIds[i]);
-          if (candidate) {
-            pickedTrack = candidate;
-            remainingQueue = [...qIds.slice(0, i), ...qIds.slice(i + 1)];
-            break;
+      if (repeat === 'one' && currId) {
+        const curr = allTracks.find((t) => t.id === currId);
+        if (curr) {
+          currentTimeRef.current = 0;
+          setCurrentTime(0);
+          persistPlaybackPosition(curr.id, 0);
+          if (!audioEngine.hasLoadedTrack(curr.id) || isExternal) {
+            startPlaybackWithProxyCheck(curr, 0, isExternal);
+          } else {
+            void audioEngine.replayCurrent();
           }
-        }
-      } else {
-        for (let i = 0; i < qIds.length; i++) {
-          const candidate = playableById.get(qIds[i]);
-          if (candidate) {
-            pickedTrack = candidate;
-            remainingQueue = qIds.slice(i + 1);
-            break;
-          }
-        }
-      }
-
-      stateRef.current.queueIds = remainingQueue;
-      setQueueIds(remainingQueue);
-      if (pickedTrack) {
-        playTrackInternal(pickedTrack);
-        return;
-      }
-    }
-
-    const contextPool = getContextPlayableTracks(allTracks);
-    if (contextPool.length === 0) return;
-
-    if (repeat === 'all') {
-      if (isShuffle) {
-        const others = contextPool.filter((t) => t.id !== currId);
-        const pool = others.length > 0 ? others : contextPool;
-        const reshuffled = shuffleArray(pool);
-        const nextTrack = reshuffled[0];
-        const nextQueue = reshuffled.slice(1).map((t) => t.id);
-        stateRef.current.queueIds = nextQueue;
-        setQueueIds(nextQueue);
-        playTrackInternal(nextTrack);
-        return;
-      }
-
-      const currIdx = contextPool.findIndex((t) => t.id === currId);
-      const nextIdx = currIdx >= 0 && currIdx + 1 < contextPool.length ? currIdx + 1 : 0;
-      const nextQueue = contextPool.slice(nextIdx + 1).map((t) => t.id);
-      stateRef.current.queueIds = nextQueue;
-      setQueueIds(nextQueue);
-      playTrackInternal(contextPool[nextIdx]);
-      return;
-    }
-
-    // repeat === 'off': if no context was ever queued (e.g. initial load), play sequentially until last track
-    if (playbackContextIdsRef.current.length === 0) {
-      const currIdx = contextPool.findIndex((t) => t.id === currId);
-      if (currIdx >= 0 && currIdx + 1 < contextPool.length) {
-        if (isShuffle) {
-          const others = contextPool.filter((t) => t.id !== currId);
-          if (others.length > 0) {
-            const reshuffled = shuffleArray(others);
-            const nextQueue = reshuffled.slice(1).map((t) => t.id);
-            stateRef.current.queueIds = nextQueue;
-            setQueueIds(nextQueue);
-            playTrackInternal(reshuffled[0]);
-            return;
-          }
-        } else {
-          const nextQueue = contextPool.slice(currIdx + 2).map((t) => t.id);
-          stateRef.current.queueIds = nextQueue;
-          setQueueIds(nextQueue);
-          playTrackInternal(contextPool[currIdx + 1]);
           return;
         }
       }
-    }
 
-    audioEngine.pause();
-    setIsPlaying(false);
-  }, [getContextPlayableTracks, playTrackInternal]);
+      if (qIds.length > 0) {
+        const playableById = new Map<string, Track>();
+        for (const t of allTracks) {
+          if (!t.needsRelink || t.isOffline) {
+            playableById.set(t.id, t);
+          }
+        }
 
-  const playPrevious = useCallback(() => {
-    const { tracks: allTracks, currentTrackId: currId } = stateRef.current;
-    const curr = currId ? allTracks.find((t) => t.id === currId) : null;
+        let pickedTrack: Track | null = null;
+        let remainingQueue: string[] = [];
 
-    if (currentTimeRef.current > 3 && curr && !curr.isLive) {
-      audioEngine.seek(0);
-      setCurrentTime(0);
-      return;
-    }
+        if (isShuffle) {
+          // Check if queue matches random pool or already shuffled order; pick valid playable from queue
+          for (let i = 0; i < qIds.length; i++) {
+            const candidate = playableById.get(qIds[i]);
+            if (candidate) {
+              pickedTrack = candidate;
+              remainingQueue = [...qIds.slice(0, i), ...qIds.slice(i + 1)];
+              break;
+            }
+          }
+        } else {
+          for (let i = 0; i < qIds.length; i++) {
+            const candidate = playableById.get(qIds[i]);
+            if (candidate) {
+              pickedTrack = candidate;
+              remainingQueue = qIds.slice(i + 1);
+              break;
+            }
+          }
+        }
 
-    const hist = historyIdsRef.current;
-    if (hist.length > 0) {
-      const prevId = hist[hist.length - 1];
-      const nextHist = hist.slice(0, -1);
-      historyIdsRef.current = nextHist;
-      setHistoryIds(nextHist);
-      const prevTrack = allTracks.find((t) => t.id === prevId);
-      if (prevTrack) {
-        playTrackInternal(prevTrack, false);
+        stateRef.current.queueIds = remainingQueue;
+        setQueueIds(remainingQueue);
+        if (pickedTrack) {
+          playTrackInternal(pickedTrack, true, 0, isExternal);
+          return;
+        }
+      }
+
+      const contextPool = getContextPlayableTracks(allTracks);
+      if (contextPool.length === 0) return;
+
+      if (repeat === 'all') {
+        if (isShuffle) {
+          const others = contextPool.filter((t) => t.id !== currId);
+          const pool = others.length > 0 ? others : contextPool;
+          const reshuffled = shuffleArray(pool);
+          const nextTrack = reshuffled[0];
+          const nextQueue = reshuffled.slice(1).map((t) => t.id);
+          stateRef.current.queueIds = nextQueue;
+          setQueueIds(nextQueue);
+          playTrackInternal(nextTrack, true, 0, isExternal);
+          return;
+        }
+
+        const currIdx = contextPool.findIndex((t) => t.id === currId);
+        const nextIdx = currIdx >= 0 && currIdx + 1 < contextPool.length ? currIdx + 1 : 0;
+        const nextQueue = contextPool.slice(nextIdx + 1).map((t) => t.id);
+        stateRef.current.queueIds = nextQueue;
+        setQueueIds(nextQueue);
+        playTrackInternal(contextPool[nextIdx], true, 0, isExternal);
         return;
       }
-    }
 
-    const contextPool = getContextPlayableTracks(allTracks);
-    if (contextPool.length === 0) return;
-    const currIdx = contextPool.findIndex((t) => t.id === currId);
-    const prevIdx = currIdx > 0 ? currIdx - 1 : contextPool.length - 1;
-    playTrackInternal(contextPool[prevIdx], false);
-  }, [getContextPlayableTracks, playTrackInternal]);
+      // repeat === 'off': if no context was ever queued (e.g. initial load), play sequentially until last track
+      if (playbackContextIdsRef.current.length === 0) {
+        const currIdx = contextPool.findIndex((t) => t.id === currId);
+        if (currIdx >= 0 && currIdx + 1 < contextPool.length) {
+          if (isShuffle) {
+            const others = contextPool.filter((t) => t.id !== currId);
+            if (others.length > 0) {
+              const reshuffled = shuffleArray(others);
+              const nextQueue = reshuffled.slice(1).map((t) => t.id);
+              stateRef.current.queueIds = nextQueue;
+              setQueueIds(nextQueue);
+              playTrackInternal(reshuffled[0], true, 0, isExternal);
+              return;
+            }
+          } else {
+            const nextQueue = contextPool.slice(currIdx + 2).map((t) => t.id);
+            stateRef.current.queueIds = nextQueue;
+            setQueueIds(nextQueue);
+            playTrackInternal(contextPool[currIdx + 1], true, 0, isExternal);
+            return;
+          }
+        }
+      }
+
+      audioEngine.pause();
+      setIsPlaying(false);
+    },
+    [getContextPlayableTracks, persistPlaybackPosition, playTrackInternal, startPlaybackWithProxyCheck]
+  );
+
+  const playPrevious = useCallback(
+    (fromExternalControl = false) => {
+      const isExternal = fromExternalControl === true;
+      const { tracks: allTracks, currentTrackId: currId } = stateRef.current;
+      const curr = currId ? allTracks.find((t) => t.id === currId) : null;
+
+      if (currentTimeRef.current > 3 && curr && !curr.isLive) {
+        audioEngine.seek(0);
+        setCurrentTime(0);
+        return;
+      }
+
+      const hist = historyIdsRef.current;
+      if (hist.length > 0) {
+        const prevId = hist[hist.length - 1];
+        const nextHist = hist.slice(0, -1);
+        historyIdsRef.current = nextHist;
+        setHistoryIds(nextHist);
+        const prevTrack = allTracks.find((t) => t.id === prevId);
+        if (prevTrack) {
+          playTrackInternal(prevTrack, false, 0, isExternal);
+          return;
+        }
+      }
+
+      const contextPool = getContextPlayableTracks(allTracks);
+      if (contextPool.length === 0) return;
+      const currIdx = contextPool.findIndex((t) => t.id === currId);
+      const prevIdx = currIdx > 0 ? currIdx - 1 : contextPool.length - 1;
+      playTrackInternal(contextPool[prevIdx], false, 0, isExternal);
+    },
+    [getContextPlayableTracks, playTrackInternal]
+  );
 
   useEffect(() => {
     audioEngine.setCallbacks({
@@ -1975,10 +1983,10 @@ export function useStreamBridge() {
       onWebAudioModeChange: (active) => {
         setEqActive(active);
       },
-      onResumeRecoveryNeeded: (track, resumeSec) => {
+      onResumeRecoveryNeeded: (track, resumeSec, fromExternalControl) => {
         if (stateRef.current.currentTrackId === track.id) {
           invalidateProxyConnection(track.streamUrl);
-          startPlaybackWithProxyCheck(track, resumeSec);
+          startPlaybackWithProxyCheck(track, resumeSec, Boolean(fromExternalControl));
         }
       },
     });
@@ -4024,10 +4032,10 @@ export function useStreamBridge() {
         audioEngine.pause();
       },
       onNext: () => {
-        mediaControlRef.current.playNext();
+        mediaControlRef.current.playNext(true);
       },
       onPrevious: () => {
-        mediaControlRef.current.playPrevious();
+        mediaControlRef.current.playPrevious(true);
       },
       onSeekTo: (seconds) => {
         mediaControlRef.current.seekTo(seconds);

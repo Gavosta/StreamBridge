@@ -168,10 +168,6 @@ export function syncBackgroundMediaState(params: {
     return;
   }
 
-  if (!lastNativeTrackId && !isPlaying && !isBuffering) {
-    return;
-  }
-
   const stateChanged =
     track.id !== lastNativeTrackId ||
     isPlaying !== lastNativePlaying ||
@@ -214,7 +210,9 @@ export function registerMediaControlHandlers(handlers: {
 }): () => void {
   const cleanups: Array<() => void> = [];
 
-  if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+  const plugin = getNativeMediaPlugin();
+
+  if (!plugin?.updateMediaPlayback && typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
     const ms = navigator.mediaSession;
     const trySet = (
       action: MediaSessionAction,
@@ -250,7 +248,6 @@ export function registerMediaControlHandlers(handlers: {
 
   let disposed = false;
   let nativeRemove: (() => Promise<void> | void) | null = null;
-  const plugin = getNativeMediaPlugin();
   if (typeof plugin?.addListener === 'function') {
     try {
       const maybeHandleOrPromise = plugin.addListener('mediaControl', (ev) => {

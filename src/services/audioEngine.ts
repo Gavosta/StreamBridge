@@ -10,7 +10,11 @@ export interface AudioEngineCallbacks {
   onEnded: () => void;
   onError: (message: string) => void;
   onWebAudioModeChange: (eqActive: boolean) => void;
-  onResumeRecoveryNeeded?: (track: Track, resumeSec: number) => void;
+  onResumeRecoveryNeeded?: (
+    track: Track,
+    resumeSec: number,
+    fromExternalControl?: boolean
+  ) => void;
 }
 
 const SILENT_UNLOCK_WAV =
@@ -51,6 +55,8 @@ class StreamBridgeAudioEngine {
   private lastPausedAt = 0;
   private lastResumeAt = 0;
   private triedResumeReload = false;
+  private externalControlActive = false;
+  private retriedExternalLoadId = -1;
   private audioDeviceChangedWhilePaused = false;
   private endWatchdogTimer: ReturnType<typeof setInterval> | null = null;
   private audioCtxFallbackTimer: ReturnType<typeof setTimeout> | null = null;
@@ -462,15 +468,20 @@ class StreamBridgeAudioEngine {
 
       if (
         !this.userPaused &&
-        !this.triedResumeReload &&
         this.currentTrack &&
         !this.currentTrack.isLive &&
-        this.lastResumeAt > 0 &&
-        Date.now() - this.lastResumeAt < 20_000 &&
-        this.callbacks?.onResumeRecoveryNeeded
+        this.callbacks?.onResumeRecoveryNeeded &&
+        ((!this.triedResumeReload &&
+          this.lastResumeAt > 0 &&
+          Date.now() - this.lastResumeAt < 20_000) ||
+          (this.externalControlActive && this.retriedExternalLoadId !== this.loadId))
       ) {
+        const wasExternal = this.externalControlActive;
+        if (wasExternal) {
+          this.retriedExternalLoadId = this.loadId;
+        }
         this.triedResumeReload = true;
-        this.callbacks.onResumeRecoveryNeeded(this.currentTrack, resumePos);
+        this.callbacks.onResumeRecoveryNeeded(this.currentTrack, resumePos, wasExternal);
         return;
       }
 
@@ -615,9 +626,12 @@ class StreamBridgeAudioEngine {
     }, delayMs);
   }
 
-  private async switchToFallbackAndPlay(expectedLoadId?: number, preResolvedUrl?: string) {
-    if (!this.currentTrack) return;
-    if (expectedLoadId !== undefined && expectedLoadId !== this.loadId) return;
+  private async switchToFallbackAndPlay(
+    expectedLoadId?: number,
+    preResolvedUrl?: string
+  ): Promise<boolean> {
+    if (!this.currentTrack) return false;
+    if (expectedLoadId !== undefined && expectedLoadId !== this.loadId) return false;
 
     this.clearAudioCtxFallbackTimer();
     const targetLoadId = expectedLoadId ?? this.loadId;
@@ -625,7 +639,7 @@ class StreamBridgeAudioEngine {
     const url =
       preResolvedUrl ??
       (this.resolvePlayableUrlSync(track) || (await this.resolvePlayableUrlAsync(track)));
-    if (targetLoadId !== this.loadId || this.userPaused || !url) return;
+    if (targetLoadId !== this.loadId || this.userPaused || !url) return false;
 
     this.stopEndWatchdog();
     this.userPaused = false;
@@ -665,14 +679,31 @@ class StreamBridgeAudioEngine {
         this.startEndWatchdog();
         this.callbacks?.onBufferingChange(false);
         this.callbacks?.onPlayStateChange(true);
+        return true;
       }
+      return targetLoadId === this.loadId && !this.fallbackAudio.paused;
     } catch {
       if (
         targetLoadId !== this.loadId ||
         this.activeElement !== this.fallbackAudio ||
         this.userPaused
       ) {
-        return;
+        return false;
+      }
+      if (
+        this.externalControlActive &&
+        this.retriedExternalLoadId !== targetLoadId &&
+        !track.isLive &&
+        this.callbacks?.onResumeRecoveryNeeded
+      ) {
+        this.retriedExternalLoadId = targetLoadId;
+        const retryPos = this.getResumePositionSec();
+        setTimeout(() => {
+          if (targetLoadId === this.loadId && !this.userPaused) {
+            this.callbacks?.onResumeRecoveryNeeded?.(track, retryPos, true);
+          }
+        }, 900);
+        return false;
       }
       this.pendingPlayLoadId = -1;
       this.stopEndWatchdog();
@@ -681,6 +712,7 @@ class StreamBridgeAudioEngine {
       this.callbacks?.onError(
         `Le flux "${track.title}" est inaccessible ou bloqué par le serveur.`
       );
+      return false;
     }
   }
 
@@ -775,6 +807,8 @@ class StreamBridgeAudioEngine {
     this.currentTrack = track;
     this.triedFallbackForCurrent = false;
     this.triedResumeReload = false;
+    this.externalControlActive = Boolean(preferDirectFallback);
+    this.retriedExternalLoadId = -1;
     this.lastPausedAt = 0;
     this.lastResumeAt = autoPlay ? Date.now() : 0;
     this.userPaused = !autoPlay;
@@ -829,8 +863,10 @@ class StreamBridgeAudioEngine {
     }
 
     this.initWebAudioIfNeeded();
+    const isHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
     const shouldBypassSuspendedWebAudio = Boolean(
-      preferDirectFallback && this.audioCtx && this.audioCtx.state !== 'running'
+      (preferDirectFallback || isHidden) &&
+        (!this.audioCtx || this.audioCtx.state !== 'running' || isHidden)
     );
     const canUseWebAudio = Boolean(
       this.audioCtx && this.sourceNode && !shouldBypassSuspendedWebAudio
@@ -880,6 +916,7 @@ class StreamBridgeAudioEngine {
 
   public async playIfPaused(fromExternalControl = false): Promise<boolean> {
     if (!this.currentTrack) return false;
+    this.externalControlActive = fromExternalControl;
     this.primeForUserGesture();
     if (!this.activeElement.paused) {
       this.userPaused = false;
@@ -903,7 +940,10 @@ class StreamBridgeAudioEngine {
       this.activeElement.networkState === HTMLMediaElement.NETWORK_NO_SOURCE ||
       this.activeElement.readyState === 0 ||
       (track.isLive && pausedDurationMs > 10_000) ||
-      (isRemoteStream && !track.isLive && pausedDurationMs > 45_000 && this.activeElement.readyState < 2)
+      (isRemoteStream &&
+        !track.isLive &&
+        ((pausedDurationMs > 25_000 && this.activeElement.readyState < 3) ||
+          (pausedDurationMs > 60_000 && this.activeElement.readyState < 4)))
     ) {
       return false;
     }
@@ -920,6 +960,18 @@ class StreamBridgeAudioEngine {
     this.lastResumeAt = Date.now();
     this.triedResumeReload = false;
     this.callbacks?.onBufferingChange(true);
+
+    const isHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+    if (
+      targetEl === this.corsAudio &&
+      (fromExternalControl || deviceChangedWhilePaused || isHidden) &&
+      (!this.audioCtx || this.audioCtx.state !== 'running' || isHidden)
+    ) {
+      const resumePos = this.getResumePositionSec();
+      if (resumePos > 0) this.pendingSeekSec = resumePos;
+      this.triedFallbackForCurrent = true;
+      return await this.switchToFallbackAndPlay(expectedLoadId);
+    }
 
     if (targetEl === this.corsAudio && this.audioCtx && this.audioCtx.state !== 'running') {
       void this.audioCtx.resume().catch(() => {});
@@ -951,8 +1003,7 @@ class StreamBridgeAudioEngine {
         const resumePos = this.getResumePositionSec();
         if (resumePos > 0) this.pendingSeekSec = resumePos;
         this.triedFallbackForCurrent = true;
-        await this.switchToFallbackAndPlay(expectedLoadId);
-        return !this.activeElement.paused;
+        return await this.switchToFallbackAndPlay(expectedLoadId);
       }
       this.pendingPlayLoadId = -1;
       this.callbacks?.onBufferingChange(false);

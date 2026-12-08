@@ -12,7 +12,12 @@ if (!fs.existsSync(pkgDir)) {
   process.exit(0);
 }
 
-for (const fileName of ['MediaVolumePlugin.java', 'OfflineCacheService.java', 'MediaPlaybackService.java']) {
+for (const fileName of [
+  'MediaVolumePlugin.java',
+  'OfflineCacheService.java',
+  'MediaPlaybackService.java',
+  'MediaButtonIntentReceiver.java',
+]) {
   const src = path.join(root, 'android-native', fileName);
   const dst = path.join(pkgDir, fileName);
   if (fs.existsSync(src)) {
@@ -307,7 +312,9 @@ public class MainActivity extends BridgeActivity {
 
   private void keepWebViewAliveIfNeeded() {
     boolean keepAlive =
-      OfflineCacheService.isRunning() || MediaPlaybackService.isSessionActive();
+      OfflineCacheService.isRunning() ||
+      MediaPlaybackService.isSessionActive() ||
+      MediaVolumePlugin.hasStandbySession();
     if (!keepAlive || getBridge() == null) return;
     WebView wv = getBridge().getWebView();
     if (wv == null) return;
@@ -383,6 +390,17 @@ if (fs.existsSync(manifestPath)) {
       '            android:foregroundServiceType="mediaPlayback" />'
     );
   }
+  if (!manifest.includes('MediaButtonIntentReceiver')) {
+    servicesToAdd.push(
+      '        <receiver\n' +
+      '            android:name="com.gavosta.streambridge.MediaButtonIntentReceiver"\n' +
+      '            android:exported="true">\n' +
+      '            <intent-filter android:priority="2147483647">\n' +
+      '                <action android:name="android.intent.action.MEDIA_BUTTON" />\n' +
+      '            </intent-filter>\n' +
+      '        </receiver>'
+    );
+  }
   if (servicesToAdd.length > 0 && manifest.includes('</application>')) {
     manifest = manifest.replace(
       '</application>',
@@ -391,5 +409,5 @@ if (fs.existsSync(manifestPath)) {
   }
 
   fs.writeFileSync(manifestPath, manifest, 'utf8');
-  console.log('Patched AndroidManifest.xml with foreground dataSync & mediaPlayback services.');
+  console.log('Patched AndroidManifest.xml with foreground dataSync, mediaPlayback services & MEDIA_BUTTON receiver.');
 }
