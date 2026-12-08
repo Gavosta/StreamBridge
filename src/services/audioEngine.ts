@@ -118,8 +118,6 @@ class StreamBridgeAudioEngine {
               this.transitioning = true;
               try {
                 if (!el.paused) el.pause();
-                el.removeAttribute('src');
-                el.load();
               } finally {
                 this.transitioning = t;
               }
@@ -161,8 +159,11 @@ class StreamBridgeAudioEngine {
     this.unlockElementSync(idleEl, false);
   }
 
-  public prepareForAsyncPlayback() {
+  public prepareForAsyncPlayback(allowUnlockActive = true) {
     this.primeForUserGesture();
+    if (allowUnlockActive && !this.unlockedElements.has(this.activeElement)) {
+      this.unlockElementSync(this.activeElement, true);
+    }
     const idleEl =
       this.activeElement === this.corsAudio ? this.fallbackAudio : this.corsAudio;
     this.unlockElementSync(idleEl, false);
@@ -820,10 +821,7 @@ class StreamBridgeAudioEngine {
     let url = this.resolvePlayableUrlSync(track);
     if (autoPlay) {
       if (url === null) {
-        this.prepareForAsyncPlayback();
-        if (!this.loadedSourceTrackId) {
-          this.unlockElementSync(this.activeElement, true);
-        }
+        this.prepareForAsyncPlayback(true);
       } else {
         this.primeForUserGesture();
       }

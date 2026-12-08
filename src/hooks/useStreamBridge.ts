@@ -1702,7 +1702,7 @@ export function useStreamBridge() {
         !isProxyConnectionVerified(activeTrack);
 
       if (needsProxyPrecheck) {
-        audioEngine.prepareForAsyncPlayback();
+        audioEngine.prepareForAsyncPlayback(!fromExternalControl);
         isBufferingRef.current = true;
         setIsBuffering(true);
         void ensureProxyConnection(activeTrack, stateRef.current.servers).finally(() => {
@@ -2093,7 +2093,19 @@ export function useStreamBridge() {
         return;
       }
 
-      const playableContext = contextTracks.filter((t) => !t.needsRelink || t.isOffline);
+      const dedupedMap = new Map<string, Track>();
+      for (const t of contextTracks) {
+        if (!t || !t.id) continue;
+        if (t.needsRelink && !t.isOffline) continue;
+        const hasSource = Boolean(
+          t.isOffline || t.streamUrl || (t.sourceType === 'library' && t.synthPreset)
+        );
+        if (!hasSource) continue;
+        if (!dedupedMap.has(t.id)) {
+          dedupedMap.set(t.id, t);
+        }
+      }
+      const playableContext = Array.from(dedupedMap.values());
       if (playableContext.length === 0) {
         pushToast('Réimportez ces fichiers depuis votre appareil pour lire.', 'error');
         return;
@@ -2106,11 +2118,13 @@ export function useStreamBridge() {
       setShuffle(true);
 
       const currId = stateRef.current.currentTrackId;
-      const candidatePool =
+      const nonCurrent =
         playableContext.length > 1 && currId
           ? playableContext.filter((t) => t.id !== currId)
           : playableContext;
+      const candidatePool = nonCurrent.length > 0 ? nonCurrent : playableContext;
       const startTrack = candidatePool[Math.floor(Math.random() * candidatePool.length)];
+      if (!startTrack) return;
       const others = ctxIds.filter((id) => id !== startTrack.id);
       const nextQueue = shuffleArray(others);
 

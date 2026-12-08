@@ -388,7 +388,8 @@ export const HomeView = memo(function HomeView({
     const isDraggingThis = reorderable && draggingPlaylistId === pl.id;
     const isOtherDragging = reorderable && draggingPlaylistId !== null && !isDraggingThis;
 
-    const openPlaylist = () => {
+    const openPlaylist = (e?: React.MouseEvent<HTMLElement>) => {
+      if (e && (e.target as HTMLElement | null)?.closest('button')) return;
       if (suppressPlaylistClickRef.current || draggingPlaylistId) return;
       onSelectSection('playlists', pl.id);
     };
@@ -433,14 +434,15 @@ export const HomeView = memo(function HomeView({
           {reorderable && onShufflePlaylist && plTracks.length > 0 && (
             <button
               type="button"
+              onPointerDown={(e) => e.stopPropagation()}
               onClick={(e) => {
                 e.stopPropagation();
-                if (suppressPlaylistClickRef.current || draggingPlaylistId) return;
+                if (draggingPlaylistId) return;
                 onShufflePlaylist(plTracks, pl.id);
               }}
               title={`Lecture aléatoire · ${safeName}`}
               aria-label={`Lecture aléatoire ${safeName}`}
-              className="absolute bottom-2 left-2 w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-zinc-950/85 hover:bg-zinc-900 border border-white/15 text-amber-400 backdrop-blur-md shadow-xl flex items-center justify-center opacity-95 lg:opacity-90 lg:group-hover:opacity-100 hover:scale-105 transition-all active:scale-95"
+              className="z-10 absolute bottom-2 left-2 w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-zinc-950/85 hover:bg-zinc-900 border border-white/15 text-amber-400 backdrop-blur-md shadow-xl flex items-center justify-center opacity-95 lg:opacity-90 lg:group-hover:opacity-100 hover:scale-105 transition-all active:scale-95"
             >
               <Shuffle className="w-4 h-4" />
             </button>
@@ -448,9 +450,10 @@ export const HomeView = memo(function HomeView({
           {plTracks.length > 0 && (
             <button
               type="button"
+              onPointerDown={(e) => e.stopPropagation()}
               onClick={(e) => {
                 e.stopPropagation();
-                if (suppressPlaylistClickRef.current || draggingPlaylistId) return;
+                if (draggingPlaylistId) return;
                 if (plTracks[0]) {
                   onPlayTrack(plTracks[0], plTracks, {
                     respectShuffle: true,
@@ -459,7 +462,7 @@ export const HomeView = memo(function HomeView({
                 }
               }}
               aria-label={`Lire ${safeName}`}
-              className="absolute bottom-2 right-2 w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-amber-500 hover:bg-amber-400 text-zinc-950 shadow-xl flex items-center justify-center opacity-95 lg:opacity-90 lg:group-hover:opacity-100 hover:scale-105 transition-all active:scale-95"
+              className="z-10 absolute bottom-2 right-2 w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-amber-500 hover:bg-amber-400 text-zinc-950 shadow-xl flex items-center justify-center opacity-95 lg:opacity-90 lg:group-hover:opacity-100 hover:scale-105 transition-all active:scale-95"
             >
               <Play className="w-4 h-4 fill-current ml-0.5" />
             </button>
@@ -467,7 +470,7 @@ export const HomeView = memo(function HomeView({
         </div>
 
         <div className="min-w-0 flex items-center justify-between gap-2">
-          <div onClick={openPlaylist} className="min-w-0 cursor-pointer">
+          <div onClick={() => openPlaylist()} className="min-w-0 cursor-pointer">
             <div className="text-sm font-semibold text-white truncate">
               {safeName}
             </div>
@@ -849,16 +852,19 @@ export const HomeView = memo(function HomeView({
                 return (
                   <div
                     key={genre.name}
-                    role="button"
                     tabIndex={0}
-                    onClick={() =>
-                      isCurrGenre
-                        ? onTogglePlayPause()
-                        : onPlayTrack(genre.tracks[0], genre.tracks, {
-                            respectShuffle: true,
-                          })
-                    }
+                    onClick={(e) => {
+                      if ((e.target as HTMLElement | null)?.closest('button')) return;
+                      if (isCurrGenre) {
+                        onTogglePlayPause();
+                      } else {
+                        onPlayTrack(genre.tracks[0], genre.tracks, {
+                          respectShuffle: true,
+                        });
+                      }
+                    }}
                     onKeyDown={(e) => {
+                      if ((e.target as HTMLElement | null)?.closest('button')) return;
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
                         if (isCurrGenre) {
@@ -886,19 +892,21 @@ export const HomeView = memo(function HomeView({
                       {onShufflePlaylist && genre.tracks.length > 0 && (
                         <button
                           type="button"
+                          onPointerDown={(e) => e.stopPropagation()}
                           onClick={(e) => {
                             e.stopPropagation();
                             onShufflePlaylist(genre.tracks);
                           }}
                           title={`Lecture aléatoire · ${genre.name}`}
                           aria-label={`Lecture aléatoire ${genre.name}`}
-                          className="absolute bottom-1.5 left-1.5 w-8 h-8 rounded-full bg-zinc-950/85 hover:bg-zinc-900 border border-white/15 text-amber-400 backdrop-blur-md shadow-lg flex items-center justify-center opacity-95 lg:opacity-90 lg:group-hover:opacity-100 hover:scale-105 transition-all active:scale-95"
+                          className="z-10 absolute bottom-1.5 left-1.5 w-8 h-8 rounded-full bg-zinc-950/85 hover:bg-zinc-900 border border-white/15 text-amber-400 backdrop-blur-md shadow-lg flex items-center justify-center opacity-95 lg:opacity-90 lg:group-hover:opacity-100 hover:scale-105 transition-all active:scale-95"
                         >
                           <Shuffle className="w-3.5 h-3.5" />
                         </button>
                       )}
                       <button
                         type="button"
+                        onPointerDown={(e) => e.stopPropagation()}
                         onClick={(e) => {
                           e.stopPropagation();
                           if (isCurrGenre) {
@@ -910,7 +918,7 @@ export const HomeView = memo(function HomeView({
                           }
                         }}
                         aria-label={`Lire ${genre.name}`}
-                        className="absolute bottom-1.5 right-1.5 w-8 h-8 rounded-full bg-amber-500 hover:bg-amber-400 text-zinc-950 flex items-center justify-center shadow-lg opacity-95 lg:opacity-90 lg:group-hover:opacity-100 hover:scale-105 transition-all active:scale-95"
+                        className="z-10 absolute bottom-1.5 right-1.5 w-8 h-8 rounded-full bg-amber-500 hover:bg-amber-400 text-zinc-950 flex items-center justify-center shadow-lg opacity-95 lg:opacity-90 lg:group-hover:opacity-100 hover:scale-105 transition-all active:scale-95"
                       >
                         <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
                       </button>
