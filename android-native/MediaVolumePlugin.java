@@ -2,7 +2,6 @@ package com.gavosta.streambridge;
 
 import android.Manifest;
 import android.app.Activity;
-import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -10,16 +9,12 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.database.ContentObserver;
 import android.media.AudioManager;
-import android.media.MediaMetadata;
-import android.media.session.MediaSession;
-import android.media.session.PlaybackState;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
-import android.view.KeyEvent;
 import android.webkit.WebView;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -68,18 +63,6 @@ public class MediaVolumePlugin extends Plugin {
   private ExecutorService otaExecutor;
   private ExecutorService downloadExecutor;
 
-  private static volatile boolean standbySessionActive = false;
-  private MediaSession standbySession;
-  private String standbyTitle = "StreamBridge";
-  private String standbyArtist = "";
-  private String standbyAlbum = "";
-  private long standbyDurationMs = 0L;
-  private long standbyPositionMs = 0L;
-
-  public static boolean hasStandbySession() {
-    return standbySessionActive;
-  }
-
   @Override
   public void load() {
     resetStaleOtaIfApkUpgraded();
@@ -106,13 +89,35 @@ public class MediaVolumePlugin extends Plugin {
       .getContentResolver()
       .registerContentObserver(Settings.System.CONTENT_URI, true, volumeObserver);
 
-    MediaPlaybackService.setControlListener(this::dispatchMediaControlToWebView);
+    MediaPlaybackService.setControlListener((action, seekPositionMs) -> {
+      JSObject payload = new JSObject();
+      payload.put("action", action);
+      if (seekPositionMs >= 0L) {
+        payload.put("positionSec", (double) seekPositionMs / 1000.0);
+      }
+      Activity activity = getActivity();
+      if (activity != null && getBridge() != null && getBridge().getWebView() != null) {
+        final WebView wv = getBridge().getWebView();
+        activity.runOnUiThread(() -> {
+          try {
+            wv.onResume();
+            wv.resumeTimers();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+              wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
+            }
+          } catch (Exception ignored) {
+          }
+          notifyListeners("mediaControl", payload);
+        });
+      } else {
+        notifyListeners("mediaControl", payload);
+      }
+    });
   }
 
   @Override
   protected void handleOnDestroy() {
     MediaPlaybackService.setControlListener(null);
-    releaseStandbyMediaSession();
     Activity activity = getActivity();
     if (activity != null && activity.isFinishing() && !MediaPlaybackService.isPlayingNow()) {
       MediaPlaybackService.stop(getContext());
@@ -812,198 +817,12 @@ public class MediaVolumePlugin extends Plugin {
     });
   }
 
-  private void dispatchMediaControlToWebView(String action, long seekPositionMs) {
-    JSObject payload = new JSObject();
-    payload.put("action", action);
-    if (seekPositionMs >= 0L) {
-      payload.put("positionSec", (double) seekPositionMs / 1000.0);
-    }
-    Activity activity = getActivity();
-    if (activity != null && getBridge() != null && getBridge().getWebView() != null) {
-      final WebView wv = getBridge().getWebView();
-      activity.runOnUiThread(() -> {
-        try {
-          wv.onResume();
-          wv.resumeTimers();
-          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
-          }
-        } catch (Exception ignored) {
-        }
-        notifyListeners("mediaControl", payload);
-        if ("play".equals(action) || "next".equals(action) || "previous".equals(action)) {
-          keepWebViewAwakeInBackground(true);
-        }
-      });
-    } else {
-      notifyListeners("mediaControl", payload);
-    }
-  }
-
-  private void promoteStandbyAndDispatch(String action) {
-    String t = standbyTitle;
-    String a = standbyArtist;
-    String al = standbyAlbum;
-    long dur = standbyDurationMs;
-    long pos = standbyPositionMs;
-    releaseStandbyMediaSession();
-    MediaPlaybackService.startOrUpdate(
-      getContext(),
-      false,
-      true,
-      t,
-      a,
-      al,
-      dur,
-      pos
-    );
-    keepWebViewAwakeInBackground(true);
-    dispatchMediaControlToWebView(action, -1L);
-  }
-
-  @SuppressWarnings("deprecation")
-  private void updateStandbyMediaSession(
-    String title,
-    String artist,
-    String album,
-    long durationMs,
-    long positionMs
-  ) {
-    standbyTitle = title != null && !title.trim().isEmpty() ? title.trim() : "StreamBridge";
-    standbyArtist = artist != null ? artist.trim() : "";
-    standbyAlbum = album != null ? album.trim() : "";
-    standbyDurationMs = Math.max(0L, durationMs);
-    standbyPositionMs = Math.max(0L, positionMs);
-
-    Handler mainHandler = new Handler(Looper.getMainLooper());
-    mainHandler.post(() -> {
-      try {
-        if (MediaPlaybackService.isSessionActive()) {
-          releaseStandbyMediaSession();
-          return;
-        }
-        if (standbySession == null) {
-          standbySession = new MediaSession(getContext(), "StreamBridgeStandbySession");
-          standbySession.setFlags(
-            MediaSession.FLAG_HANDLES_MEDIA_BUTTONS | MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS
-          );
-          try {
-            Intent mediaButtonIntent = new Intent(getContext(), MediaButtonIntentReceiver.class);
-            mediaButtonIntent.setAction(Intent.ACTION_MEDIA_BUTTON);
-            int mbFlags = PendingIntent.FLAG_UPDATE_CURRENT;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-              mbFlags |= PendingIntent.FLAG_MUTABLE;
-            }
-            PendingIntent mbPi = PendingIntent.getBroadcast(getContext(), 43, mediaButtonIntent, mbFlags);
-            standbySession.setMediaButtonReceiver(mbPi);
-          } catch (Exception ignored) {
-          }
-          standbySession.setCallback(new MediaSession.Callback() {
-            @Override
-            public boolean onMediaButtonEvent(Intent mediaButtonIntent) {
-              if (
-                mediaButtonIntent != null &&
-                Intent.ACTION_MEDIA_BUTTON.equals(mediaButtonIntent.getAction())
-              ) {
-                KeyEvent ke = Build.VERSION.SDK_INT >= 33
-                  ? mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent.class)
-                  : mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
-                if (ke != null) {
-                  int code = ke.getKeyCode();
-                  if (
-                    code == KeyEvent.KEYCODE_MEDIA_PLAY ||
-                    code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE ||
-                    code == KeyEvent.KEYCODE_HEADSETHOOK
-                  ) {
-                    if (ke.getAction() == KeyEvent.ACTION_DOWN && ke.getRepeatCount() == 0) {
-                      promoteStandbyAndDispatch("play");
-                    }
-                    return true;
-                  }
-                  if (code == KeyEvent.KEYCODE_MEDIA_NEXT) {
-                    if (ke.getAction() == KeyEvent.ACTION_DOWN && ke.getRepeatCount() == 0) {
-                      promoteStandbyAndDispatch("next");
-                    }
-                    return true;
-                  }
-                  if (code == KeyEvent.KEYCODE_MEDIA_PREVIOUS) {
-                    if (ke.getAction() == KeyEvent.ACTION_DOWN && ke.getRepeatCount() == 0) {
-                      promoteStandbyAndDispatch("previous");
-                    }
-                    return true;
-                  }
-                }
-              }
-              return super.onMediaButtonEvent(mediaButtonIntent);
-            }
-
-            @Override
-            public void onPlay() {
-              promoteStandbyAndDispatch("play");
-            }
-
-            @Override
-            public void onSkipToNext() {
-              promoteStandbyAndDispatch("next");
-            }
-
-            @Override
-            public void onSkipToPrevious() {
-              promoteStandbyAndDispatch("previous");
-            }
-          }, mainHandler);
-        }
-
-        MediaMetadata.Builder meta = new MediaMetadata.Builder()
-          .putString(MediaMetadata.METADATA_KEY_TITLE, standbyTitle)
-          .putString(MediaMetadata.METADATA_KEY_ARTIST, standbyArtist)
-          .putString(MediaMetadata.METADATA_KEY_ALBUM, standbyAlbum);
-        if (standbyDurationMs > 0L) {
-          meta.putLong(MediaMetadata.METADATA_KEY_DURATION, standbyDurationMs);
-        }
-        standbySession.setMetadata(meta.build());
-
-        long actions =
-          PlaybackState.ACTION_PLAY |
-          PlaybackState.ACTION_PLAY_PAUSE |
-          PlaybackState.ACTION_SKIP_TO_NEXT |
-          PlaybackState.ACTION_SKIP_TO_PREVIOUS;
-        PlaybackState pbState = new PlaybackState.Builder()
-          .setActions(actions)
-          .setState(PlaybackState.STATE_PAUSED, standbyPositionMs, 0.0f)
-          .build();
-        standbySession.setPlaybackState(pbState);
-        standbySession.setActive(true);
-        standbySessionActive = true;
-      } catch (Exception ignored) {
-      }
-    });
-  }
-
-  private void releaseStandbyMediaSession() {
-    standbySessionActive = false;
-    final MediaSession session = standbySession;
-    standbySession = null;
-    if (session != null) {
-      new Handler(Looper.getMainLooper()).post(() -> {
-        try {
-          session.setActive(false);
-          session.release();
-        } catch (Exception ignored) {
-        }
-      });
-    }
-  }
-
   private void keepWebViewAwakeInBackground(boolean keepAwake) {
     Activity activity = getActivity();
     if (activity == null || getBridge() == null || getBridge().getWebView() == null) return;
     final WebView wv = getBridge().getWebView();
     final boolean shouldKeep =
-      keepAwake ||
-      OfflineCacheService.isRunning() ||
-      MediaPlaybackService.isSessionActive() ||
-      standbySessionActive;
+      keepAwake || OfflineCacheService.isRunning() || MediaPlaybackService.isSessionActive();
     activity.runOnUiThread(() -> {
       try {
         if (shouldKeep) {
@@ -1050,7 +869,6 @@ public class MediaVolumePlugin extends Plugin {
     Double positionSec = call.getDouble("position", 0.0);
 
     if (!active) {
-      releaseStandbyMediaSession();
       MediaPlaybackService.stop(getContext());
       keepWebViewAwakeInBackground(false);
       JSObject res = new JSObject();
@@ -1059,22 +877,19 @@ public class MediaVolumePlugin extends Plugin {
       return;
     }
 
-    long durationMs = durationSec != null ? Math.max(0L, Math.round(durationSec * 1000.0)) : 0L;
-    long positionMs = positionSec != null ? Math.max(0L, Math.round(positionSec * 1000.0)) : 0L;
-
     if (!MediaPlaybackService.isSessionActive() && !isPlaying && !isBuffering) {
-      updateStandbyMediaSession(title, artist, album, durationMs, positionMs);
-      keepWebViewAwakeInBackground(true);
       JSObject res = new JSObject();
       res.put("active", false);
       call.resolve(res);
       return;
     }
 
-    releaseStandbyMediaSession();
     if (!MediaPlaybackService.isSessionActive()) {
       ensureNotificationPermissionIfNeeded();
     }
+
+    long durationMs = durationSec != null ? Math.max(0L, Math.round(durationSec * 1000.0)) : 0L;
+    long positionMs = positionSec != null ? Math.max(0L, Math.round(positionSec * 1000.0)) : 0L;
 
     MediaPlaybackService.startOrUpdate(
       getContext(),
@@ -1095,7 +910,6 @@ public class MediaVolumePlugin extends Plugin {
 
   @PluginMethod
   public void stopMediaPlayback(PluginCall call) {
-    releaseStandbyMediaSession();
     MediaPlaybackService.stop(getContext());
     keepWebViewAwakeInBackground(false);
 

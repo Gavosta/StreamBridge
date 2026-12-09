@@ -162,11 +162,11 @@ export const ServersView = memo(function ServersView({
               Format & Débit par défaut
             </div>
             <span className="font-mono-tabular text-xs font-semibold text-amber-400">
-              {preferredFormat.toUpperCase()} · {preferredBitrate} kbps · 48 kHz
+              {preferredFormat.toUpperCase()} · {preferredBitrate} kbps
             </span>
           </div>
           <p className="text-xs text-zinc-400">
-            Appliqué aux synchronisations serveurs, flux URL et téléchargements hors ligne (48 000 Hz).
+            Appliqué aux synchronisations serveurs, flux URL et téléchargements hors ligne.
           </p>
           <div className="flex flex-wrap items-center gap-2 pt-1">
             {(['mp3', 'wav', 'mp4'] as AudioQualityFormat[]).map((fmt) => (

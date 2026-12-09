@@ -132,17 +132,13 @@ export const EqualizerView = memo(function EqualizerView({
           {bands.map((band, idx) => (
             <div
               key={band.frequency}
-              data-no-sheet-drag="true"
-              className="flex flex-col items-center gap-2.5 py-3 rounded-xl bg-black/30 border border-white/6 touch-none select-none"
+              className="flex flex-col items-center gap-2.5 py-3 rounded-xl bg-black/30 border border-white/6"
             >
               <span className="font-mono-tabular text-[11px] font-medium text-amber-400">
                 {band.gain > 0 ? `+${band.gain.toFixed(1)}` : band.gain.toFixed(1)} dB
               </span>
 
-              <div
-                data-no-sheet-drag="true"
-                className={`${compact ? 'h-28' : 'h-36'} w-full flex items-center justify-center touch-none`}
-              >
+              <div className={`${compact ? 'h-28' : 'h-36'} flex items-center justify-center`}>
                 <input
                   type="range"
                   min={-12}
@@ -156,7 +152,7 @@ export const EqualizerView = memo(function EqualizerView({
                     writingMode: 'vertical-lr',
                     direction: 'rtl',
                   }}
-                  className={`${compact ? 'h-24' : 'h-32'} w-8 eq-vertical-slider disabled:opacity-40`}
+                  className={`${compact ? 'h-24' : 'h-32'} accent-amber-500 cursor-pointer disabled:opacity-40`}
                 />
               </div>
 

@@ -17,7 +17,7 @@ export function getSynthTrackBlobUrl(preset: SynthPreset, durationSec = 28): str
   const cached = synthBlobCache.get(cacheKey);
   if (cached) return cached;
 
-  const sampleRate = 48000;
+  const sampleRate = 22050;
   const numChannels = 2;
   const totalSamples = Math.floor(sampleRate * durationSec);
   const dataBytes = totalSamples * numChannels * 2;

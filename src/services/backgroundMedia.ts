@@ -52,10 +52,6 @@ let lastNativePositionSyncAt = 0;
 let lastNativeTrackId = '';
 let lastNativePlaying = false;
 let lastNativeBuffering = false;
-let lastWebMetadataKey = '';
-let lastWebPlaybackState: 'none' | 'paused' | 'playing' = 'none';
-let lastWebIsPlaying = false;
-let lastWebPositionSyncAt = 0;
 
 export function syncBackgroundMediaState(params: {
   track: Track | null;
@@ -74,36 +70,21 @@ export function syncBackgroundMediaState(params: {
   const safePosition =
     Number.isFinite(currentTime) && currentTime >= 0 ? currentTime : 0;
 
-  const plugin = getNativeMediaPlugin();
-
-  // 1. Web / Chromium / Electron / iOS MediaSession API
-  // When native Android MediaPlaybackService owns the system MediaSession, avoid publishing a competing
-  // WebView MediaMetadata/playbackState so Bluetooth AVRCP commands always route to StreamBridge.
-  if (!plugin?.updateMediaPlayback && typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+  // 1. Web / Chromium / iOS MediaSession API
+  if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
     try {
       const ms = navigator.mediaSession;
       if (!track) {
-        if (lastWebMetadataKey) {
-          ms.metadata = null;
-          lastWebMetadataKey = '';
-        }
-        if (lastWebPlaybackState !== 'none') {
-          ms.playbackState = 'none';
-          lastWebPlaybackState = 'none';
-        }
-        lastWebIsPlaying = false;
+        ms.metadata = null;
+        ms.playbackState = 'none';
       } else {
-        const artworkUrl =
-          track.artworkUrl && !track.artworkUrl.startsWith('blob:')
-            ? track.artworkUrl
-            : '/pwa-512x512.png';
-        const metaKey = `${track.id}|${track.title || ''}|${track.artist || ''}|${track.album || ''}|${artworkUrl}`;
-        if (typeof MediaMetadata !== 'undefined' && metaKey !== lastWebMetadataKey) {
-          lastWebMetadataKey = metaKey;
-          const artwork: MediaImage[] =
-            artworkUrl === '/pwa-512x512.png'
-              ? [{ src: artworkUrl, sizes: '512x512', type: 'image/png' }]
-              : [{ src: artworkUrl, sizes: '512x512' }];
+        if (typeof MediaMetadata !== 'undefined') {
+          const artwork: MediaImage[] = [];
+          if (track.artworkUrl && !track.artworkUrl.startsWith('blob:')) {
+            artwork.push({ src: track.artworkUrl, sizes: '512x512' });
+          } else {
+            artwork.push({ src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png' });
+          }
           ms.metadata = new MediaMetadata({
             title: track.title || 'StreamBridge',
             artist: track.artist || 'StreamBridge',
@@ -111,38 +92,20 @@ export function syncBackgroundMediaState(params: {
             artwork,
           });
         }
-        const nextPlaybackState = isPlaying || isBuffering ? 'playing' : 'paused';
-        const playbackStateChanged = nextPlaybackState !== lastWebPlaybackState;
-        const playingFlagChanged = isPlaying !== lastWebIsPlaying;
-        if (playbackStateChanged) {
-          ms.playbackState = nextPlaybackState;
-          lastWebPlaybackState = nextPlaybackState;
-        }
-        lastWebIsPlaying = isPlaying;
-        const now = Date.now();
+        ms.playbackState = isPlaying || isBuffering ? 'playing' : 'paused';
         if (
           typeof ms.setPositionState === 'function' &&
           !track.isLive &&
-          safeDuration > 0 &&
-          (playbackStateChanged || playingFlagChanged || now - lastWebPositionSyncAt >= 1500)
+          safeDuration > 0
         ) {
-          lastWebPositionSyncAt = now;
           try {
             ms.setPositionState({
               duration: safeDuration,
-              playbackRate: isPlaying || isBuffering ? 1 : 0,
-              position: Math.max(0, Math.min(safeDuration, safePosition)),
+              playbackRate: 1,
+              position: Math.min(safeDuration, safePosition),
             });
           } catch {
-            try {
-              ms.setPositionState({
-                duration: safeDuration,
-                playbackRate: 1,
-                position: Math.max(0, Math.min(safeDuration, safePosition)),
-              });
-            } catch {
-              // Ignore unsupported MediaSession setPositionState errors
-            }
+            // Some WebViews throw if duration/position mismatch slightly
           }
         }
       }
@@ -152,6 +115,7 @@ export function syncBackgroundMediaState(params: {
   }
 
   // 2. Android Native Foreground MediaPlaybackService
+  const plugin = getNativeMediaPlugin();
   if (!plugin?.updateMediaPlayback) return;
 
   if (!track) {
@@ -165,6 +129,10 @@ export function syncBackgroundMediaState(params: {
         // Ignore stop errors
       }
     }
+    return;
+  }
+
+  if (!lastNativeTrackId && !isPlaying && !isBuffering) {
     return;
   }
 
@@ -210,9 +178,7 @@ export function registerMediaControlHandlers(handlers: {
 }): () => void {
   const cleanups: Array<() => void> = [];
 
-  const plugin = getNativeMediaPlugin();
-
-  if (!plugin?.updateMediaPlayback && typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+  if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
     const ms = navigator.mediaSession;
     const trySet = (
       action: MediaSessionAction,
@@ -248,6 +214,7 @@ export function registerMediaControlHandlers(handlers: {
 
   let disposed = false;
   let nativeRemove: (() => Promise<void> | void) | null = null;
+  const plugin = getNativeMediaPlugin();
   if (typeof plugin?.addListener === 'function') {
     try {
       const maybeHandleOrPromise = plugin.addListener('mediaControl', (ev) => {

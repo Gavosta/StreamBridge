@@ -676,7 +676,6 @@ async function syncPlexDirect(params: {
           : undefined,
         format: params.preferredFormat.toUpperCase(),
         bitrate: `${params.preferredBitrate} kbps`,
-        sampleRate: 48000,
         genre: resolvedGenres?.[0] || 'Plex',
         genres: resolvedGenres,
         addedAt: Date.now(),
@@ -1065,7 +1064,6 @@ async function syncKodiDirect(params: {
         streamUrl: `${rootBase}/vfs/${encodeURIComponent(s.file)}`,
         format: params.preferredFormat.toUpperCase(),
         bitrate: `${params.preferredBitrate} kbps`,
-        sampleRate: 48000,
         genre: s.genre?.[0] || 'Kodi',
         addedAt: Date.now(),
         serverName: 'Kodi (Direct)',
@@ -1209,14 +1207,10 @@ export async function syncSubsonicServer(params: {
         album: entry.album || pl.name,
         duration: entry.duration || 0,
         sourceType: 'subsonic',
-        streamUrl: buildUrl('stream.view', {
-          id: entry.id,
-          maxBitRate: String(params.preferredBitrate || 320),
-        }),
+        streamUrl: buildUrl('stream.view', { id: entry.id }),
         artworkUrl: entry.coverArt ? buildUrl('getCoverArt.view', { id: entry.coverArt }) : undefined,
         format: (entry.suffix || params.preferredFormat).toUpperCase(),
         bitrate: entry.bitRate ? `${entry.bitRate} kbps` : `${params.preferredBitrate} kbps`,
-        sampleRate: 48000,
         genre: entry.genre?.trim() || 'Subsonic',
         addedAt: Date.now(),
         serverName: 'Subsonic (Direct)',
@@ -1330,7 +1324,6 @@ export async function syncAmazonBridgeServer(params: {
         artworkUrl: tr.artworkUrl,
         format: (tr.format || params.preferredFormat).toUpperCase(),
         bitrate: `${params.preferredBitrate} kbps`,
-        sampleRate: 48000,
         genre: 'Amazon Music',
         addedAt: Date.now(),
         serverName: 'Amazon Music',
@@ -1402,7 +1395,6 @@ export function parseM3uPlaylistText(
         streamUrl: line,
         format: preferredFormat.toUpperCase(),
         bitrate: `${preferredBitrate} kbps`,
-        sampleRate: 48000,
         genre: provider === 'amazon' ? 'Amazon Music' : 'M3U Playlist',
         addedAt: Date.now(),
         serverName: provider === 'amazon' ? 'Amazon Music' : 'Playlist M3U',
@@ -1945,19 +1937,6 @@ export async function pushPlaylistToServer(params: {
 
 const verifiedProxyConnections = new Set<string>();
 
-export function isProxyConnectionVerified(track: Track): boolean {
-  if (track.isOffline || !track.streamUrl || !track.streamUrl.startsWith('/api/proxy/stream?')) {
-    return true;
-  }
-  try {
-    const q = new URLSearchParams(track.streamUrl.split('?')[1] || '');
-    const connId = q.get('conn') || '';
-    return Boolean(connId && verifiedProxyConnections.has(connId));
-  } catch {
-    return false;
-  }
-}
-
 export function invalidateProxyConnection(streamUrl?: string): void {
   if (!streamUrl || !streamUrl.startsWith('/api/proxy/stream?')) return;
   try {
@@ -1966,6 +1945,17 @@ export function invalidateProxyConnection(streamUrl?: string): void {
     if (connId) verifiedProxyConnections.delete(connId);
   } catch {
     // Ignore parse error
+  }
+}
+
+export function isProxyConnectionVerified(streamUrl?: string): boolean {
+  if (!streamUrl || !streamUrl.startsWith('/api/proxy/stream?')) return false;
+  try {
+    const q = new URLSearchParams(streamUrl.split('?')[1] || '');
+    const connId = q.get('conn');
+    return Boolean(connId && verifiedProxyConnections.has(connId));
+  } catch {
+    return false;
   }
 }
 

@@ -178,10 +178,7 @@ async function fetchDirectGitHubUpdates(cleanRepo: string): Promise<GitHubUpdate
       }
     } else if (typeof window !== 'undefined' && window.streamBridgeNative?.getOtaStatus) {
       const status = await window.streamBridgeNative.getOtaStatus();
-      if (
-        status?.activeOtaVersion &&
-        (!currentVersion || isRemoteVersionNewer(status.activeOtaVersion, currentVersion))
-      ) {
+      if (status?.activeOtaVersion) {
         currentVersion = status.activeOtaVersion;
       }
     }

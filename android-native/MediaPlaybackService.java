@@ -20,7 +20,6 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
-import android.view.KeyEvent;
 import java.util.concurrent.atomic.AtomicReference;
 
 public class MediaPlaybackService extends Service {
@@ -46,7 +45,6 @@ public class MediaPlaybackService extends Service {
   }
 
   private static final long PAUSE_LOCK_GRACE_MS = 15 * 60 * 1000L;
-  private static final long EXTERNAL_PLAY_BUFFER_TIMEOUT_MS = 8000L;
   private static final AtomicReference<MediaPlaybackService> instanceRef = new AtomicReference<>(null);
   private static final AtomicReference<ControlListener> controlListenerRef = new AtomicReference<>(null);
   private static final Object pendingControlLock = new Object();
@@ -69,27 +67,13 @@ public class MediaPlaybackService extends Service {
   private WifiManager.WifiLock wifiLock;
   private final Handler mainHandler = new Handler(Looper.getMainLooper());
   private final Runnable releaseLocksRunnable = this::releaseLocks;
-  private final Runnable bufferingTimeoutRunnable = () -> {
-    if (!playingNow && bufferingNow) {
-      bufferingNow = false;
-      applyStateAndNotification(
-        false,
-        false,
-        lastTitle,
-        lastArtist,
-        lastAlbum,
-        lastDurationMs,
-        lastPositionMs
-      );
-    }
-  };
 
   private final BroadcastReceiver becomingNoisyReceiver = new BroadcastReceiver() {
     @Override
     public void onReceive(Context context, Intent intent) {
       if (intent != null && AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())) {
-        if (playingNow || bufferingNow) {
-          mainHandler.post(() -> handleExternalPauseRequest());
+        if (playingNow) {
+          dispatchControl("pause", -1L);
         }
       }
     }
@@ -349,137 +333,19 @@ public class MediaPlaybackService extends Service {
     return builder.build();
   }
 
-  private void handleExternalPlayRequest() {
-    acquireLocks();
-    if (!playingNow && !bufferingNow) {
-      bufferingNow = true;
-      sessionActive = true;
-      mainHandler.removeCallbacks(bufferingTimeoutRunnable);
-      mainHandler.postDelayed(bufferingTimeoutRunnable, EXTERNAL_PLAY_BUFFER_TIMEOUT_MS);
-      applyStateAndNotification(
-        false,
-        true,
-        lastTitle,
-        lastArtist,
-        lastAlbum,
-        lastDurationMs,
-        lastPositionMs
-      );
-    }
-    dispatchControl("play", -1L);
-  }
-
-  private void handleExternalPauseRequest() {
-    mainHandler.removeCallbacks(bufferingTimeoutRunnable);
-    if (playingNow || bufferingNow) {
-      playingNow = false;
-      bufferingNow = false;
-      sessionActive = true;
-      applyStateAndNotification(
-        false,
-        false,
-        lastTitle,
-        lastArtist,
-        lastAlbum,
-        lastDurationMs,
-        lastPositionMs
-      );
-    }
-    dispatchControl("pause", -1L);
-  }
-
-  private boolean handleMediaKeyEvent(KeyEvent ke) {
-    if (ke == null) return false;
-    int code = ke.getKeyCode();
-    boolean isTrackedKey =
-      code == KeyEvent.KEYCODE_MEDIA_PLAY ||
-      code == KeyEvent.KEYCODE_MEDIA_PAUSE ||
-      code == KeyEvent.KEYCODE_MEDIA_STOP ||
-      code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE ||
-      code == KeyEvent.KEYCODE_HEADSETHOOK ||
-      code == KeyEvent.KEYCODE_MEDIA_NEXT ||
-      code == KeyEvent.KEYCODE_MEDIA_PREVIOUS;
-
-    if (!isTrackedKey) return false;
-    if (ke.getAction() != KeyEvent.ACTION_DOWN) {
-      return true;
-    }
-    if (ke.getRepeatCount() != 0) {
-      return true;
-    }
-
-    if (code == KeyEvent.KEYCODE_MEDIA_PLAY) {
-      handleExternalPlayRequest();
-      return true;
-    }
-    if (code == KeyEvent.KEYCODE_MEDIA_PAUSE || code == KeyEvent.KEYCODE_MEDIA_STOP) {
-      handleExternalPauseRequest();
-      return true;
-    }
-    if (code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || code == KeyEvent.KEYCODE_HEADSETHOOK) {
-      if (playingNow || bufferingNow) {
-        handleExternalPauseRequest();
-      } else {
-        handleExternalPlayRequest();
-      }
-      return true;
-    }
-    if (code == KeyEvent.KEYCODE_MEDIA_NEXT) {
-      acquireLocks();
-      dispatchControl("next", -1L);
-      return true;
-    }
-    acquireLocks();
-    dispatchControl("previous", -1L);
-    return true;
-  }
-
-  @SuppressWarnings("deprecation")
   private void initMediaSession() {
     if (mediaSession != null) return;
     mediaSession = new MediaSession(this, "StreamBridgeMediaSession");
-    mediaSession.setFlags(
-      MediaSession.FLAG_HANDLES_MEDIA_BUTTONS | MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS
-    );
-
-    try {
-      Intent mediaButtonIntent = new Intent(this, MediaButtonIntentReceiver.class);
-      mediaButtonIntent.setAction(Intent.ACTION_MEDIA_BUTTON);
-      int mbFlags = PendingIntent.FLAG_UPDATE_CURRENT;
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        mbFlags |= PendingIntent.FLAG_MUTABLE;
-      }
-      PendingIntent mbPi = PendingIntent.getBroadcast(this, 42, mediaButtonIntent, mbFlags);
-      mediaSession.setMediaButtonReceiver(mbPi);
-    } catch (Exception ignored) {
-    }
-
     mediaSession.setCallback(new MediaSession.Callback() {
       @Override
-      @SuppressWarnings("deprecation")
-      public boolean onMediaButtonEvent(Intent mediaButtonIntent) {
-        if (
-          mediaButtonIntent != null &&
-          Intent.ACTION_MEDIA_BUTTON.equals(mediaButtonIntent.getAction())
-        ) {
-          KeyEvent ke = Build.VERSION.SDK_INT >= 33
-            ? mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent.class)
-            : mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
-          if (handleMediaKeyEvent(ke)) {
-            return true;
-          }
-        }
-        return super.onMediaButtonEvent(mediaButtonIntent);
-      }
-
-      @Override
       public void onPlay() {
-        handleExternalPlayRequest();
+        acquireLocks();
+        dispatchControl("play", -1L);
       }
 
       @Override
       public void onPause() {
-        handleExternalPauseRequest();
+        dispatchControl("pause", -1L);
       }
 
       @Override
@@ -497,7 +363,19 @@ public class MediaPlaybackService extends Service {
       @Override
       public void onStop() {
         // Keep session active & paused so external Bluetooth / Android Auto devices can resume seamlessly later
-        handleExternalPauseRequest();
+        playingNow = false;
+        bufferingNow = false;
+        sessionActive = true;
+        applyStateAndNotification(
+          false,
+          false,
+          lastTitle,
+          lastArtist,
+          lastAlbum,
+          lastDurationMs,
+          lastPositionMs
+        );
+        dispatchControl("pause", -1L);
       }
 
       @Override
@@ -505,7 +383,7 @@ public class MediaPlaybackService extends Service {
         acquireLocks();
         dispatchControl("seekTo", Math.max(0L, pos));
       }
-    }, mainHandler);
+    });
     mediaSession.setActive(true);
   }
 
@@ -632,9 +510,6 @@ public class MediaPlaybackService extends Service {
     long durationMs,
     long positionMs
   ) {
-    if (isPlaying || !isBuffering) {
-      mainHandler.removeCallbacks(bufferingTimeoutRunnable);
-    }
     if (isPlaying || isBuffering) {
       acquireLocks();
     } else {
@@ -659,7 +534,6 @@ public class MediaPlaybackService extends Service {
     playingNow = false;
     bufferingNow = false;
     foregroundStarted = false;
-    mainHandler.removeCallbacks(bufferingTimeoutRunnable);
     releaseLocks();
     if (mediaSession != null) {
       try {
@@ -701,7 +575,6 @@ public class MediaPlaybackService extends Service {
   }
 
   @Override
-  @SuppressWarnings("deprecation")
   public int onStartCommand(Intent intent, int flags, int startId) {
     if (intent == null && !playingNow && !bufferingNow && !sessionActive) {
       shutdownService();
@@ -712,22 +585,6 @@ public class MediaPlaybackService extends Service {
       shutdownService();
       return START_NOT_STICKY;
     }
-    if (Intent.ACTION_MEDIA_BUTTON.equals(action)) {
-      sessionActive = true;
-      acquireLocks();
-      if (!foregroundStarted) {
-        ensureForegroundNotification(
-          buildNotification(playingNow, bufferingNow, lastTitle, lastArtist, lastAlbum)
-        );
-      }
-      KeyEvent ke = intent != null
-        ? (Build.VERSION.SDK_INT >= 33
-          ? intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent.class)
-          : intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT))
-        : null;
-      handleMediaKeyEvent(ke);
-      return START_STICKY;
-    }
     if (ACTION_TOGGLE.equals(action) || ACTION_NEXT.equals(action) || ACTION_PREV.equals(action)) {
       if (!foregroundStarted) {
         ensureForegroundNotification(
@@ -735,10 +592,11 @@ public class MediaPlaybackService extends Service {
         );
       }
       if (ACTION_TOGGLE.equals(action)) {
-        if (playingNow || bufferingNow) {
-          handleExternalPauseRequest();
+        if (playingNow) {
+          dispatchControl("pause", -1L);
         } else {
-          handleExternalPlayRequest();
+          acquireLocks();
+          dispatchControl("play", -1L);
         }
       } else if (ACTION_NEXT.equals(action)) {
         acquireLocks();
@@ -766,10 +624,6 @@ public class MediaPlaybackService extends Service {
       if (intent.hasExtra(EXTRA_POSITION_MS)) {
         lastPositionMs = Math.max(0L, intent.getLongExtra(EXTRA_POSITION_MS, 0L));
       }
-    }
-
-    if (playingNow || !bufferingNow) {
-      mainHandler.removeCallbacks(bufferingTimeoutRunnable);
     }
 
     if (playingNow || bufferingNow) {
@@ -819,7 +673,6 @@ public class MediaPlaybackService extends Service {
     playingNow = false;
     bufferingNow = false;
     foregroundStarted = false;
-    mainHandler.removeCallbacks(bufferingTimeoutRunnable);
     if (noisyReceiverRegistered) {
       try {
         unregisterReceiver(becomingNoisyReceiver);

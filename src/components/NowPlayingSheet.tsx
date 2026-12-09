@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import {
   CheckCircle2,
-  ChevronDown,
   Download,
   Edit3,
   FileText,
@@ -19,13 +18,9 @@ import {
   SkipBack,
   SkipForward,
   SlidersHorizontal,
-  Volume1,
-  Volume2,
-  VolumeX,
 } from 'lucide-react';
 import { EqBand, Playlist, RepeatMode, Track } from '../types/audio';
 import { formatDuration } from '../utils/formatters';
-import { isMobilePlatform } from '../utils/platform';
 import { EqualizerView } from './EqualizerView';
 import { TrackArtwork } from './TrackArtwork';
 
@@ -74,8 +69,6 @@ interface NowPlayingSheetProps {
   isBuffering: boolean;
   currentTime: number;
   duration: number;
-  volume?: number;
-  isMuted?: boolean;
   shuffle: boolean;
   repeatMode: RepeatMode;
   isDownloading: boolean;
@@ -94,8 +87,6 @@ interface NowPlayingSheetProps {
   onNext: () => void;
   onPrevious: () => void;
   onSeek: (sec: number) => void;
-  onVolumeChange?: (volume: number) => void;
-  onToggleMute?: () => void;
   onToggleShuffle: () => void;
   onCycleRepeat: () => void;
   onDownloadOffline: (track: Track) => void;
@@ -122,8 +113,6 @@ export function NowPlayingSheet({
   isBuffering,
   currentTime,
   duration,
-  volume = 1,
-  isMuted = false,
   shuffle,
   repeatMode,
   isDownloading,
@@ -142,8 +131,6 @@ export function NowPlayingSheet({
   onNext,
   onPrevious,
   onSeek,
-  onVolumeChange,
-  onToggleMute,
   onToggleShuffle,
   onCycleRepeat,
   onDownloadOffline,
@@ -169,7 +156,6 @@ export function NowPlayingSheet({
   const [fetchingLyrics, setFetchingLyrics] = useState(false);
   const [dragOffsetY, setDragOffsetY] = useState(0);
   const [isDraggingSheet, setIsDraggingSheet] = useState(false);
-  const showVolumeControl = !isMobilePlatform();
 
   const sheetRootRef = useRef<HTMLDivElement | null>(null);
   const lyricsContainerRef = useRef<HTMLDivElement | null>(null);
@@ -529,17 +515,6 @@ export function NowPlayingSheet({
         className="w-full max-w-lg mx-auto px-6 pb-2 flex flex-col items-center shrink-0 select-none"
       >
         <div className="w-full relative flex items-center justify-center min-h-[42px] mb-1">
-          <button
-            type="button"
-            data-no-drag="true"
-            onClick={onClose}
-            aria-label="Réduire le lecteur"
-            title="Réduire le lecteur (Échap)"
-            className="absolute left-0 top-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] -ml-2 rounded-full flex items-center justify-center text-white/75 hover:text-white hover:bg-white/10 transition-colors"
-          >
-            <ChevronDown className="w-5 h-5" />
-          </button>
-
           <div
             role="button"
             tabIndex={0}
@@ -657,7 +632,6 @@ export function NowPlayingSheet({
                   <p className="text-xs text-white/50 font-mono-tabular truncate mt-1">
                     {track.format || 'MP3'}
                     {track.bitrate ? ` · ${track.bitrate}` : ''}
-                    {track.sampleRate ? ` · ${track.sampleRate} Hz` : ''}
                     {track.year ? ` · ${track.year}` : ''}
                     {track.isOffline ? ' · Hors ligne' : ''}
                   </p>
@@ -702,7 +676,7 @@ export function NowPlayingSheet({
                           >
                             {track.isOffline
                               ? 'Supprimer du cache hors ligne'
-                              : 'Mettre en cache (320 kbps · 48 kHz)'}
+                              : 'Mettre en cache (320 kbps)'}
                           </button>
                         )}
                         {onRemoveFromPlaylist && activePlaylistMatch && (
@@ -1079,50 +1053,14 @@ export function NowPlayingSheet({
           </div>
 
           {/* Bottom Utility Dock */}
-          <div className="flex items-center justify-between gap-4 pt-1">
-            {showVolumeControl && onVolumeChange && onToggleMute ? (
-              <div className="flex items-center gap-2 min-w-0">
-                <button
-                  type="button"
-                  onClick={onToggleMute}
-                  aria-label={isMuted || volume === 0 ? 'Activer le son' : 'Couper le son'}
-                  className="min-w-[38px] min-h-[38px] rounded-xl flex items-center justify-center text-white/70 hover:text-white hover:bg-white/10 transition-colors shrink-0"
-                >
-                  {isMuted || volume === 0 ? (
-                    <VolumeX className="w-4 h-4" />
-                  ) : volume < 0.5 ? (
-                    <Volume1 className="w-4 h-4" />
-                  ) : (
-                    <Volume2 className="w-4 h-4" />
-                  )}
-                </button>
-                <input
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.02}
-                  value={isMuted ? 0 : volume}
-                  onChange={(e) => onVolumeChange(Number(e.target.value))}
-                  aria-label="Volume"
-                  style={{
-                    background: `linear-gradient(to right, #92d813 ${Math.round(
-                      (isMuted ? 0 : volume) * 100
-                    )}%, rgba(255,255,255,0.22) ${Math.round((isMuted ? 0 : volume) * 100)}%)`,
-                  }}
-                  className="studio-slider w-28 sm:w-36 h-1 rounded-full"
-                />
-              </div>
-            ) : (
-              <div />
-            )}
-
+          <div className="flex items-center justify-end pt-1">
             <button
               onClick={() => {
                 onClose();
                 onOpenQueue();
               }}
               aria-label="File d'attente"
-              className="min-w-[48px] min-h-[44px] rounded-xl flex items-center justify-center text-white/70 hover:text-white hover:bg-white/10 transition-colors shrink-0"
+              className="min-w-[48px] min-h-[44px] rounded-xl flex items-center justify-center text-white/70 hover:text-white hover:bg-white/10 transition-colors"
             >
               <ListMusic className="w-5 h-5" />
             </button>

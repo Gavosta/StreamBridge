@@ -125,7 +125,7 @@ export const SettingsView = memo(function SettingsView({
           Paramètres
         </h1>
         <p className="text-sm text-zinc-400 mt-1">
-          Personnalisez l’écran d’accueil, le cache hors ligne (320 kbps · 48 kHz) et la sortie audio.
+          Personnalisez l’écran d’accueil, le cache hors ligne (320 kbps) et la sortie audio.
         </p>
       </div>
 
@@ -288,7 +288,7 @@ export const SettingsView = memo(function SettingsView({
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 text-sm font-semibold text-white">
             <HardDrive className="w-4 h-4 text-emerald-400" />
-            <span>Cache Hors Ligne (320 kbps · 48 kHz)</span>
+            <span>Cache Hors Ligne (320 kbps)</span>
           </div>
           <span className="font-mono-tabular text-xs text-zinc-400">
             {offlineCount} titre{offlineCount > 1 ? 's' : ''}
@@ -301,8 +301,8 @@ export const SettingsView = memo(function SettingsView({
 
         <div className="space-y-2 pt-1">
           <ToggleRow
-            label="Forcer le débit à 320 kbps · 48 000 Hz"
-            description="Demande et enregistre systématiquement l’audio hors ligne en 320 kbps · 48 kHz"
+            label="Forcer le débit à 320 kbps"
+            description="Demande et enregistre systématiquement le flux hors ligne en 320 kbps"
             checked={cacheOptions.enforce320Kbps}
             onToggle={() => toggleCache('enforce320Kbps')}
           />
@@ -375,7 +375,7 @@ export const SettingsView = memo(function SettingsView({
           </div>
 
           <div className="space-y-2">
-            <div className="text-xs font-medium text-zinc-400">Débit & échantillonnage</div>
+            <div className="text-xs font-medium text-zinc-400">Débit audio</div>
             <div className="grid grid-cols-3 gap-1.5">
               {([320, 256, 192] as AudioBitrate[]).map((rate) => (
                 <button
@@ -390,9 +390,6 @@ export const SettingsView = memo(function SettingsView({
                   {rate} kbps
                 </button>
               ))}
-            </div>
-            <div className="font-mono-tabular text-[11px] text-zinc-400">
-              Sortie moteur & cache cible : {preferredBitrate} kbps · 48 000 Hz
             </div>
           </div>
         </div>

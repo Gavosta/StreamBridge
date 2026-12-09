@@ -8,8 +8,7 @@ import express from 'express';
 import type { Request, Response } from 'express';
 
 const PORT = Number(process.env.PORT) || 3000;
-const HOST = process.env.HOST || '0.0.0.0';
-const IS_LOCAL_DESKTOP = process.env.STREAMBRIDGE_DESKTOP === '1';
+const HOST = '0.0.0.0';
 const APP_ROOT = process.env.STREAMBRIDGE_ROOT
   ? path.resolve(process.env.STREAMBRIDGE_ROOT)
   : process.cwd();
@@ -63,10 +62,6 @@ async function assertSafeExternalUrl(rawUrl: string): Promise<URL> {
 
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error('Seuls les protocoles HTTP et HTTPS sont autorisés.');
-  }
-
-  if (IS_LOCAL_DESKTOP) {
-    return parsed;
   }
 
   const hostname = parsed.hostname.toLowerCase();
@@ -684,7 +679,6 @@ async function createApp() {
           bitrate: item.Media?.[0]?.bitrate
             ? `${Math.max(item.Media[0].bitrate, preferredBitrate)} kbps`
             : `${preferredBitrate} kbps`,
-          sampleRate: 48000,
           fileSize: part.size,
           genre: resolvedGenres?.[0] || 'Plex Server',
           genres: resolvedGenres,
@@ -1251,8 +1245,6 @@ async function createApp() {
             streamUrl: buildStreamProxyUrl(connId, vfsPath),
             artworkUrl: thumbPath ? buildStreamProxyUrl(connId, thumbPath) : undefined,
             format: ext && ext.length <= 5 ? ext : 'FLAC',
-            bitrate: '320 kbps',
-            sampleRate: 48000,
             genre: Array.isArray(s.genre) && s.genre[0] ? s.genre[0] : 'Kodi',
             year: s.year && s.year > 0 ? s.year : undefined,
             addedAt: Date.now(),
@@ -1318,7 +1310,6 @@ async function createApp() {
       const serverUrl = String(req.body?.serverUrl || '').trim();
       const username = String(req.body?.username || '').trim();
       const password = String(req.body?.password || '').trim();
-      const preferredBitrate = Number(req.body?.preferredBitrate || 320);
 
       if (!serverUrl || !username || !password) {
         return res.status(400).json({ error: 'URL, identifiant et mot de passe requis.' });
@@ -1399,16 +1390,12 @@ async function createApp() {
             album: entry.album || pl.name,
             duration: entry.duration || 0,
             sourceType: 'subsonic',
-            streamUrl: buildStreamProxyUrl(
-              connId,
-              `/rest/stream.view?id=${encodeURIComponent(entry.id)}&maxBitRate=${preferredBitrate}`
-            ),
+            streamUrl: buildStreamProxyUrl(connId, `/rest/stream.view?id=${encodeURIComponent(entry.id)}`),
             artworkUrl: entry.coverArt
               ? buildStreamProxyUrl(connId, `/rest/getCoverArt.view?id=${encodeURIComponent(entry.coverArt)}`)
               : undefined,
             format: (entry.suffix || 'MP3').toUpperCase(),
-            bitrate: entry.bitRate ? `${entry.bitRate} kbps` : `${preferredBitrate} kbps`,
-            sampleRate: 48000,
+            bitrate: entry.bitRate ? `${entry.bitRate} kbps` : undefined,
             fileSize: entry.size,
             genre: entry.genre?.trim() || 'Subsonic',
             addedAt: Date.now(),
@@ -2376,14 +2363,6 @@ async function createApp() {
     }
   });
 
-  app.options('/api/proxy/stream', (_req: Request, res: Response) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Range, Content-Type');
-    res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges, Content-Type');
-    res.status(204).end();
-  });
-
   app.get('/api/proxy/stream', async (req: Request, res: Response) => {
     try {
       const connId = String(req.query.conn || '');
@@ -2408,13 +2387,6 @@ async function createApp() {
           }
         }
       }
-      if (
-        conn.provider === 'subsonic' &&
-        relPath.startsWith('/rest/stream.view') &&
-        !target.searchParams.has('maxBitRate')
-      ) {
-        target.searchParams.set('maxBitRate', '320');
-      }
 
       const forwardHeaders: Record<string, string> = { ...conn.headers };
       if (typeof req.headers.range === 'string') {
@@ -2427,10 +2399,6 @@ async function createApp() {
       }
 
       res.status(upstream.status);
-      res.setHeader('Access-Control-Allow-Origin', '*');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Range, Content-Type');
-      res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges, Content-Type');
       const copyHeaders = ['content-type', 'content-length', 'content-range', 'accept-ranges', 'cache-control'];
       for (const h of copyHeaders) {
         const val = upstream.headers.get(h);
@@ -2542,55 +2510,18 @@ export class ErrorOverlay {
     app.use(vite.middlewares);
   } else {
     const otaDir = process.env.OTA_DIST_DIR ? path.resolve(process.env.OTA_DIST_DIR) : '';
-    const bundledDistDir = path.resolve(APP_ROOT, 'dist');
-    const resolveActiveDistDir = () =>
+    const distDir =
       otaDir && fsSync.existsSync(path.join(otaDir, 'index.html'))
         ? otaDir
-        : bundledDistDir;
-
-    app.use((req: Request, res: Response, next) => {
-      if (req.method !== 'GET' && req.method !== 'HEAD') {
-        next();
-        return;
-      }
-      const activeDistDir = resolveActiveDistDir();
-      const rawPath = req.path === '/' ? 'index.html' : req.path;
-      const safeRel = path
-        .normalize(rawPath)
-        .replace(/^(\.\.(\/|\\|$))+/, '')
-        .replace(/^[/\\]+/, '');
-      const candidate = path.resolve(activeDistDir, safeRel);
-      const normalizedRel = safeRel.replace(/\\/g, '/');
-      if (
-        (candidate === activeDistDir || candidate.startsWith(activeDistDir + path.sep)) &&
-        fsSync.existsSync(candidate) &&
-        fsSync.statSync(candidate).isFile()
-      ) {
-        if (
-          normalizedRel === 'index.html' ||
-          normalizedRel === 'ota-manifest.json' ||
-          normalizedRel === 'sw.js'
-        ) {
-          res.setHeader('Cache-Control', 'no-store, must-revalidate');
-        }
-        res.sendFile(candidate);
-        return;
-      }
-      next();
-    });
-
+        : path.resolve(APP_ROOT, 'dist');
+    app.use(express.static(distDir));
     app.get('/{*splat}', (_req: Request, res: Response) => {
-      const activeDistDir = resolveActiveDistDir();
-      res.setHeader('Cache-Control', 'no-store, must-revalidate');
-      res.sendFile(path.join(activeDistDir, 'index.html'));
+      res.sendFile(path.join(distDir, 'index.html'));
     });
   }
 
-  const server = app.listen(PORT, HOST, () => {
+  app.listen(PORT, HOST, () => {
     console.log(`StreamBridge server listening on http://${HOST}:${PORT}`);
-  });
-  server.on('error', (err) => {
-    console.error('StreamBridge HTTP server error:', err);
   });
 }
 

@@ -552,8 +552,9 @@ export function useStreamBridge() {
         savedPos.time > 0
       ) {
         resolvedTime =
-          restoredTrack.duration > 0
-            ? Math.min(savedPos.time, Math.max(0, restoredTrack.duration - 0.5))
+          restoredTrack.duration > 0 &&
+          savedPos.time >= Math.max(0, restoredTrack.duration - 1.5)
+            ? 0
             : savedPos.time;
       }
     }
@@ -1228,14 +1229,6 @@ export function useStreamBridge() {
 
   const isMutedRef = useRef(isMuted);
   isMutedRef.current = isMuted;
-  const isPlayingRef = useRef(isPlaying);
-  isPlayingRef.current = isPlaying;
-  const isBufferingRef = useRef(isBuffering);
-  isBufferingRef.current = isBuffering;
-  const lastPlayInitiatedRef = useRef<{ trackId: string; at: number }>({
-    trackId: '',
-    at: 0,
-  });
 
   // Initialize hardware volume from Android STREAM_MUSIC on native mobile and listen to physical volume buttons.
   useEffect(() => {
@@ -1354,6 +1347,8 @@ export function useStreamBridge() {
   historyIdsRef.current = historyIds;
   const lastSavedTimeAtRef = useRef(0);
   const vaultHydratedRef = useRef(false);
+  const playbackIntentIdRef = useRef(0);
+  const pendingProxyCheckRef = useRef(false);
 
   const buildVaultSnapshot = useCallback((): StreamBridgeVaultPayload => {
     const s = stateRef.current;
@@ -1694,46 +1689,38 @@ export function useStreamBridge() {
   );
 
   const startPlaybackWithProxyCheck = useCallback(
-    (activeTrack: Track, startTimeSec = 0, fromExternalControl = false) => {
+    (activeTrack: Track, startTimeSec = 0) => {
+      const intentId = playbackIntentIdRef.current;
       const needsProxyPrecheck =
         !activeTrack.isOffline &&
         Boolean(activeTrack.streamUrl) &&
         activeTrack.streamUrl.startsWith('/api/proxy/stream?') &&
-        !isProxyConnectionVerified(activeTrack);
+        !isProxyConnectionVerified(activeTrack.streamUrl);
 
       if (needsProxyPrecheck) {
-        audioEngine.prepareForAsyncPlayback(!fromExternalControl);
-        isBufferingRef.current = true;
-        setIsBuffering(true);
+        pendingProxyCheckRef.current = true;
         void ensureProxyConnection(activeTrack, stateRef.current.servers).finally(() => {
-          if (stateRef.current.currentTrackId === activeTrack.id) {
-            void audioEngine.loadAndPlay(activeTrack, true, startTimeSec, fromExternalControl);
+          if (playbackIntentIdRef.current === intentId) {
+            pendingProxyCheckRef.current = false;
+            if (stateRef.current.currentTrackId === activeTrack.id) {
+              void audioEngine.loadAndPlay(activeTrack, true, startTimeSec);
+            }
           }
         });
       } else {
-        if (fromExternalControl) {
-          audioEngine.prepareForAsyncPlayback();
-        } else {
-          audioEngine.primeForUserGesture();
-        }
-        void audioEngine.loadAndPlay(activeTrack, true, startTimeSec, fromExternalControl);
+        pendingProxyCheckRef.current = false;
+        void audioEngine.loadAndPlay(activeTrack, true, startTimeSec);
       }
     },
     []
   );
 
   const playTrackInternal = useCallback(
-    (
-      track: Track,
-      pushToHistory = true,
-      startTimeSec = 0,
-      fromExternalControl = false
-    ) => {
-      if (fromExternalControl) {
-        audioEngine.prepareForAsyncPlayback();
-      } else {
-        audioEngine.primeForUserGesture();
-      }
+    (track: Track, pushToHistory = true, startTimeSec = 0) => {
+      playbackIntentIdRef.current += 1;
+      pendingProxyCheckRef.current = false;
+      audioEngine.unlockFromUserGesture();
+
       const prevId = stateRef.current.currentTrackId;
       if (pushToHistory && prevId && prevId !== track.id) {
         setHistoryIds((prev) => {
@@ -1750,8 +1737,6 @@ export function useStreamBridge() {
 
       stateRef.current.currentTrackId = activeTrack.id;
       setCurrentTrackId(activeTrack.id);
-      lastPlayInitiatedRef.current = { trackId: activeTrack.id, at: Date.now() };
-      isBufferingRef.current = true;
       setIsBuffering(true);
       currentTimeRef.current = resumeAt;
       setCurrentTime(resumeAt);
@@ -1762,13 +1747,13 @@ export function useStreamBridge() {
       );
       syncBackgroundMediaState({
         track: activeTrack,
-        isPlaying: isPlayingRef.current,
+        isPlaying: true,
         isBuffering: true,
         duration: activeTrack.duration || 0,
         currentTime: resumeAt,
       });
 
-      startPlaybackWithProxyCheck(activeTrack, resumeAt, fromExternalControl);
+      startPlaybackWithProxyCheck(activeTrack, resumeAt);
       void prewarmTrackArtwork(activeTrack);
 
       const allTracks = stateRef.current.tracks;
@@ -1795,160 +1780,159 @@ export function useStreamBridge() {
     [persistPlaybackPosition, startPlaybackWithProxyCheck]
   );
 
-  const playNext = useCallback(
-    (fromExternalControl = false) => {
-      const isExternal = fromExternalControl === true;
-      const {
-        tracks: allTracks,
-        currentTrackId: currId,
-        queueIds: qIds,
-        shuffle: isShuffle,
-        repeatMode: repeat,
-      } = stateRef.current;
+  const playNext = useCallback(() => {
+    audioEngine.unlockFromUserGesture();
+    const {
+      tracks: allTracks,
+      currentTrackId: currId,
+      queueIds: qIds,
+      shuffle: isShuffle,
+      repeatMode: repeat,
+    } = stateRef.current;
 
-      if (repeat === 'one' && currId) {
-        const curr = allTracks.find((t) => t.id === currId);
-        if (curr) {
-          currentTimeRef.current = 0;
-          setCurrentTime(0);
-          persistPlaybackPosition(curr.id, 0);
-          if (!audioEngine.hasLoadedTrack(curr.id) || isExternal) {
-            startPlaybackWithProxyCheck(curr, 0, isExternal);
-          } else {
-            void audioEngine.replayCurrent();
-          }
-          return;
-        }
-      }
-
-      if (qIds.length > 0) {
-        const playableById = new Map<string, Track>();
-        for (const t of allTracks) {
-          if (!t.needsRelink || t.isOffline) {
-            playableById.set(t.id, t);
-          }
-        }
-
-        let pickedTrack: Track | null = null;
-        let remainingQueue: string[] = [];
-
-        if (isShuffle) {
-          // Check if queue matches random pool or already shuffled order; pick valid playable from queue
-          for (let i = 0; i < qIds.length; i++) {
-            const candidate = playableById.get(qIds[i]);
-            if (candidate) {
-              pickedTrack = candidate;
-              remainingQueue = [...qIds.slice(0, i), ...qIds.slice(i + 1)];
-              break;
-            }
-          }
+    if (repeat === 'one' && currId) {
+      const curr = allTracks.find((t) => t.id === currId);
+      if (curr) {
+        currentTimeRef.current = 0;
+        setCurrentTime(0);
+        persistPlaybackPosition(curr.id, 0);
+        if (!audioEngine.hasLoadedTrack(curr.id)) {
+          playbackIntentIdRef.current += 1;
+          setIsBuffering(true);
+          startPlaybackWithProxyCheck(curr, 0);
         } else {
-          for (let i = 0; i < qIds.length; i++) {
-            const candidate = playableById.get(qIds[i]);
-            if (candidate) {
-              pickedTrack = candidate;
-              remainingQueue = qIds.slice(i + 1);
-              break;
-            }
-          }
+          void audioEngine.replayCurrent();
         }
+        return;
+      }
+    }
 
-        stateRef.current.queueIds = remainingQueue;
-        setQueueIds(remainingQueue);
-        if (pickedTrack) {
-          playTrackInternal(pickedTrack, true, 0, isExternal);
-          return;
+    if (qIds.length > 0) {
+      const playableById = new Map<string, Track>();
+      for (const t of allTracks) {
+        if (!t.needsRelink || t.isOffline) {
+          playableById.set(t.id, t);
         }
       }
 
-      const contextPool = getContextPlayableTracks(allTracks);
-      if (contextPool.length === 0) return;
+      let pickedTrack: Track | null = null;
+      let remainingQueue: string[] = [];
 
-      if (repeat === 'all') {
-        if (isShuffle) {
-          const others = contextPool.filter((t) => t.id !== currId);
-          const pool = others.length > 0 ? others : contextPool;
-          const reshuffled = shuffleArray(pool);
-          const nextTrack = reshuffled[0];
-          const nextQueue = reshuffled.slice(1).map((t) => t.id);
-          stateRef.current.queueIds = nextQueue;
-          setQueueIds(nextQueue);
-          playTrackInternal(nextTrack, true, 0, isExternal);
-          return;
+      if (isShuffle) {
+        // Check if queue matches random pool or already shuffled order; pick valid playable from queue
+        for (let i = 0; i < qIds.length; i++) {
+          const candidate = playableById.get(qIds[i]);
+          if (candidate) {
+            pickedTrack = candidate;
+            remainingQueue = [...qIds.slice(0, i), ...qIds.slice(i + 1)];
+            break;
+          }
         }
+      } else {
+        for (let i = 0; i < qIds.length; i++) {
+          const candidate = playableById.get(qIds[i]);
+          if (candidate) {
+            pickedTrack = candidate;
+            remainingQueue = qIds.slice(i + 1);
+            break;
+          }
+        }
+      }
 
-        const currIdx = contextPool.findIndex((t) => t.id === currId);
-        const nextIdx = currIdx >= 0 && currIdx + 1 < contextPool.length ? currIdx + 1 : 0;
-        const nextQueue = contextPool.slice(nextIdx + 1).map((t) => t.id);
+      stateRef.current.queueIds = remainingQueue;
+      setQueueIds(remainingQueue);
+      if (pickedTrack) {
+        playTrackInternal(pickedTrack);
+        return;
+      }
+    }
+
+    const contextPool = getContextPlayableTracks(allTracks);
+    if (contextPool.length === 0) return;
+
+    if (repeat === 'all') {
+      if (isShuffle) {
+        const others = contextPool.filter((t) => t.id !== currId);
+        const pool = others.length > 0 ? others : contextPool;
+        const reshuffled = shuffleArray(pool);
+        const nextTrack = reshuffled[0];
+        const nextQueue = reshuffled.slice(1).map((t) => t.id);
         stateRef.current.queueIds = nextQueue;
         setQueueIds(nextQueue);
-        playTrackInternal(contextPool[nextIdx], true, 0, isExternal);
+        playTrackInternal(nextTrack);
         return;
       }
 
-      // repeat === 'off': if no context was ever queued (e.g. initial load), play sequentially until last track
-      if (playbackContextIdsRef.current.length === 0) {
-        const currIdx = contextPool.findIndex((t) => t.id === currId);
-        if (currIdx >= 0 && currIdx + 1 < contextPool.length) {
-          if (isShuffle) {
-            const others = contextPool.filter((t) => t.id !== currId);
-            if (others.length > 0) {
-              const reshuffled = shuffleArray(others);
-              const nextQueue = reshuffled.slice(1).map((t) => t.id);
-              stateRef.current.queueIds = nextQueue;
-              setQueueIds(nextQueue);
-              playTrackInternal(reshuffled[0], true, 0, isExternal);
-              return;
-            }
-          } else {
-            const nextQueue = contextPool.slice(currIdx + 2).map((t) => t.id);
+      const currIdx = contextPool.findIndex((t) => t.id === currId);
+      const nextIdx = currIdx >= 0 && currIdx + 1 < contextPool.length ? currIdx + 1 : 0;
+      const nextQueue = contextPool.slice(nextIdx + 1).map((t) => t.id);
+      stateRef.current.queueIds = nextQueue;
+      setQueueIds(nextQueue);
+      playTrackInternal(contextPool[nextIdx]);
+      return;
+    }
+
+    // repeat === 'off': if no context was ever queued (e.g. initial load), play sequentially until last track
+    if (playbackContextIdsRef.current.length === 0) {
+      const currIdx = contextPool.findIndex((t) => t.id === currId);
+      if (currIdx >= 0 && currIdx + 1 < contextPool.length) {
+        if (isShuffle) {
+          const others = contextPool.filter((t) => t.id !== currId);
+          if (others.length > 0) {
+            const reshuffled = shuffleArray(others);
+            const nextQueue = reshuffled.slice(1).map((t) => t.id);
             stateRef.current.queueIds = nextQueue;
             setQueueIds(nextQueue);
-            playTrackInternal(contextPool[currIdx + 1], true, 0, isExternal);
+            playTrackInternal(reshuffled[0]);
             return;
           }
-        }
-      }
-
-      audioEngine.pause();
-      setIsPlaying(false);
-    },
-    [getContextPlayableTracks, persistPlaybackPosition, playTrackInternal, startPlaybackWithProxyCheck]
-  );
-
-  const playPrevious = useCallback(
-    (fromExternalControl = false) => {
-      const isExternal = fromExternalControl === true;
-      const { tracks: allTracks, currentTrackId: currId } = stateRef.current;
-      const curr = currId ? allTracks.find((t) => t.id === currId) : null;
-
-      if (currentTimeRef.current > 3 && curr && !curr.isLive) {
-        audioEngine.seek(0);
-        setCurrentTime(0);
-        return;
-      }
-
-      const hist = historyIdsRef.current;
-      if (hist.length > 0) {
-        const prevId = hist[hist.length - 1];
-        const nextHist = hist.slice(0, -1);
-        historyIdsRef.current = nextHist;
-        setHistoryIds(nextHist);
-        const prevTrack = allTracks.find((t) => t.id === prevId);
-        if (prevTrack) {
-          playTrackInternal(prevTrack, false, 0, isExternal);
+        } else {
+          const nextQueue = contextPool.slice(currIdx + 2).map((t) => t.id);
+          stateRef.current.queueIds = nextQueue;
+          setQueueIds(nextQueue);
+          playTrackInternal(contextPool[currIdx + 1]);
           return;
         }
       }
+    }
 
-      const contextPool = getContextPlayableTracks(allTracks);
-      if (contextPool.length === 0) return;
-      const currIdx = contextPool.findIndex((t) => t.id === currId);
-      const prevIdx = currIdx > 0 ? currIdx - 1 : contextPool.length - 1;
-      playTrackInternal(contextPool[prevIdx], false, 0, isExternal);
-    },
-    [getContextPlayableTracks, playTrackInternal]
-  );
+    playbackIntentIdRef.current += 1;
+    pendingProxyCheckRef.current = false;
+    audioEngine.pause();
+    setIsPlaying(false);
+    setIsBuffering(false);
+  }, [getContextPlayableTracks, playTrackInternal]);
+
+  const playPrevious = useCallback(() => {
+    audioEngine.unlockFromUserGesture();
+    const { tracks: allTracks, currentTrackId: currId } = stateRef.current;
+    const curr = currId ? allTracks.find((t) => t.id === currId) : null;
+
+    if (currentTimeRef.current > 3 && curr && !curr.isLive) {
+      audioEngine.seek(0);
+      setCurrentTime(0);
+      return;
+    }
+
+    const hist = historyIdsRef.current;
+    if (hist.length > 0) {
+      const prevId = hist[hist.length - 1];
+      const nextHist = hist.slice(0, -1);
+      historyIdsRef.current = nextHist;
+      setHistoryIds(nextHist);
+      const prevTrack = allTracks.find((t) => t.id === prevId);
+      if (prevTrack) {
+        playTrackInternal(prevTrack, false);
+        return;
+      }
+    }
+
+    const contextPool = getContextPlayableTracks(allTracks);
+    if (contextPool.length === 0) return;
+    const currIdx = contextPool.findIndex((t) => t.id === currId);
+    const prevIdx = currIdx > 0 ? currIdx - 1 : contextPool.length - 1;
+    playTrackInternal(contextPool[prevIdx], false);
+  }, [getContextPlayableTracks, playTrackInternal]);
 
   useEffect(() => {
     audioEngine.setCallbacks({
@@ -1961,14 +1945,12 @@ export function useStreamBridge() {
         }
       },
       onPlayStateChange: (playing) => {
-        isPlayingRef.current = playing;
         setIsPlaying(playing);
         if (!playing) {
           persistPlaybackPosition(stateRef.current.currentTrackId, currentTimeRef.current);
         }
       },
       onBufferingChange: (buffering) => {
-        isBufferingRef.current = buffering;
         setIsBuffering(buffering);
       },
       onEnded: () => {
@@ -1983,10 +1965,10 @@ export function useStreamBridge() {
       onWebAudioModeChange: (active) => {
         setEqActive(active);
       },
-      onResumeRecoveryNeeded: (track, resumeSec, fromExternalControl) => {
+      onResumeRecoveryNeeded: (track, resumeSec) => {
         if (stateRef.current.currentTrackId === track.id) {
           invalidateProxyConnection(track.streamUrl);
-          startPlaybackWithProxyCheck(track, resumeSec, Boolean(fromExternalControl));
+          startPlaybackWithProxyCheck(track, resumeSec);
         }
       },
     });
@@ -1997,6 +1979,8 @@ export function useStreamBridge() {
     const interval = setInterval(() => {
       setSleepRemainingSec((prev) => {
         if (prev <= 1) {
+          playbackIntentIdRef.current += 1;
+          pendingProxyCheckRef.current = false;
           audioEngine.pause();
           setIsPlaying(false);
           setSleepTimerMinutes(null);
@@ -2024,12 +2008,12 @@ export function useStreamBridge() {
 
   const playTrack = useCallback(
     (track: Track, contextTracks?: Track[], options?: { respectShuffle?: boolean }) => {
-      audioEngine.primeForUserGesture();
       if (track.needsRelink && !track.isOffline) {
         pushToast(`Réimportez "${track.title}" depuis votre appareil pour lire.`, 'error');
         return;
       }
 
+      audioEngine.unlockFromUserGesture();
       const isShuffle = stateRef.current.shuffle;
       let startTrack = track;
 
@@ -2068,16 +2052,6 @@ export function useStreamBridge() {
           stateRef.current.queueIds = nextQueue;
           setQueueIds(nextQueue);
         }
-      } else {
-        const currentQueue = stateRef.current.queueIds;
-        const qIdx = currentQueue.indexOf(startTrack.id);
-        if (qIdx > -1) {
-          const nextQueue = isShuffle
-            ? currentQueue.filter((id) => id !== startTrack.id)
-            : currentQueue.slice(qIdx + 1);
-          stateRef.current.queueIds = nextQueue;
-          setQueueIds(nextQueue);
-        }
       }
 
       playTrackInternal(startTrack);
@@ -2087,30 +2061,18 @@ export function useStreamBridge() {
 
   const shufflePlayTracks = useCallback(
     (contextTracks: Track[]) => {
-      audioEngine.primeForUserGesture();
       if (!contextTracks || contextTracks.length === 0) {
         pushToast('Aucun titre disponible pour la lecture aléatoire.', 'info');
         return;
       }
 
-      const dedupedMap = new Map<string, Track>();
-      for (const t of contextTracks) {
-        if (!t || !t.id) continue;
-        if (t.needsRelink && !t.isOffline) continue;
-        const hasSource = Boolean(
-          t.isOffline || t.streamUrl || (t.sourceType === 'library' && t.synthPreset)
-        );
-        if (!hasSource) continue;
-        if (!dedupedMap.has(t.id)) {
-          dedupedMap.set(t.id, t);
-        }
-      }
-      const playableContext = Array.from(dedupedMap.values());
+      const playableContext = contextTracks.filter((t) => !t.needsRelink || t.isOffline);
       if (playableContext.length === 0) {
         pushToast('Réimportez ces fichiers depuis votre appareil pour lire.', 'error');
         return;
       }
 
+      audioEngine.unlockFromUserGesture();
       const ctxIds = playableContext.map((t) => t.id);
       persistPlaybackContext(ctxIds);
 
@@ -2118,13 +2080,11 @@ export function useStreamBridge() {
       setShuffle(true);
 
       const currId = stateRef.current.currentTrackId;
-      const nonCurrent =
+      const candidatePool =
         playableContext.length > 1 && currId
           ? playableContext.filter((t) => t.id !== currId)
           : playableContext;
-      const candidatePool = nonCurrent.length > 0 ? nonCurrent : playableContext;
       const startTrack = candidatePool[Math.floor(Math.random() * candidatePool.length)];
-      if (!startTrack) return;
       const others = ctxIds.filter((id) => id !== startTrack.id);
       const nextQueue = shuffleArray(others);
 
@@ -2136,17 +2096,13 @@ export function useStreamBridge() {
   );
 
   const resumeOrLoadTrack = useCallback(
-    (track: Track, overrideTimeSec?: number, fromExternalControl = false) => {
-      if (fromExternalControl) {
-        audioEngine.prepareForAsyncPlayback();
-      } else {
-        audioEngine.primeForUserGesture();
-      }
+    (track: Track, overrideTimeSec?: number) => {
       if (track.needsRelink && !track.isOffline && track.sourceType !== 'local') {
         pushToast(`Réimportez "${track.title}" depuis votre appareil pour lire.`, 'error');
         return;
       }
 
+      audioEngine.unlockFromUserGesture();
       if (playbackContextIdsRef.current.length === 0) {
         const allPlayableIds = stateRef.current.tracks
           .filter((t) => !t.needsRelink || t.isOffline)
@@ -2169,64 +2125,60 @@ export function useStreamBridge() {
           ? overrideTimeSec
           : Math.max(currentTimeRef.current || 0, audioEngine.getResumePositionSec());
       const resumeAt = track.isLive ? 0 : Math.max(0, rawResume);
-      playTrackInternal(track, false, resumeAt, fromExternalControl);
+      playTrackInternal(track, false, resumeAt);
     },
     [persistPlaybackContext, playTrackInternal, pushToast]
   );
 
   const togglePlayPause = useCallback(async () => {
-    audioEngine.primeForUserGesture();
     const currId = stateRef.current.currentTrackId;
     const track = currId
       ? stateRef.current.tracks.find((t) => t.id === currId) ?? null
       : currentTrack;
 
     if (!track) {
-      const playable = stateRef.current.tracks.filter((t) => !t.needsRelink || t.isOffline);
-      if (playable.length > 0) {
-        playTrack(playable[0], playable, { respectShuffle: true });
+      const first = stateRef.current.tracks.find((t) => !t.needsRelink || t.isOffline);
+      if (first) {
+        audioEngine.unlockFromUserGesture();
+        playTrackInternal(first, false);
       }
       return;
     }
 
-    const recentlyInitiated =
-      lastPlayInitiatedRef.current.trackId === track.id &&
-      Date.now() - lastPlayInitiatedRef.current.at < 450;
-
-    if (
-      audioEngine.isStartingPlayback(track.id) ||
-      (recentlyInitiated && !isPlayingRef.current)
-    ) {
-      return;
-    }
-
     if (!audioEngine.hasLoadedTrack(track.id)) {
+      if (pendingProxyCheckRef.current || audioEngine.isActivelyStarting()) {
+        playbackIntentIdRef.current += 1;
+        pendingProxyCheckRef.current = false;
+        audioEngine.pause();
+        setIsBuffering(false);
+        return;
+      }
+      audioEngine.unlockFromUserGesture();
       resumeOrLoadTrack(track);
       return;
     }
 
     if (audioEngine.isPaused()) {
-      lastPlayInitiatedRef.current = { trackId: track.id, at: Date.now() };
-      isBufferingRef.current = true;
-      setIsBuffering(true);
+      if (audioEngine.isActivelyStarting()) {
+        playbackIntentIdRef.current += 1;
+        pendingProxyCheckRef.current = false;
+        audioEngine.pause();
+        return;
+      }
+      audioEngine.unlockFromUserGesture();
       const resumed = await audioEngine.playIfPaused();
-      if (!resumed && !audioEngine.isStartingPlayback(track.id)) {
+      if (!resumed) {
         resumeOrLoadTrack(
           track,
           Math.max(currentTimeRef.current || 0, audioEngine.getResumePositionSec())
         );
       }
     } else {
-      if (!isPlayingRef.current || recentlyInitiated) {
-        isPlayingRef.current = true;
-        setIsPlaying(true);
-        isBufferingRef.current = false;
-        setIsBuffering(false);
-        return;
-      }
+      playbackIntentIdRef.current += 1;
+      pendingProxyCheckRef.current = false;
       audioEngine.pause();
     }
-  }, [currentTrack, playTrack, resumeOrLoadTrack]);
+  }, [currentTrack, playTrackInternal, resumeOrLoadTrack]);
 
   const seekTo = useCallback(
     (seconds: number) => {
@@ -2356,7 +2308,6 @@ export function useStreamBridge() {
         let resolvedGenre = tags.genre || 'Fichier local';
         let resolvedYear = tags.year || new Date().getFullYear();
         const resolvedBitrate = tags.bitrate || (meta.format === 'WAV' ? '1411 kbps' : '320 kbps');
-        const resolvedSampleRate = tags.sampleRate || 48000;
 
         const existingRelink = tracks.find(
           (t) =>
@@ -2373,14 +2324,7 @@ export function useStreamBridge() {
         let offlineSize = file.size;
         let savedOffline = false;
         try {
-          const saved = await saveOfflineBlob(
-            trackId,
-            file,
-            meta.format,
-            320,
-            true,
-            resolvedSampleRate
-          );
+          const saved = await saveOfflineBlob(trackId, file, meta.format, 320);
           offlineUrl = saved.objectUrl;
           offlineSize = saved.sizeBytes;
           savedOffline = true;
@@ -2466,7 +2410,6 @@ export function useStreamBridge() {
                     offlineSizeBytes: offlineSize,
                     duration: probedDuration || t.duration,
                     bitrate: resolvedBitrate || t.bitrate,
-                    sampleRate: resolvedSampleRate,
                     fileSize: file.size,
                     artworkUrl: cachedArtUrl || t.artworkUrl,
                     hasCachedArtwork: Boolean(cachedArtUrl) || t.hasCachedArtwork,
@@ -2489,7 +2432,6 @@ export function useStreamBridge() {
             hasCachedArtwork: Boolean(cachedArtUrl),
             format: meta.format,
             bitrate: resolvedBitrate,
-            sampleRate: resolvedSampleRate,
             fileSize: file.size,
             genre: resolvedGenre,
             year: resolvedYear,
@@ -2552,7 +2494,6 @@ export function useStreamBridge() {
                   isOffline: opts.cacheAudio ? true : t.isOffline,
                   offlineSizeBytes: opts.cacheAudio ? res.sizeBytes : t.offlineSizeBytes,
                   bitrate: opts.cacheAudio ? '320 kbps' : t.bitrate,
-                  sampleRate: opts.cacheAudio ? 48000 : t.sampleRate,
                   needsRelink: false,
                   streamUrl: t.sourceType === 'local' && res.objectUrl ? res.objectUrl : t.streamUrl,
                   artworkUrl: res.cachedArtworkUrl || t.artworkUrl,
@@ -2563,7 +2504,7 @@ export function useStreamBridge() {
               : t
           )
         );
-        pushToast(`"${track.title}" mis en cache hors ligne (320 kbps · 48 kHz).`, 'success');
+        pushToast(`"${track.title}" mis en cache hors ligne (320 kbps).`, 'success');
       } catch (err) {
         pushToast(
           err instanceof Error ? err.message : `Échec mise hors ligne de "${track.title}".`,
@@ -2715,7 +2656,6 @@ export function useStreamBridge() {
                           isOffline: needsAudio || hasAudioInDb ? true : t.isOffline,
                           offlineSizeBytes: needsAudio ? res.sizeBytes : t.offlineSizeBytes,
                           bitrate: needsAudio ? '320 kbps' : t.bitrate,
-                          sampleRate: needsAudio ? 48000 : t.sampleRate,
                           needsRelink: false,
                           hasCachedArtwork: Boolean(res.hasSavedArtwork) || t.hasCachedArtwork,
                           lyrics: res.cachedLyrics || t.lyrics,
@@ -2772,7 +2712,7 @@ export function useStreamBridge() {
         pushToast(
           skippedCount > 0
             ? `${okCount} titre(s) mis en cache (${skippedCount} déjà en cache).`
-            : `${okCount} titre(s) mis en cache hors ligne (320 kbps · 48 kHz).`,
+            : `${okCount} titre(s) mis en cache hors ligne (320 kbps).`,
           'success'
         );
       } else if (skippedCount > 0) {
@@ -3263,7 +3203,6 @@ export function useStreamBridge() {
                                 ? cached.sizeBytes
                                 : item.offlineSizeBytes,
                               bitrate: cacheOptions.cacheAudio ? '320 kbps' : item.bitrate,
-                              sampleRate: cacheOptions.cacheAudio ? 48000 : item.sampleRate,
                               hasCachedArtwork:
                                 Boolean(cached.hasSavedArtwork) || item.hasCachedArtwork,
                               lyrics: cached.cachedLyrics || item.lyrics,
@@ -3725,7 +3664,6 @@ export function useStreamBridge() {
         streamUrl: cleanUrl,
         format,
         bitrate: input.isLive ? undefined : `${preferredBitrate} kbps`,
-        sampleRate: 48000,
         genre: input.genre?.trim() || (input.isLive ? 'Radio Live' : 'Web Stream'),
         year: input.year || new Date().getFullYear(),
         isLive: input.isLive,
@@ -3764,7 +3702,6 @@ export function useStreamBridge() {
             : undefined,
         format: station.codec || 'MP3',
         bitrate: station.bitrate ? `${station.bitrate} kbps` : '320 kbps',
-        sampleRate: 48000,
         genre: station.tags ? station.tags.split(',')[0]?.trim() : 'Radio Live',
         year: new Date().getFullYear(),
         isLive: true,
@@ -3795,6 +3732,8 @@ export function useStreamBridge() {
       setQueueIds((prev) => prev.filter((id) => id !== trackId));
       setFavoriteIds((prev) => prev.filter((id) => id !== trackId));
       if (currentTrackId === trackId) {
+        playbackIntentIdRef.current += 1;
+        pendingProxyCheckRef.current = false;
         audioEngine.pause();
         setIsPlaying(false);
         setCurrentTrackId(null);
@@ -3806,6 +3745,8 @@ export function useStreamBridge() {
 
   const clearAllTracks = useCallback(async () => {
     await clearAllOfflineTracks();
+    playbackIntentIdRef.current += 1;
+    pendingProxyCheckRef.current = false;
     audioEngine.pause();
     setIsPlaying(false);
     setCurrentTrackId(null);
@@ -4000,56 +3941,34 @@ export function useStreamBridge() {
   useEffect(() => {
     return registerMediaControlHandlers({
       onPlay: () => {
-        audioEngine.prepareForAsyncPlayback();
+        audioEngine.unlockFromUserGesture();
         const currId = stateRef.current.currentTrackId;
         const curr = currId
           ? stateRef.current.tracks.find((t) => t.id === currId) ?? null
-          : stateRef.current.tracks.find((t) => !t.needsRelink || t.isOffline) ?? null;
-        if (!curr) {
-          void mediaControlRef.current.togglePlayPause();
-          return;
-        }
-        if (audioEngine.isStartingPlayback(curr.id)) {
-          return;
-        }
-        lastPlayInitiatedRef.current = { trackId: curr.id, at: Date.now() };
-        if (audioEngine.hasLoadedTrack(curr.id)) {
-          if (!audioEngine.isPaused()) {
-            isPlayingRef.current = true;
-            setIsPlaying(true);
-            isBufferingRef.current = false;
-            setIsBuffering(false);
-            return;
-          }
-          isBufferingRef.current = true;
-          setIsBuffering(true);
-          void audioEngine.playIfPaused(true).then((ok) => {
-            if (!ok && !audioEngine.isStartingPlayback(curr.id)) {
+          : null;
+        if (curr && audioEngine.hasLoadedTrack(curr.id)) {
+          void audioEngine.playIfPaused().then((ok) => {
+            if (!ok) {
               mediaControlRef.current.resumeOrLoadTrack(
                 curr,
-                Math.max(currentTimeRef.current || 0, audioEngine.getResumePositionSec()),
-                true
+                Math.max(currentTimeRef.current || 0, audioEngine.getResumePositionSec())
               );
             }
           });
         } else {
-          mediaControlRef.current.resumeOrLoadTrack(
-            curr,
-            stateRef.current.currentTrackId === curr.id
-              ? Math.max(currentTimeRef.current || 0, audioEngine.getResumePositionSec())
-              : 0,
-            true
-          );
+          void mediaControlRef.current.togglePlayPause();
         }
       },
       onPause: () => {
+        playbackIntentIdRef.current += 1;
+        pendingProxyCheckRef.current = false;
         audioEngine.pause();
       },
       onNext: () => {
-        mediaControlRef.current.playNext(true);
+        mediaControlRef.current.playNext();
       },
       onPrevious: () => {
-        mediaControlRef.current.playPrevious(true);
+        mediaControlRef.current.playPrevious();
       },
       onSeekTo: (seconds) => {
         mediaControlRef.current.seekTo(seconds);
