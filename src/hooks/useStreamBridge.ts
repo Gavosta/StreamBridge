@@ -49,12 +49,14 @@ import {
 } from '../services/persistentVault';
 import {
   downloadTextFile,
+  deletePlayOnPlaylist,
   ensureProxyConnection,
   fetchPlexTrackGenres,
   invalidateProxyConnection,
   isProxyConnectionVerified,
   parsePlaylistFile,
   pushPlaylistToServer,
+  registerServerProxyConnection,
   serializePlaylistToJson,
   serializePlaylistToM3u8,
   ServerSyncResult,
@@ -1302,6 +1304,7 @@ export function useStreamBridge() {
     otaAutoCheck,
     otaState,
   });
+  const playlistSyncQueueRef = useRef(new Map<string, Promise<void>>());
   stateRef.current = {
     tracks,
     playlists,
@@ -2484,6 +2487,7 @@ export function useStreamBridge() {
         if (ownsBackgroundService) {
           await startBackgroundCacheService(1, track.title);
         }
+        await ensureProxyConnection(track, stateRef.current.servers);
         const res = await runWithBackgroundCacheLock(() =>
           cacheTrackForOffline(track, preferredFormat, {
             ...opts,
@@ -2641,6 +2645,7 @@ export function useStreamBridge() {
               updateBackgroundCacheProgress(queue.processedCount, queue.totalPlanned, tr.title);
 
               try {
+                await ensureProxyConnection(tr, stateRef.current.servers);
                 const res = await cacheTrackForOffline(tr, curFormat, {
                   ...curCacheOptions,
                   cacheAudio: needsAudio,
@@ -3486,15 +3491,15 @@ export function useStreamBridge() {
 
   const pushPlaylistToConnectedServer = useCallback(
     async (playlistId: string, serverId: string) => {
-      const srv = servers.find((s) => s.id === serverId);
+      const srv = stateRef.current.servers.find((s) => s.id === serverId);
       if (!srv) {
         pushToast('Serveur cible introuvable.', 'error');
         return false;
       }
       const pl =
         playlistId === 'favorites'
-          ? { name: 'Titres likés', trackIds: favoriteIds }
-          : playlists.find((p) => p.id === playlistId);
+          ? { name: 'Titres likés', trackIds: stateRef.current.favoriteIds }
+          : stateRef.current.playlists.find((p) => p.id === playlistId);
 
       if (!pl) {
         pushToast('Playlist introuvable.', 'error');
@@ -3502,9 +3507,12 @@ export function useStreamBridge() {
       }
 
       const plTracks = pl.trackIds
-        .map((id) => tracks.find((t) => t.id === id))
+        .map((id) => stateRef.current.tracks.find((t) => t.id === id))
         .filter((t): t is Track => Boolean(t));
 
+      if (srv.provider === 'playon') {
+        await registerServerProxyConnection(srv);
+      }
       const res = await pushPlaylistToServer({
         connectionId: srv.connectionId || srv.id,
         playlistId:
@@ -3522,7 +3530,72 @@ export function useStreamBridge() {
       pushToast(res.message, 'success');
       return true;
     },
-    [servers, playlists, favoriteIds, tracks, pushToast]
+    [pushToast]
+  );
+
+  const syncPlaylistToPlayOnServers = useCallback(
+    async (playlist: Playlist, remove = false) => {
+      const previous = playlistSyncQueueRef.current.get(playlist.id) || Promise.resolve();
+      const syncJob = previous.catch(() => undefined).then(async () => {
+        const playOnServers = stateRef.current.servers.filter(
+          (server) =>
+            server.provider === 'playon' &&
+            (!playlist.serverId || playlist.serverId === server.id)
+        );
+        if (playOnServers.length === 0) return;
+
+        let failed = 0;
+        let lastError = '';
+        for (const server of playOnServers) {
+          const connectionId = server.connectionId || server.id;
+          const playlistId = playlist.id.startsWith('pl-playon-')
+            ? playlist.id.slice('pl-playon-'.length)
+            : playlist.id;
+          try {
+            await registerServerProxyConnection(server);
+            if (remove) {
+              await deletePlayOnPlaylist({ connectionId, playlistId });
+              continue;
+            }
+
+            const playlistTracks = playlist.trackIds
+              .map((id) => stateRef.current.tracks.find((track) => track.id === id))
+              .filter(
+                (track): track is Track =>
+                  track !== undefined &&
+                  track.sourceType === 'playon' &&
+                  track.serverId === server.id
+              );
+            await pushPlaylistToServer({
+              connectionId,
+              playlistId,
+              playlistName: playlist.name,
+              tracks: playlistTracks,
+              server,
+            });
+          } catch (error) {
+            failed += 1;
+            lastError = error instanceof Error ? error.message : 'Erreur de synchronisation PlayOn.';
+          }
+        }
+
+        if (failed > 0) {
+          pushToast(
+            `Playlist ${remove ? 'supprimée localement' : 'modifiée'} mais non synchronisée avec PlayOn : ${lastError}`,
+            'error'
+          );
+        }
+      });
+      playlistSyncQueueRef.current.set(playlist.id, syncJob);
+      try {
+        await syncJob;
+      } finally {
+        if (playlistSyncQueueRef.current.get(playlist.id) === syncJob) {
+          playlistSyncQueueRef.current.delete(playlist.id);
+        }
+      }
+    },
+    [pushToast]
   );
 
   const applyingOtaRef = useRef(false);
@@ -3746,12 +3819,20 @@ export function useStreamBridge() {
     (trackId: string) => {
       void deleteOfflineTrack(trackId);
       setTracks((prev) => prev.filter((t) => t.id !== trackId));
-      setPlaylists((prev) =>
-        prev.map((pl) => ({
-          ...pl,
-          trackIds: pl.trackIds.filter((id) => id !== trackId),
-        }))
-      );
+      const changedPlaylists = stateRef.current.playlists
+        .filter((playlist) => playlist.trackIds.includes(trackId))
+        .map((playlist) => ({
+          ...playlist,
+          trackIds: playlist.trackIds.filter((id) => id !== trackId),
+          updatedAt: Date.now(),
+        }));
+      const changedById = new Map(changedPlaylists.map((playlist) => [playlist.id, playlist]));
+      if (changedById.size > 0) {
+        setPlaylists((prev) => prev.map((playlist) => changedById.get(playlist.id) || playlist));
+      }
+      for (const playlist of changedPlaylists) {
+        void syncPlaylistToPlayOnServers(playlist);
+      }
       setQueueIds((prev) => prev.filter((id) => id !== trackId));
       setFavoriteIds((prev) => prev.filter((id) => id !== trackId));
       if (currentTrackId === trackId) {
@@ -3763,7 +3844,7 @@ export function useStreamBridge() {
       }
       pushToast('Titre supprimé de la bibliothèque.', 'info');
     },
-    [currentTrackId, pushToast]
+    [currentTrackId, pushToast, syncPlaylistToPlayOnServers]
   );
 
   const clearAllTracks = useCallback(async () => {
@@ -3805,18 +3886,21 @@ export function useStreamBridge() {
         updatedAt: now,
       };
       setPlaylists((prev) => [playlist, ...prev]);
+      void syncPlaylistToPlayOnServers(playlist);
       pushToast(`Playlist "${cleanName}" créée.`, 'success');
       return playlist;
     },
-    [pushToast]
+    [pushToast, syncPlaylistToPlayOnServers]
   );
 
   const deletePlaylist = useCallback(
     (playlistId: string) => {
+      const playlist = stateRef.current.playlists.find((item) => item.id === playlistId);
       setPlaylists((prev) => prev.filter((p) => p.id !== playlistId));
+      if (playlist) void syncPlaylistToPlayOnServers(playlist, true);
       pushToast('Playlist supprimée.', 'info');
     },
-    [pushToast]
+    [pushToast, syncPlaylistToPlayOnServers]
   );
 
   const reorderPlaylists = useCallback((fromId: string, toId: string) => {
@@ -3834,49 +3918,56 @@ export function useStreamBridge() {
 
   const addTrackToPlaylist = useCallback(
     (playlistId: string, trackId: string) => {
-      const pl = playlists.find((p) => p.id === playlistId);
+      const pl = stateRef.current.playlists.find((p) => p.id === playlistId);
       if (!pl) return;
       if (pl.trackIds.includes(trackId)) {
         pushToast(`Déjà présent dans "${pl.name}".`, 'info');
         return;
       }
+      const updatedPlaylist = {
+        ...pl,
+        trackIds: [...pl.trackIds, trackId],
+        updatedAt: Date.now(),
+      };
       setPlaylists((prev) =>
         prev.map((p) =>
           p.id === playlistId
-            ? { ...p, trackIds: [...p.trackIds, trackId], updatedAt: Date.now() }
+            ? updatedPlaylist
             : p
         )
       );
+      void syncPlaylistToPlayOnServers(updatedPlaylist);
       pushToast(`Ajouté à "${pl.name}".`, 'success');
     },
-    [playlists, pushToast]
+    [pushToast, syncPlaylistToPlayOnServers]
   );
 
   const removeTrackFromPlaylist = useCallback(
     (playlistId: string, trackId: string) => {
       const pl = stateRef.current.playlists.find((p) => p.id === playlistId);
       const tr = stateRef.current.tracks.find((t) => t.id === trackId);
+      if (!pl || !pl.trackIds.includes(trackId)) return;
+      const updatedPlaylist = {
+        ...pl,
+        trackIds: pl.trackIds.filter((id) => id !== trackId),
+        updatedAt: Date.now(),
+      };
       setPlaylists((prev) =>
         prev.map((p) =>
           p.id === playlistId
-            ? {
-                ...p,
-                trackIds: p.trackIds.filter((id) => id !== trackId),
-                updatedAt: Date.now(),
-              }
+            ? updatedPlaylist
             : p
         )
       );
-      if (pl) {
-        pushToast(
-          tr?.isOffline
-            ? `Retiré de "${pl.name}" (cache hors ligne conservé).`
-            : `Retiré de "${pl.name}".`,
-          'info'
-        );
-      }
+      void syncPlaylistToPlayOnServers(updatedPlaylist);
+      pushToast(
+        tr?.isOffline
+          ? `Retiré de "${pl.name}" (cache hors ligne conservé).`
+          : `Retiré de "${pl.name}".`,
+        'info'
+      );
     },
-    [pushToast]
+    [pushToast, syncPlaylistToPlayOnServers]
   );
 
   const updateEqBand = useCallback((index: number, gain: number) => {

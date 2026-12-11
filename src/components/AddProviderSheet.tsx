@@ -2012,6 +2012,15 @@ export function AddProviderSheet({
                   Administration → StreamBridge. Les fichiers restent sur le serveur PlayOn; ce
                   pont importe les titres et les playlists sans les copier.
                 </p>
+                <p className="text-xs leading-relaxed text-orange-200">
+                  Une URL Tailscale standard (*.ts.net) n’est pas publique : activez Tailscale
+                  Funnel sur PlayOn ou utilisez un reverse proxy HTTPS public.
+                </p>
+                <p className="text-xs leading-relaxed text-zinc-300">
+                  Après connexion, utilisez l’icône de téléchargement d’un morceau ou le
+                  téléchargement hors ligne d’une playlist pour garder la musique sur cet appareil.
+                  Les ajouts et retraits de morceaux dans les playlists sont synchronisés avec PlayOn.
+                </p>
               </div>
               <div>
                 <label className="mb-1 block text-xs font-medium text-zinc-300">

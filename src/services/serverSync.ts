@@ -1959,6 +1959,40 @@ export async function pushPlaylistToServer(params: {
   return backend.data;
 }
 
+export async function registerServerProxyConnection(server: ServerConnection): Promise<void> {
+  const connectionId = server.connectionId || server.id;
+  const backend = await tryBackendJson<{ ok?: boolean }>('/api/proxy/reregister', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      connId: connectionId,
+      provider: server.provider,
+      serverUrl: server.serverUrl,
+      syncConfig: server.syncConfig,
+    }),
+  });
+  if (!backend.available || !backend.ok) {
+    throw new Error(backend.error || 'Impossible de rétablir la connexion PlayOn.');
+  }
+}
+
+export async function deletePlayOnPlaylist(params: {
+  connectionId: string;
+  playlistId: string;
+}): Promise<void> {
+  const query = new URLSearchParams({
+    connectionId: params.connectionId,
+    playlistId: params.playlistId,
+  });
+  const backend = await tryBackendJson<{ deleted?: boolean }>(
+    `/api/servers/export-playlist?${query.toString()}`,
+    { method: 'DELETE' }
+  );
+  if (!backend.available || !backend.ok) {
+    throw new Error(backend.error || 'Impossible de supprimer la playlist sur PlayOn.');
+  }
+}
+
 const verifiedProxyConnections = new Set<string>();
 
 export function invalidateProxyConnection(streamUrl?: string): void {

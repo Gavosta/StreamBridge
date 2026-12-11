@@ -89,6 +89,11 @@ async function assertSafeExternalUrl(rawUrl: string): Promise<URL> {
     const records = await dns.lookup(hostname, { all: true });
     for (const rec of records) {
       if (isPrivateOrBlockedIp(rec.address)) {
+        if (hostname.endsWith('.ts.net')) {
+          throw new Error(
+            'Cette adresse Tailscale (*.ts.net) résout vers une adresse IP privée, inaccessible depuis le serveur StreamBridge. Activez Tailscale Funnel sur PlayOn ou utilisez une URL HTTPS réellement publique (reverse proxy). HTTPS seul ne rend pas une adresse Tailscale publique.'
+          );
+        }
         throw new Error(
           'Ce nom de domaine pointe vers une adresse IP privée. Utilisez un accès HTTPS public ou la connexion directe navigateur.'
         );
@@ -1816,6 +1821,40 @@ async function createApp() {
   // ---------------------------------------------------------------------------
   // 5B. BIDIRECTIONAL PLAYLIST EXPORT / SYNC TO PLEX, KODI, SUBSONIC, AMAZON
   // ---------------------------------------------------------------------------
+  app.delete('/api/servers/export-playlist', async (req: Request, res: Response) => {
+    try {
+      const connectionId = String(req.query.connectionId || '').trim();
+      const playlistId = String(req.query.playlistId || '').trim();
+      if (!connectionId || !/^[a-zA-Z0-9_-]{1,120}$/.test(playlistId)) {
+        return res.status(400).json({ error: 'Connexion serveur et identifiant de playlist requis.' });
+      }
+      const conn = connectionRegistry.get(connectionId);
+      if (!conn) {
+        return res.status(404).json({
+          error: 'Session serveur expirée côté proxy. Reconnectez le serveur puis réessayez.',
+        });
+      }
+      if (conn.provider !== 'playon') {
+        return res.status(400).json({ error: 'La suppression automatique est disponible pour PlayOn.' });
+      }
+      const response = await fetch(
+        `${conn.baseUrl}/api/integrations/streambridge/playlists/${encodeURIComponent(playlistId)}`,
+        { method: 'DELETE', headers: conn.headers }
+      );
+      const payload = (await response.json().catch(() => null)) as { error?: string } | null;
+      if (!response.ok) {
+        return res.status(response.status).json({
+          error: payload?.error || `Suppression PlayOn refusée (HTTP ${response.status}).`,
+        });
+      }
+      return res.json({ ok: true, deleted: true });
+    } catch (error) {
+      return res.status(502).json({
+        error: error instanceof Error ? error.message : 'Impossible de supprimer la playlist PlayOn.',
+      });
+    }
+  });
+
   app.post('/api/servers/export-playlist', async (req: Request, res: Response) => {
     try {
       const connectionId = String(req.body?.connectionId || '').trim();
@@ -1842,7 +1881,10 @@ async function createApp() {
         externalId?: string;
         streamUrl?: string;
       }
-      const tracks: IncomingTrack[] = rawTracks.slice(0, 250);
+      if (conn.provider === 'playon' && rawTracks.length > 10000) {
+        return res.status(413).json({ error: 'La playlist PlayOn dépasse 10 000 morceaux.' });
+      }
+      const tracks: IncomingTrack[] = rawTracks.slice(0, conn.provider === 'playon' ? 10000 : 250);
 
       if (conn.provider === 'playon') {
         const playlistId = String(req.body?.playlistId || '').trim();
