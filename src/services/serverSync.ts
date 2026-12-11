@@ -1262,6 +1262,27 @@ export async function getAmazonAuthConfig(): Promise<{
   };
 }
 
+export async function syncPlayOnServer(params: {
+  serverUrl: string;
+  token: string;
+  connectionId?: string;
+}): Promise<ServerSyncResult> {
+  const response = await fetch('/api/playon/sync', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      serverUrl: params.serverUrl.trim(),
+      token: params.token.trim(),
+      connectionId: params.connectionId,
+    }),
+  });
+  const payload = (await response.json()) as ServerSyncResult & { error?: string };
+  if (!response.ok) {
+    throw new Error(payload.error || `Synchronisation PlayOn refusée (HTTP ${response.status}).`);
+  }
+  return payload;
+}
+
 export async function syncAmazonBridgeServer(params: {
   serverUrl: string;
   token?: string;
@@ -1880,6 +1901,7 @@ async function pushPlaylistDirect(params: {
 
 export async function pushPlaylistToServer(params: {
   connectionId: string;
+  playlistId?: string;
   playlistName: string;
   tracks: Track[];
   server?: ServerConnection;
@@ -1899,8 +1921,10 @@ export async function pushPlaylistToServer(params: {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         connectionId: params.connectionId,
+        playlistId: params.playlistId,
         playlistName: params.playlistName,
         tracks: params.tracks.map((t) => ({
+          id: t.id,
           title: t.title,
           artist: t.artist,
           album: t.album,

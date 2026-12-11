@@ -15,7 +15,7 @@ const APP_ROOT = process.env.STREAMBRIDGE_ROOT
 
 interface RegisteredConnection {
   id: string;
-  provider: 'plex' | 'kodi' | 'amazon' | 'jellyfin' | 'subsonic';
+  provider: 'plex' | 'kodi' | 'amazon' | 'jellyfin' | 'subsonic' | 'playon';
   baseUrl: string;
   headers: Record<string, string>;
   queryAuth?: Record<string, string>;
@@ -184,6 +184,125 @@ async function createApp() {
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ ok: true });
+  });
+
+  app.post('/api/playon/sync', async (req: Request, res: Response) => {
+    try {
+      const serverUrl = String(req.body?.serverUrl || '').trim();
+      const token = String(req.body?.token || '').trim();
+      const preferredConnectionId = String(req.body?.connectionId || '').trim();
+      if (!serverUrl || !token || token.length > 256) {
+        return res.status(400).json({ error: 'Adresse PlayOn HTTPS et clé privée requises.' });
+      }
+
+      const validated = await assertSafeExternalUrl(serverUrl);
+      if (validated.protocol !== 'https:') {
+        return res.status(400).json({ error: 'La connexion PlayOn doit utiliser HTTPS.' });
+      }
+      const baseUrl = validated.toString().replace(/\/$/, '');
+      const headers = { Authorization: `Bearer ${token}`, Accept: 'application/json' };
+      const [catalogResult, playlistResult] = await Promise.all([
+        fetchJsonWithTimeout(`${baseUrl}/api/integrations/streambridge/catalog`, { headers }),
+        fetchJsonWithTimeout(`${baseUrl}/api/integrations/streambridge/playlists`, { headers }),
+      ]);
+      const catalogPayload = catalogResult as {
+        serverName?: string;
+        tracks?: Array<{
+          id?: string;
+          title?: string;
+          artist?: string;
+          album?: string;
+          duration?: number;
+          genre?: string;
+          year?: number;
+          artworkUrl?: string;
+          streamPath?: string;
+        }>;
+      };
+      const playlistPayload = playlistResult as {
+        playlists?: Array<{
+          id?: string;
+          name?: string;
+          description?: string;
+          trackIds?: string[];
+          createdAt?: number;
+          updatedAt?: number;
+          artworkUrl?: string;
+        }>;
+      };
+      if (!Array.isArray(catalogPayload.tracks) || !Array.isArray(playlistPayload.playlists)) {
+        throw new Error('PlayOn a retourné un catalogue ou des playlists invalides.');
+      }
+
+      const connectionId = registerConnection(
+        { provider: 'playon', baseUrl, headers },
+        preferredConnectionId
+      );
+      const catalogIds = new Set(
+        catalogPayload.tracks
+          .filter((track) => typeof track.id === 'string')
+          .map((track) => track.id as string)
+      );
+      const tracks = catalogPayload.tracks.flatMap((track) => {
+        if (
+          typeof track.id !== 'string' ||
+          typeof track.title !== 'string' ||
+          typeof track.streamPath !== 'string' ||
+          !track.streamPath.startsWith('/api/integrations/streambridge/stream/')
+        ) {
+          return [];
+        }
+        return [{
+          id: `playon-${track.id}`,
+          title: track.title,
+          artist: track.artist || 'Artiste inconnu',
+          album: track.album || '',
+          duration: Number(track.duration) || 0,
+          sourceType: 'playon' as const,
+          streamUrl: buildStreamProxyUrl(connectionId, track.streamPath),
+          artworkUrl: track.artworkUrl,
+          format: 'ORIGINAL',
+          genre: track.genre || 'Musique',
+          year: Number(track.year) || undefined,
+          addedAt: Date.now(),
+          serverName: catalogPayload.serverName || validated.hostname,
+          externalId: track.id,
+        }];
+      });
+      const playlists = playlistPayload.playlists.flatMap((playlist) => {
+        if (
+          typeof playlist.id !== 'string' ||
+          typeof playlist.name !== 'string' ||
+          !Array.isArray(playlist.trackIds)
+        ) {
+          return [];
+        }
+        return [{
+          id: `pl-playon-${playlist.id}`,
+          name: playlist.name,
+          description: playlist.description || '',
+          trackIds: playlist.trackIds.map((id) =>
+            catalogIds.has(id) ? `playon-${id}` : id
+          ),
+          createdAt: Number(playlist.createdAt) || Date.now(),
+          updatedAt: Number(playlist.updatedAt) || Date.now(),
+          sourceProvider: 'playon' as const,
+          serverId: connectionId,
+          artworkUrl: playlist.artworkUrl,
+        }];
+      });
+
+      return res.json({
+        connectionId,
+        serverName: catalogPayload.serverName || validated.hostname,
+        playlists,
+        tracks,
+      });
+    } catch (error) {
+      return res.status(502).json({
+        error: error instanceof Error ? error.message : 'Impossible de synchroniser PlayOn.',
+      });
+    }
   });
 
   // ---------------------------------------------------------------------------
@@ -1716,6 +1835,7 @@ async function createApp() {
       }
 
       interface IncomingTrack {
+        id?: string;
         title?: string;
         artist?: string;
         album?: string;
@@ -1723,6 +1843,36 @@ async function createApp() {
         streamUrl?: string;
       }
       const tracks: IncomingTrack[] = rawTracks.slice(0, 250);
+
+      if (conn.provider === 'playon') {
+        const playlistId = String(req.body?.playlistId || '').trim();
+        if (!/^[a-zA-Z0-9_-]{1,120}$/.test(playlistId)) {
+          return res.status(400).json({ error: 'Identifiant de playlist PlayOn invalide.' });
+        }
+        const syncResponse = await fetchJsonWithTimeout(
+          `${conn.baseUrl}/api/integrations/streambridge/playlists`,
+          {
+            method: 'PUT',
+            headers: { ...conn.headers, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              playlists: [{
+                id: playlistId,
+                name: playlistName,
+                description: 'Playlist synchronisée depuis StreamBridge.',
+                trackIds: tracks.map((track) => track.externalId || track.id || '').filter(Boolean),
+              }],
+            }),
+          }
+        ) as { playlists?: Array<{ id?: string; trackIds?: string[] }> };
+        const pushedCount =
+          syncResponse.playlists?.find((playlist) => playlist.id === playlistId)?.trackIds
+            ?.length || 0;
+        return res.json({
+          ok: true,
+          pushedCount,
+          message: `Playlist "${playlistName}" synchronisée avec PlayOn (${pushedCount} référence(s)).`,
+        });
+      }
 
       if (conn.provider === 'plex') {
         const headers = { Accept: 'application/json', ...conn.headers };
@@ -2308,11 +2458,14 @@ async function createApp() {
       if (connectionRegistry.has(connId)) {
         return res.json({ ok: true, alreadyActive: true });
       }
-      if (!serverUrl || !['plex', 'kodi', 'amazon', 'subsonic'].includes(provider)) {
+      if (!serverUrl || !['plex', 'kodi', 'amazon', 'subsonic', 'playon'].includes(provider)) {
         return res.status(400).json({ error: 'Paramètres serveur incomplets.' });
       }
 
       const validated = await assertSafeExternalUrl(serverUrl);
+      if (provider === 'playon' && validated.protocol !== 'https:') {
+        return res.status(400).json({ error: 'La connexion PlayOn doit utiliser HTTPS.' });
+      }
       let baseUrl = validated.toString().replace(/\/$/, '');
       const headers: Record<string, string> = {};
       let queryAuth: Record<string, string> | undefined;
@@ -2352,6 +2505,12 @@ async function createApp() {
         if (bearerToken) {
           headers.Authorization = `Bearer ${bearerToken}`;
         }
+      } else if (provider === 'playon') {
+        const token = String(syncConfig.token || '').trim();
+        if (!token) {
+          return res.status(400).json({ error: 'Clé privée PlayOn manquante.' });
+        }
+        headers.Authorization = `Bearer ${token}`;
       }
 
       registerConnection({ provider, baseUrl, headers, queryAuth }, connId);
@@ -2379,6 +2538,14 @@ async function createApp() {
       const target = new URL(`${conn.baseUrl}${relPath}`);
       if (target.origin !== baseOrigin) {
         return res.status(400).json({ error: 'Origine média non autorisée.' });
+      }
+      if (
+        conn.provider === 'playon' &&
+        !/^\/api\/integrations\/streambridge\/stream\/[a-zA-Z0-9_-]{1,160}$/.test(
+          target.pathname
+        )
+      ) {
+        return res.status(403).json({ error: 'Le pont PlayOn ne peut streamer que les morceaux autorisés.' });
       }
       if (conn.queryAuth) {
         for (const [k, v] of Object.entries(conn.queryAuth)) {

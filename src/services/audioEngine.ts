@@ -428,7 +428,7 @@ class StreamBridgeAudioEngine {
         isCorsEl &&
         !this.triedFallbackForCurrent &&
         this.currentTrack &&
-        ['url', 'radio', 'plex', 'kodi', 'amazon', 'subsonic'].includes(
+        ['url', 'radio', 'plex', 'kodi', 'amazon', 'subsonic', 'playon'].includes(
           this.currentTrack.sourceType
         )
       ) {
@@ -787,7 +787,7 @@ class StreamBridgeAudioEngine {
     const pausedDurationMs = this.lastPausedAt > 0 ? Date.now() - this.lastPausedAt : 0;
     const isRemoteStream =
       !track.isOffline &&
-      ['url', 'radio', 'plex', 'kodi', 'amazon', 'subsonic'].includes(track.sourceType);
+      ['url', 'radio', 'plex', 'kodi', 'amazon', 'subsonic', 'playon'].includes(track.sourceType);
 
     if (
       this.activeElement.error ||

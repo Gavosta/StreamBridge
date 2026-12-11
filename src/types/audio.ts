@@ -6,7 +6,8 @@ export type AudioSourceType =
   | 'plex'
   | 'kodi'
   | 'amazon'
-  | 'subsonic';
+  | 'subsonic'
+  | 'playon';
 
 export type AudioQualityFormat = 'mp3' | 'wav' | 'mp4';
 
@@ -32,6 +33,7 @@ export type ServerProviderId =
   | 'subsonic'
   | 'jellyfin'
   | 'emby'
+  | 'playon'
   | 'url'
   | 'radio';
 
@@ -41,6 +43,7 @@ export interface ServerSyncConfig {
   username?: string;
   password?: string;
   token?: string;
+  serverUrl?: string;
   selectedSectionKeys?: string[];
   selectedFolders?: Array<{ key: string; title: string }>;
   selectedPlaylistKeys?: string[];
@@ -51,7 +54,7 @@ export interface ServerSyncConfig {
 export interface ServerConnection {
   id: string;
   connectionId?: string;
-  provider: 'plex' | 'kodi' | 'amazon' | 'subsonic';
+  provider: 'plex' | 'kodi' | 'amazon' | 'subsonic' | 'playon';
   name: string;
   serverUrl: string;
   connectedAt: number;

@@ -39,6 +39,8 @@ export function formatSourceLabel(sourceType: AudioSourceType): string {
       return 'Amazon Music';
     case 'subsonic':
       return 'Subsonic';
+    case 'playon':
+      return 'PlayOn';
     default:
       return 'Audio';
   }

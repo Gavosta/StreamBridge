@@ -9,6 +9,15 @@ A multi-source music player built with React, TypeScript, Vite, Tailwind CSS, an
 - **5-Band Web Audio Equalizer & Spectrum Visualizer**: Real-time FFT frequency spectrum display, shelving/peaking EQ bands (60 Hz, 230 Hz, 910 Hz, 3.6 kHz, 14 kHz) with presets, playback speed control, and a sleep timer.
 - **Live Radio Directory**: Searchable HTTPS internet radio directory powered by Radio Browser with curated fallback stations.
 
+## PlayOn integration
+
+Open **Add source → PlayOn** and enter the public HTTPS address configured in PlayOn plus the
+one-time integration key generated in PlayOn Admin → **StreamBridge**. Sync imports PlayOn's
+server-hosted music catalog and shared playlists; playback is proxied through StreamBridge, so
+the audio files stay on the PlayOn host. Playlists can be sent back to PlayOn from the playlist
+transfer screen. Files imported only into a device-local StreamBridge library are not copied to
+PlayOn and are not available to the PlayOn host.
+
 ## Development
 
 ```bash

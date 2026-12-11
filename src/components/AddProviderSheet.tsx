@@ -14,6 +14,7 @@ import {
   Link2,
   ListMusic,
   Loader2,
+  Music2,
   Radio,
   RefreshCw,
   Smartphone,
@@ -43,6 +44,7 @@ import {
   signInPlexWithCredentials,
   syncAmazonBridgeServer,
   syncKodiServer,
+  syncPlayOnServer,
   syncPlexServer,
   syncSubsonicServer,
 } from '../services/serverSync';
@@ -113,6 +115,8 @@ function ProviderIcon({ id }: { id: ServerProviderId }) {
       return <Link2 className="w-5 h-5 text-amber-400" />;
     case 'radio':
       return <Radio className="w-5 h-5 text-emerald-400" />;
+    case 'playon':
+      return <Music2 className="w-5 h-5 text-orange-400" />;
     default:
       return <Globe className="w-5 h-5 text-zinc-300" />;
   }
@@ -147,6 +151,11 @@ const PROVIDERS: {
     id: 'subsonic',
     label: '(Open) Subsonic / Navidrome',
     subtitle: 'Serveur musical auto-hébergé compatible Subsonic',
+  },
+  {
+    id: 'playon',
+    label: 'PlayOn',
+    subtitle: 'Écouter la bibliothèque Musique et synchroniser les playlists PlayOn',
   },
   {
     id: 'url',
@@ -244,6 +253,8 @@ export function AddProviderSheet({
   const [subUrl, setSubUrl] = useState('');
   const [subUser, setSubUser] = useState('');
   const [subPass, setSubPass] = useState('');
+  const [playOnUrl, setPlayOnUrl] = useState('');
+  const [playOnToken, setPlayOnToken] = useState('');
 
   // Amazon Music state
   const [amazonMode, setAmazonMode] = useState<'browser' | 'bridge' | 'm3u'>('browser');
@@ -835,6 +846,42 @@ export function AddProviderSheet({
       handleClose();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Échec de synchronisation Subsonic.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSyncPlayOn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg('');
+    setBusy(true);
+    try {
+      const result = await syncPlayOnServer({
+        serverUrl: playOnUrl,
+        token: playOnToken,
+      });
+      const conn: ServerConnection = {
+        id: result.connectionId || `playon-${Date.now()}`,
+        connectionId: result.connectionId,
+        provider: 'playon',
+        name: result.serverName,
+        serverUrl: playOnUrl.trim(),
+        connectedAt: Date.now(),
+        lastSyncedAt: Date.now(),
+        trackCount: result.tracks.length,
+        playlistCount: result.playlists.length,
+        status: 'connected',
+        connectionMode: 'proxy',
+        preferredFormat: format,
+        preferredBitrate: bitrate,
+        syncConfig: { token: playOnToken.trim() },
+      };
+      onServerSynced(conn, result);
+      handleClose();
+    } catch (error) {
+      setErrorMsg(
+        error instanceof Error ? error.message : 'Impossible de synchroniser avec PlayOn.'
+      );
     } finally {
       setBusy(false);
     }
@@ -1956,6 +2003,52 @@ export function AddProviderSheet({
                 </form>
               )}
             </div>
+          ) : selected === 'playon' ? (
+            <form onSubmit={(event) => void handleSyncPlayOn(event)} className="space-y-4">
+              <div className="rounded-2xl border border-orange-500/25 bg-orange-500/10 p-4 space-y-2">
+                <h3 className="text-sm font-semibold text-white">Connecter votre serveur PlayOn</h3>
+                <p className="text-xs leading-relaxed text-zinc-300">
+                  Dans PlayOn, définissez votre URL HTTPS publique et générez une clé dans
+                  Administration → StreamBridge. Les fichiers restent sur le serveur PlayOn; ce
+                  pont importe les titres et les playlists sans les copier.
+                </p>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-zinc-300">
+                  URL HTTPS publique de PlayOn
+                </label>
+                <input
+                  type="url"
+                  required
+                  pattern="https://.*"
+                  value={playOnUrl}
+                  onChange={(event) => setPlayOnUrl(event.target.value)}
+                  placeholder="https://playon.exemple.com"
+                  className="w-full rounded-xl border border-white/12 bg-black/40 px-3.5 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:border-orange-400 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-zinc-300">
+                  Clé privée StreamBridge
+                </label>
+                <input
+                  type="password"
+                  required
+                  autoComplete="new-password"
+                  value={playOnToken}
+                  onChange={(event) => setPlayOnToken(event.target.value)}
+                  placeholder="Collez la clé générée dans PlayOn"
+                  className="w-full rounded-xl border border-white/12 bg-black/40 px-3.5 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:border-orange-400 focus:outline-none"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={busy || !playOnUrl.startsWith('https://') || !playOnToken.trim()}
+                className="w-full rounded-xl bg-orange-500 py-3 text-sm font-semibold text-zinc-950 hover:bg-orange-400 disabled:opacity-50"
+              >
+                {busy ? 'Synchronisation…' : 'Connecter et synchroniser PlayOn'}
+              </button>
+            </form>
           ) : selected === 'subsonic' ? (
             /* OPEN SUBSONIC */
             <form onSubmit={(e) => void handleSyncSubsonic(e)} className="space-y-4">

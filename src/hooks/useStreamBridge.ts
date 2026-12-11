@@ -60,6 +60,7 @@ import {
   ServerSyncResult,
   syncAmazonBridgeServer,
   syncKodiServer,
+  syncPlayOnServer,
   syncPlexServer,
   syncSubsonicServer,
 } from '../services/serverSync';
@@ -119,6 +120,7 @@ const PLACEHOLDER_GENRE_SET = new Set([
   'plex server',
   'kodi',
   'subsonic',
+  'playon',
   'amazon music',
   'm3u playlist',
   'playlist importée',
@@ -233,6 +235,7 @@ const VALID_SOURCE_TYPES = new Set<string>([
   'kodi',
   'amazon',
   'subsonic',
+  'playon',
 ]);
 
 function sanitizeTrack(raw: unknown): Track | null {
@@ -368,7 +371,8 @@ function sanitizeServerList(rawList: unknown[]): ServerConnection[] {
         s.provider === 'plex' ||
         s.provider === 'kodi' ||
         s.provider === 'amazon' ||
-        s.provider === 'subsonic'
+        s.provider === 'subsonic' ||
+        s.provider === 'playon'
           ? s.provider
           : 'plex';
       const preferredFormat: AudioQualityFormat =
@@ -3108,7 +3112,12 @@ export function useStreamBridge() {
         srv.provider === 'amazon' &&
         srv.serverUrl.trim().replace(/\/$/, '').toLowerCase() === 'https://music.amazon.com';
 
-      if (isAmazonM3u || (srv.provider === 'plex' && !cfg?.authToken) || (srv.provider === 'subsonic' && (!cfg?.username || !cfg?.password))) {
+      if (
+        isAmazonM3u ||
+        (srv.provider === 'plex' && !cfg?.authToken) ||
+        (srv.provider === 'subsonic' && (!cfg?.username || !cfg?.password)) ||
+        (srv.provider === 'playon' && !cfg?.token)
+      ) {
         pushToast(
           `Reconnectez « ${srv.name} » une fois pour enregistrer ses paramètres de synchronisation.`,
           'info'
@@ -3150,6 +3159,12 @@ export function useStreamBridge() {
             password: cfg!.password!,
             preferredFormat: srv.preferredFormat,
             preferredBitrate: srv.preferredBitrate,
+          });
+        } else if (srv.provider === 'playon') {
+          result = await syncPlayOnServer({
+            serverUrl: srv.serverUrl,
+            token: cfg!.token!,
+            connectionId: srv.connectionId || srv.id,
           });
         } else {
           result = await syncAmazonBridgeServer({
@@ -3492,6 +3507,14 @@ export function useStreamBridge() {
 
       const res = await pushPlaylistToServer({
         connectionId: srv.connectionId || srv.id,
+        playlistId:
+          playlistId === 'favorites'
+            ? 'favorites'
+            : 'id' in pl
+              ? pl.id.startsWith('pl-playon-')
+                ? pl.id.slice('pl-playon-'.length)
+                : pl.id
+              : playlistId,
         playlistName: pl.name,
         tracks: plTracks,
         server: srv,

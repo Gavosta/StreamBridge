@@ -71,6 +71,7 @@ const IGNORED_GENRE_LABELS = new Set([
   'plex server',
   'kodi',
   'subsonic',
+  'playon',
   'amazon music',
   'm3u playlist',
   'playlist importée',

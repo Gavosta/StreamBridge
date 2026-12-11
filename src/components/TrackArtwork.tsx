@@ -83,6 +83,8 @@ export const TrackArtwork = memo(function TrackArtwork({
         return <Music2 className={`${iconSize} text-[#00A8E1]`} />;
       case 'subsonic':
         return <Disc3 className={`${iconSize} text-amber-400`} />;
+      case 'playon':
+        return <Music2 className={`${iconSize} text-orange-400`} />;
       default:
         return (
           <Disc3
