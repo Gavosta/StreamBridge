@@ -27,6 +27,21 @@ export interface ServerSyncResult {
   tracks: Track[];
 }
 
+function parseServerAddedAt(value: unknown): number | undefined {
+  let timestamp: number;
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    timestamp = value;
+  } else if (typeof value === 'string' && value.trim()) {
+    const numericValue = Number(value);
+    timestamp = Number.isFinite(numericValue) ? numericValue : Date.parse(value);
+  } else {
+    return undefined;
+  }
+
+  if (!Number.isFinite(timestamp) || timestamp <= 0) return undefined;
+  return timestamp < 1_000_000_000_000 ? timestamp * 1000 : timestamp;
+}
+
 async function tryBackendJson<T = Record<string, unknown>>(
   url: string,
   init?: RequestInit
@@ -638,6 +653,7 @@ async function syncPlexDirect(params: {
     parentGenre?: string;
     Genre?: Array<{ tag?: string }>;
     duration?: number;
+    addedAt?: number | string;
     thumb?: string;
     Media?: Array<{ Part?: Array<{ key?: string }> }>;
   }) => {
@@ -662,6 +678,7 @@ async function syncPlexDirect(params: {
         (item.grandparentRatingKey
           ? artistGenreMap.get(String(item.grandparentRatingKey))
           : undefined);
+      const serverAddedAt = parseServerAddedAt(item.addedAt);
       trackMap.set(tid, {
         id: tid,
         externalId: rk,
@@ -678,7 +695,8 @@ async function syncPlexDirect(params: {
         bitrate: `${params.preferredBitrate} kbps`,
         genre: resolvedGenres?.[0] || 'Plex',
         genres: resolvedGenres,
-        addedAt: Date.now(),
+        addedAt: serverAddedAt ?? Date.now(),
+        serverAddedAt,
         serverName: resolvedServerName || 'Plex (Direct)',
         serverId,
       });
@@ -1032,7 +1050,7 @@ async function syncKodiDirect(params: {
       jsonrpc: '2.0',
       method: 'AudioLibrary.GetSongs',
       params: {
-        properties: ['title', 'artist', 'album', 'duration', 'file', 'genre'],
+        properties: ['title', 'artist', 'album', 'duration', 'file', 'genre', 'dateadded'],
         limits: { start: 0, end: 120 },
       },
       id: 1,
@@ -1053,6 +1071,7 @@ async function syncKodiDirect(params: {
         duration?: number;
         file: string;
         genre?: string[];
+        dateadded?: string;
       }) => ({
         id: `kodi-lan-${s.songid}`,
         externalId: String(s.songid),
@@ -1065,7 +1084,8 @@ async function syncKodiDirect(params: {
         format: params.preferredFormat.toUpperCase(),
         bitrate: `${params.preferredBitrate} kbps`,
         genre: s.genre?.[0] || 'Kodi',
-        addedAt: Date.now(),
+        addedAt: parseServerAddedAt(s.dateadded) ?? Date.now(),
+        serverAddedAt: parseServerAddedAt(s.dateadded),
         serverName: 'Kodi (Direct)',
         serverId,
       })
@@ -1212,7 +1232,8 @@ export async function syncSubsonicServer(params: {
         format: (entry.suffix || params.preferredFormat).toUpperCase(),
         bitrate: entry.bitRate ? `${entry.bitRate} kbps` : `${params.preferredBitrate} kbps`,
         genre: entry.genre?.trim() || 'Subsonic',
-        addedAt: Date.now(),
+        addedAt: parseServerAddedAt(entry.created) ?? Date.now(),
+        serverAddedAt: parseServerAddedAt(entry.created),
         serverName: 'Subsonic (Direct)',
         serverId,
       });

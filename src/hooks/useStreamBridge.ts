@@ -159,6 +159,7 @@ const DEFAULT_HOME_SETTINGS: HomeDisplaySettings = {
   showGenres: true,
   showPlaylists: true,
   showRecentlyPlayed: true,
+  showRecentlyAdded: true,
   showDiscoverArtists: true,
   showServers: true,
   showLibrary: true,
@@ -3023,6 +3024,8 @@ export function useStreamBridge() {
             old
               ? {
                   ...tr,
+                  addedAt: tr.serverAddedAt ?? old.addedAt,
+                  serverAddedAt: tr.serverAddedAt ?? old.serverAddedAt,
                   genre: nextGenre,
                   genres: nextGenres,
                   isOffline: old.isOffline,

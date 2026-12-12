@@ -198,6 +198,18 @@ export const HomeView = memo(function HomeView({
     [tracks]
   );
 
+  const recentlyAddedTracks = useMemo(
+    () =>
+      tracks
+        .filter((track) => track.serverId && !track.isLive)
+        .sort(
+          (a, b) =>
+            (b.serverAddedAt ?? b.addedAt) - (a.serverAddedAt ?? a.addedAt)
+        )
+        .slice(0, 30),
+    [tracks]
+  );
+
   const randomArtists = useMemo(() => {
     const artistMap = new Map<
       string,
@@ -336,6 +348,7 @@ export const HomeView = memo(function HomeView({
   const nothingVisible =
     !homeSettings.showQuickTiles &&
     !homeSettings.showRecentlyPlayed &&
+    !homeSettings.showRecentlyAdded &&
     homeSettings.showDiscoverArtists === false &&
     homeSettings.showGenres === false &&
     !homeSettings.showPlaylists &&
@@ -718,6 +731,58 @@ export const HomeView = memo(function HomeView({
                   </div>
                   <div className="text-[11px] text-zinc-400 truncate mt-0.5">
                     {tr.artist}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {homeSettings.showRecentlyAdded && recentlyAddedTracks.length > 0 && (
+        <section className="space-y-3">
+          <h2 className="font-display text-lg font-bold text-white flex items-center gap-2">
+            <Clock className="w-4 h-4 text-amber-400" />
+            <span>Ajoutées récemment</span>
+          </h2>
+
+          <div className="flex gap-3 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            {recentlyAddedTracks.map((track) => {
+              const isCurrent = track.id === currentTrack?.id;
+              return (
+                <button
+                  key={track.id}
+                  onClick={() =>
+                    isCurrent
+                      ? onTogglePlayPause()
+                      : onPlayTrack(track, recentlyAddedTracks)
+                  }
+                  className="w-32 sm:w-36 shrink-0 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/6 p-2.5 text-left transition-colors group"
+                >
+                  <div className="relative aspect-square w-full rounded-lg overflow-hidden mb-2">
+                    <TrackArtwork
+                      trackId={track.id}
+                      artworkUrl={track.artworkUrl}
+                      hasCachedArtwork={track.hasCachedArtwork}
+                      title={track.title}
+                      sourceType={track.sourceType}
+                      size="lg"
+                      isPlaying={isCurrent && isPlaying}
+                      className="!w-full !h-full !rounded-lg !border-0"
+                    />
+                    <span className="absolute bottom-1.5 right-1.5 w-8 h-8 rounded-full bg-amber-500 text-zinc-950 flex items-center justify-center shadow-lg lg:opacity-0 lg:translate-y-1 lg:group-hover:opacity-100 lg:group-hover:translate-y-0 transition-all">
+                      <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                    </span>
+                  </div>
+                  <div
+                    className={`text-xs font-semibold truncate ${
+                      isCurrent ? 'text-amber-400' : 'text-white'
+                    }`}
+                  >
+                    {track.title}
+                  </div>
+                  <div className="text-[11px] text-zinc-400 truncate mt-0.5">
+                    {track.artist}
                   </div>
                 </button>
               );

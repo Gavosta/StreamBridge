@@ -790,6 +790,7 @@ async function createApp() {
         year?: number;
         parentYear?: number;
         duration?: number;
+        addedAt?: number | string;
         thumb?: string;
         Media?: Array<{
           audioCodec?: string;
@@ -816,6 +817,13 @@ async function createApp() {
           (item.grandparentRatingKey
             ? artistGenreMap.get(String(item.grandparentRatingKey))
             : undefined);
+        const rawAddedAt = Number(item.addedAt);
+        const serverAddedAt =
+          Number.isFinite(rawAddedAt) && rawAddedAt > 0
+            ? rawAddedAt < 1_000_000_000_000
+              ? rawAddedAt * 1000
+              : rawAddedAt
+            : undefined;
         const trackObj = {
           id,
           externalId: rk,
@@ -838,7 +846,8 @@ async function createApp() {
           genre: resolvedGenres?.[0] || 'Plex Server',
           genres: resolvedGenres,
           year: item.parentYear || item.year,
-          addedAt: Date.now(),
+          addedAt: serverAddedAt ?? Date.now(),
+          serverAddedAt,
           serverName: playlistsRes.MediaContainer?.friendlyName || 'Plex',
         };
         tracksMap.set(id, trackObj);

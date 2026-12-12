@@ -283,6 +283,12 @@ export const SettingsView = memo(function SettingsView({
             onToggle={() => toggleHome('showRecentlyPlayed')}
           />
           <ToggleRow
+            label="Ajoutées récemment"
+            description="Afficher les pistes récemment ajoutées sur vos serveurs"
+            checked={homeSettings.showRecentlyAdded}
+            onToggle={() => toggleHome('showRecentlyAdded')}
+          />
+          <ToggleRow
             label="Artistes à redécouvrir"
             description="Suggérer des artistes aléatoires de votre bibliothèque sur l’accueil"
             checked={homeSettings.showDiscoverArtists !== false}
