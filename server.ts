@@ -9,6 +9,10 @@ import type { Request, Response } from 'express';
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = '0.0.0.0';
+const remoteAccessPassword = process.env.STREAMBRIDGE_REMOTE_ACCESS_PASSWORD || '';
+const remoteAccessCredentialHash = remoteAccessPassword
+  ? crypto.createHash('sha256').update(`streambridge:${remoteAccessPassword}`).digest()
+  : null;
 const APP_ROOT = process.env.STREAMBRIDGE_ROOT
   ? path.resolve(process.env.STREAMBRIDGE_ROOT)
   : process.cwd();
@@ -185,6 +189,33 @@ function dedupePlexPlaylists<T extends { ratingKey?: string; title?: string; lea
 async function createApp() {
   const app = express();
   app.set('trust proxy', true);
+
+  app.use((req: Request, res: Response, next) => {
+    if (!remoteAccessCredentialHash) {
+      next();
+      return;
+    }
+
+    const authorization = req.headers.authorization || '';
+    const match = authorization.match(/^Basic\s+([A-Za-z0-9+/=]+)$/i);
+    let suppliedCredentialHash = Buffer.alloc(remoteAccessCredentialHash.length);
+    if (match) {
+      const credential = Buffer.from(match[1], 'base64').toString('utf8');
+      suppliedCredentialHash = crypto
+        .createHash('sha256')
+        .update(credential)
+        .digest();
+    }
+    if (crypto.timingSafeEqual(suppliedCredentialHash, remoteAccessCredentialHash)) {
+      next();
+      return;
+    }
+
+    res.setHeader('WWW-Authenticate', 'Basic realm="StreamBridge Funnel", charset="UTF-8"');
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(401).send('Authentification requise.');
+  });
+
   app.use(express.json({ limit: '2mb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {

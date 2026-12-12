@@ -18,6 +18,16 @@ the audio files stay on the PlayOn host. Playlists can be sent back to PlayOn fr
 transfer screen. Files imported only into a device-local StreamBridge library are not copied to
 PlayOn and are not available to the PlayOn host.
 
+## Tailscale Funnel
+
+The **Settings → Tailscale** panel explains how to prepare remote access and includes a
+detailed downloadable PDF guide. From a StreamBridge source checkout, run `npm install`
+once, connect the host PC to Tailscale, authorize Funnel for the tailnet, then run
+`npm run funnel`. The command builds and starts StreamBridge behind HTTP Basic
+authentication, then launches Funnel. Keep the terminal open while sharing and press
+`Ctrl+C` to stop it. Funnel exposes the app to the public Internet; keep the generated
+password private. See [`docs/TAILSCALE_FUNNEL.md`](docs/TAILSCALE_FUNNEL.md).
+
 ## Development
 
 ```bash

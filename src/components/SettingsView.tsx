@@ -1,4 +1,4 @@
-import { memo, useEffect } from 'react';
+import { memo, useEffect, useState } from 'react';
 import {
   Check,
   Download,
@@ -20,6 +20,7 @@ import {
   HomeDisplaySettings,
 } from '../types/audio';
 import { formatFileSize } from '../utils/formatters';
+import { TailscaleSettingsPanel } from './TailscaleSettingsPanel';
 
 interface SettingsViewProps {
   homeSettings: HomeDisplaySettings;
@@ -100,6 +101,8 @@ export const SettingsView = memo(function SettingsView({
   onApplyUpdate,
   onInstallApk,
 }: SettingsViewProps) {
+  const [settingsTab, setSettingsTab] = useState<'general' | 'tailscale'>('general');
+
   useEffect(() => {
     onCheckUpdates?.();
   }, [onCheckUpdates]);
@@ -129,6 +132,39 @@ export const SettingsView = memo(function SettingsView({
         </p>
       </div>
 
+      <div role="tablist" aria-label="Onglets des paramètres" className="flex gap-2 border-b border-white/8">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={settingsTab === 'general'}
+          onClick={() => setSettingsTab('general')}
+          className={`border-b-2 px-4 py-2.5 text-sm font-semibold transition-colors ${
+            settingsTab === 'general'
+              ? 'border-amber-400 text-amber-300'
+              : 'border-transparent text-zinc-400 hover:text-zinc-200'
+          }`}
+        >
+          Général
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={settingsTab === 'tailscale'}
+          onClick={() => setSettingsTab('tailscale')}
+          className={`border-b-2 px-4 py-2.5 text-sm font-semibold transition-colors ${
+            settingsTab === 'tailscale'
+              ? 'border-amber-400 text-amber-300'
+              : 'border-transparent text-zinc-400 hover:text-zinc-200'
+          }`}
+        >
+          Tailscale
+        </button>
+      </div>
+
+      {settingsTab === 'tailscale' ? (
+        <TailscaleSettingsPanel />
+      ) : (
+        <>
       {/* Section 0: Automatic Updates */}
       <section className="rounded-2xl border border-amber-500/25 bg-[#12151C] p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -394,6 +430,8 @@ export const SettingsView = memo(function SettingsView({
           </div>
         </div>
       </section>
+        </>
+      )}
     </div>
   );
 });
