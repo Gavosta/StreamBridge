@@ -128,6 +128,19 @@ export interface Playlist {
   artworkUrl?: string;
 }
 
+export interface SysNestUsageConfig {
+  baseUrl: string;
+  token: string;
+}
+
+export interface StreamBridgeUsageMetrics {
+  trackCount: number;
+  playlistCount: number;
+  providerCount: number;
+  isPlaying: boolean;
+  uptimeSec: number;
+}
+
 export interface EqBand {
   frequency: number;
   label: string;

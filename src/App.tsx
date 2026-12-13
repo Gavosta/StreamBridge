@@ -20,8 +20,24 @@ import {
   NavSection,
   RadioStation,
   ServerProviderId,
+  StreamBridgeUsageMetrics,
+  SysNestUsageConfig,
   Track,
 } from './types/audio';
+
+const SYSNEST_USAGE_CONFIG_KEY = 'streambridge_sysnest_usage_v1';
+
+function readSysNestUsageConfig(): SysNestUsageConfig | null {
+  try {
+    const raw = localStorage.getItem(SYSNEST_USAGE_CONFIG_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SysNestUsageConfig>;
+    if (typeof parsed.baseUrl !== 'string' || typeof parsed.token !== 'string') return null;
+    return { baseUrl: parsed.baseUrl, token: parsed.token };
+  } catch {
+    return null;
+  }
+}
 
 const SearchView = lazy(() =>
   import('./components/SearchView').then((m) => ({ default: m.SearchView }))
@@ -66,6 +82,11 @@ function ViewFallback() {
 
 export function App() {
   const player = useStreamBridge();
+  const [sysNestUsageConfig, setSysNestUsageConfig] = useState<SysNestUsageConfig | null>(
+    readSysNestUsageConfig
+  );
+  const [sysNestUsageStatus, setSysNestUsageStatus] = useState('Non connecté à SysNest.');
+  const appStartedAt = useRef(Date.now());
 
   const [activeSection, setActiveSection] = useState<NavSection>('home');
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(null);
@@ -91,6 +112,74 @@ export function App() {
   const ignorePopStateCountRef = useRef(0);
   const playerRef = useRef(player);
   playerRef.current = player;
+
+  const providerCount = new Set(player.servers.map((server) => server.provider)).size;
+  const sysNestUsageMetrics: StreamBridgeUsageMetrics = {
+    trackCount: player.tracks.length,
+    playlistCount: player.playlists.length,
+    providerCount,
+    isPlaying: player.isPlaying,
+    uptimeSec: Math.max(0, Math.floor((Date.now() - appStartedAt.current) / 1000)),
+  };
+
+  const saveSysNestUsageConfig = (config: SysNestUsageConfig | null) => {
+    try {
+      if (config) {
+        localStorage.setItem(SYSNEST_USAGE_CONFIG_KEY, JSON.stringify(config));
+        setSysNestUsageConfig(config);
+        setSysNestUsageStatus('Connexion enregistrée; envoi des métriques en cours.');
+      } else {
+        localStorage.removeItem(SYSNEST_USAGE_CONFIG_KEY);
+        setSysNestUsageConfig(null);
+        setSysNestUsageStatus('Connexion SysNest supprimée.');
+      }
+    } catch (error) {
+      setSysNestUsageStatus(error instanceof Error ? error.message : 'Impossible d’enregistrer la connexion SysNest.');
+    }
+  };
+
+  useEffect(() => {
+    if (!sysNestUsageConfig) return;
+    let cancelled = false;
+    const reportUsage = async () => {
+      try {
+        const response = await fetch(
+          `${sysNestUsageConfig.baseUrl.replace(/\/+$/, '')}/api/integrations/streambridge/usage`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${sysNestUsageConfig.token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              ...sysNestUsageMetrics,
+              uptimeSec: Math.max(0, Math.floor((Date.now() - appStartedAt.current) / 1000)),
+            }),
+          }
+        );
+        const result = await response.json() as { error?: string };
+        if (!response.ok) throw new Error(result.error || `Erreur HTTP ${response.status}`);
+        if (!cancelled) setSysNestUsageStatus(`Métriques envoyées à ${new Date().toLocaleTimeString()}.`);
+      } catch (error) {
+        if (!cancelled) {
+          setSysNestUsageStatus(error instanceof Error ? `Échec de l’envoi : ${error.message}` : 'Échec de l’envoi des métriques.');
+        }
+      }
+    };
+    void reportUsage();
+    const timer = window.setInterval(() => void reportUsage(), 60_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [
+    sysNestUsageConfig,
+    player.tracks.length,
+    player.playlists.length,
+    providerCount,
+    player.isPlaying,
+    player.currentTrack?.id,
+  ]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -774,6 +863,10 @@ export function App() {
                   onCheckUpdates={handleCheckUpdates}
                   onApplyUpdate={handleApplyUpdate}
                   onInstallApk={handleInstallApk}
+                  sysNestUsageConfig={sysNestUsageConfig}
+                  sysNestUsageMetrics={sysNestUsageMetrics}
+                  sysNestUsageStatus={sysNestUsageStatus}
+                  onSaveSysNestUsage={saveSysNestUsageConfig}
                 />
               </Suspense>
             )}
