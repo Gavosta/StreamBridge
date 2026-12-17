@@ -1696,6 +1696,24 @@ export function useStreamBridge() {
     []
   );
 
+  const playOnDirectBlobCacheRef = useRef<Map<string, string>>(new Map());
+
+  const getPlayOnAuthHeaders = useCallback(
+    (track: Track): Record<string, string> | undefined => {
+      if (track.sourceType !== 'playon' || !track.streamUrl?.startsWith('https://')) {
+        return undefined;
+      }
+      const sameProvider = stateRef.current.servers.filter((s) => s.provider === 'playon');
+      const srv =
+        (track.serverId
+          ? stateRef.current.servers.find((s) => s.id === track.serverId)
+          : undefined) || (sameProvider.length === 1 ? sameProvider[0] : undefined);
+      const token = srv?.syncConfig?.token?.trim();
+      return token ? { Authorization: `Bearer ${token}` } : undefined;
+    },
+    []
+  );
+
   const startPlaybackWithProxyCheck = useCallback(
     (activeTrack: Track, startTimeSec = 0) => {
       const intentId = playbackIntentIdRef.current;
@@ -1715,12 +1733,66 @@ export function useStreamBridge() {
             }
           }
         });
-      } else {
-        pendingProxyCheckRef.current = false;
-        void audioEngine.loadAndPlay(activeTrack, true, startTimeSec);
+        return;
       }
+
+      const playOnHeaders = !activeTrack.isOffline ? getPlayOnAuthHeaders(activeTrack) : undefined;
+      if (playOnHeaders && activeTrack.streamUrl) {
+        const cachedUrl = playOnDirectBlobCacheRef.current.get(activeTrack.id);
+        if (cachedUrl) {
+          pendingProxyCheckRef.current = false;
+          void audioEngine.loadAndPlay({ ...activeTrack, streamUrl: cachedUrl }, true, startTimeSec);
+          return;
+        }
+        pendingProxyCheckRef.current = true;
+        void fetch(activeTrack.streamUrl, { headers: playOnHeaders })
+          .then(async (res) => {
+            if (!res.ok) {
+              throw new Error(`Lecture PlayOn refusée (HTTP ${res.status}).`);
+            }
+            const blob = await res.blob();
+            if (!blob || blob.size === 0) {
+              throw new Error('Flux PlayOn vide.');
+            }
+            const objUrl = URL.createObjectURL(blob);
+            const cache = playOnDirectBlobCacheRef.current;
+            if (cache.size >= 10) {
+              const oldestKey = cache.keys().next().value;
+              if (oldestKey !== undefined) {
+                const oldUrl = cache.get(oldestKey);
+                if (oldUrl) URL.revokeObjectURL(oldUrl);
+                cache.delete(oldestKey);
+              }
+            }
+            cache.set(activeTrack.id, objUrl);
+            if (
+              playbackIntentIdRef.current === intentId &&
+              stateRef.current.currentTrackId === activeTrack.id
+            ) {
+              pendingProxyCheckRef.current = false;
+              void audioEngine.loadAndPlay({ ...activeTrack, streamUrl: objUrl }, true, startTimeSec);
+            }
+          })
+          .catch((err) => {
+            if (playbackIntentIdRef.current === intentId) {
+              pendingProxyCheckRef.current = false;
+              setIsBuffering(false);
+              setIsPlaying(false);
+              pushToast(
+                err instanceof Error
+                  ? err.message
+                  : `Impossible de lire "${activeTrack.title}" depuis PlayOn.`,
+                'error'
+              );
+            }
+          });
+        return;
+      }
+
+      pendingProxyCheckRef.current = false;
+      void audioEngine.loadAndPlay(activeTrack, true, startTimeSec);
     },
-    []
+    [getPlayOnAuthHeaders, pushToast]
   );
 
   const playTrackInternal = useCallback(
@@ -2493,6 +2565,7 @@ export function useStreamBridge() {
           cacheTrackForOffline(track, preferredFormat, {
             ...opts,
             enforce320Kbps: true,
+            requestHeaders: getPlayOnAuthHeaders(track),
           })
         );
         setTracks((prev) =>
@@ -2654,6 +2727,7 @@ export function useStreamBridge() {
                   cacheLyrics: needsLyrics,
                   enforce320Kbps: true,
                   skipObjectUrl: true,
+                  requestHeaders: getPlayOnAuthHeaders(tr),
                 });
                 if (needsAudio) cachedAudioKeys.add(tr.id);
                 okCount++;
@@ -2965,6 +3039,7 @@ export function useStreamBridge() {
         ...connection,
         id: targetServerId,
         connectionId: syncResult.connectionId || connection.connectionId,
+        connectionMode: syncResult.connectionMode || connection.connectionMode,
         name: syncResult.serverName || connection.name,
         lastSyncedAt: Date.now(),
         status: 'connected',
@@ -3214,6 +3289,7 @@ export function useStreamBridge() {
                       ...cacheOptions,
                       enforce320Kbps: true,
                       skipObjectUrl: true,
+                      requestHeaders: getPlayOnAuthHeaders(tr),
                     });
                     newlyCachedCount++;
                     setTracks((prev) =>
@@ -3557,7 +3633,7 @@ export function useStreamBridge() {
           try {
             await registerServerProxyConnection(server);
             if (remove) {
-              await deletePlayOnPlaylist({ connectionId, playlistId });
+              await deletePlayOnPlaylist({ connectionId, playlistId, server });
               continue;
             }
 
