@@ -22,6 +22,10 @@ import {
   ServerProviderId,
   Track,
 } from './types/audio';
+import {
+  getRecentServerTracks,
+  RECENT_SERVER_PLAYLIST_ID,
+} from './utils/recentServerTracks';
 
 const SearchView = lazy(() =>
   import('./components/SearchView').then((m) => ({ default: m.SearchView }))
@@ -155,6 +159,9 @@ export function App() {
     }
     if (selectedPlaylistId === 'offline') {
       return player.offlineTracks;
+    }
+    if (selectedPlaylistId === RECENT_SERVER_PLAYLIST_ID) {
+      return getRecentServerTracks(player.tracks);
     }
     if (!activePlaylist || !Array.isArray(activePlaylist.trackIds)) return [];
     return activePlaylist.trackIds
@@ -436,7 +443,8 @@ export function App() {
       const pid =
         selectedPlaylistId &&
         selectedPlaylistId !== 'favorites' &&
-        selectedPlaylistId !== 'offline'
+        selectedPlaylistId !== 'offline' &&
+        selectedPlaylistId !== RECENT_SERVER_PLAYLIST_ID
           ? selectedPlaylistId
           : null;
       setPlayingPlaylistId(pid);
@@ -450,7 +458,8 @@ export function App() {
       const pid =
         selectedPlaylistId &&
         selectedPlaylistId !== 'favorites' &&
-        selectedPlaylistId !== 'offline'
+        selectedPlaylistId !== 'offline' &&
+        selectedPlaylistId !== RECENT_SERVER_PLAYLIST_ID
           ? selectedPlaylistId
           : null;
       setPlayingPlaylistId(pid);
@@ -464,7 +473,8 @@ export function App() {
     (activeSection === 'playlists' &&
     selectedPlaylistId &&
     selectedPlaylistId !== 'favorites' &&
-    selectedPlaylistId !== 'offline'
+    selectedPlaylistId !== 'offline' &&
+    selectedPlaylistId !== RECENT_SERVER_PLAYLIST_ID
       ? selectedPlaylistId
       : null);
 
@@ -788,6 +798,8 @@ export function App() {
                         ? 'Titres likés'
                         : selectedPlaylistId === 'offline'
                         ? 'Titres hors ligne'
+                        : selectedPlaylistId === RECENT_SERVER_PLAYLIST_ID
+                        ? 'Ajouts récents · Serveur'
                         : activePlaylist?.name ?? 'Playlists'}
                     </h1>
                     <p className="text-sm text-zinc-400 mt-1">
@@ -795,6 +807,8 @@ export function App() {
                         ? 'Vos morceaux favoris sur toutes vos sources.'
                         : selectedPlaylistId === 'offline'
                         ? 'Chansons enregistrées localement pour écoute sans connexion.'
+                        : selectedPlaylistId === RECENT_SERVER_PLAYLIST_ID
+                        ? 'Pistes audio récemment ajoutées sur vos serveurs connectés.'
                         : activePlaylist?.description ??
                           'Playlists synchronisées et personnalisées.'}
                     </p>
@@ -870,9 +884,15 @@ export function App() {
                       ? 'Aucun titre liké'
                       : selectedPlaylistId === 'offline'
                       ? 'Aucun titre hors ligne'
+                      : selectedPlaylistId === RECENT_SERVER_PLAYLIST_ID
+                      ? 'Aucune piste serveur récente'
                       : 'Cette playlist est vide'
                   }
-                  emptySubtitle="Ajoutez des morceaux ou synchronisez vos playlists Plex, Kodi ou Amazon Music."
+                  emptySubtitle={
+                    selectedPlaylistId === RECENT_SERVER_PLAYLIST_ID
+                      ? 'Connectez ou synchronisez un serveur pour remplir automatiquement ce dossier.'
+                      : 'Ajoutez des morceaux ou synchronisez vos playlists Plex, Kodi ou Amazon Music.'
+                  }
                   onPlayTrack={handlePlayFromPlaylist}
                   onShufflePlay={handleShuffleFromPlaylist}
                   onTogglePlayPause={handleTogglePlayPause}

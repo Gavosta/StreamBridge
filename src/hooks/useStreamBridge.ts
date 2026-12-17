@@ -7,6 +7,10 @@ import {
 } from '../data/defaultCatalog';
 import { audioEngine } from '../services/audioEngine';
 import {
+  getRecentServerTracks,
+  RECENT_SERVER_PLAYLIST_ID,
+} from '../utils/recentServerTracks';
+import {
   cacheTrackForOffline,
   clearAllOfflineTracks,
   deleteOfflineTrack,
@@ -169,6 +173,7 @@ const DEFAULT_HOME_SETTINGS: HomeDisplaySettings = {
   showGenres: true,
   showPlaylists: true,
   showRecentlyPlayed: true,
+  showRecentlyAdded: true,
   showDiscoverArtists: true,
   showServers: true,
   showLibrary: true,
@@ -2856,6 +2861,10 @@ export function useStreamBridge() {
       const targetIds =
         playlistId === 'favorites'
           ? tracks.filter((t) => favoriteIds.includes(t.id) && !t.isLive && !t.isOffline).map((t) => t.id)
+          : playlistId === RECENT_SERVER_PLAYLIST_ID
+          ? getRecentServerTracks(tracks)
+              .filter((t) => !t.isLive && !t.isOffline)
+              .map((t) => t.id)
           : (() => {
               const pl = playlists.find((p) => p.id === playlistId);
               if (!pl) return [];
@@ -3097,6 +3106,7 @@ export function useStreamBridge() {
             old
               ? {
                   ...tr,
+                  addedAt: tr.addedAtFromServer ? tr.addedAt : old.addedAt || tr.addedAt,
                   genre: nextGenre,
                   genres: nextGenres,
                   isOffline: old.isOffline,
@@ -3538,6 +3548,15 @@ export function useStreamBridge() {
               createdAt: Date.now(),
               updatedAt: Date.now(),
             }
+          : playlistId === RECENT_SERVER_PLAYLIST_ID
+          ? {
+              id: RECENT_SERVER_PLAYLIST_ID,
+              name: 'Ajouts récents Serveur',
+              description: 'Pistes audio récemment ajoutées aux serveurs connectés',
+              trackIds: getRecentServerTracks(tracks).map((t) => t.id),
+              createdAt: Date.now(),
+              updatedAt: Date.now(),
+            }
           : playlists.find((p) => p.id === playlistId) || null;
 
       if (!targetPlaylist) {
@@ -3576,6 +3595,11 @@ export function useStreamBridge() {
       const pl =
         playlistId === 'favorites'
           ? { name: 'Titres likés', trackIds: stateRef.current.favoriteIds }
+          : playlistId === RECENT_SERVER_PLAYLIST_ID
+          ? {
+              name: 'Ajouts récents · Serveur',
+              trackIds: getRecentServerTracks(stateRef.current.tracks).map((t) => t.id),
+            }
           : stateRef.current.playlists.find((p) => p.id === playlistId);
 
       if (!pl) {
@@ -3595,6 +3619,8 @@ export function useStreamBridge() {
         playlistId:
           playlistId === 'favorites'
             ? 'favorites'
+            : playlistId === RECENT_SERVER_PLAYLIST_ID
+            ? RECENT_SERVER_PLAYLIST_ID
             : 'id' in pl
               ? pl.id.startsWith('pl-playon-')
                 ? pl.id.slice('pl-playon-'.length)

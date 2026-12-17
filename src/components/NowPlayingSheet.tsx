@@ -406,7 +406,8 @@ export function NowPlayingSheet({
   const activePlaylistMatch =
     activePlaylistId &&
     activePlaylistId !== 'favorites' &&
-    activePlaylistId !== 'offline'
+    activePlaylistId !== 'offline' &&
+    activePlaylistId !== 'recent-server'
       ? playlistsContainingTrack.find((pl) => pl.id === activePlaylistId) ?? null
       : null;
   const otherPlaylistsContainingTrack = activePlaylistMatch

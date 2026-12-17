@@ -1,9 +1,11 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
+  ChevronRight,
   Clock,
   Disc3,
   Download,
+  FolderClock,
   Heart,
   Play,
   Server,
@@ -22,6 +24,10 @@ import {
   Track,
 } from '../types/audio';
 import { formatSourceLabel } from '../utils/formatters';
+import {
+  getRecentServerTracks,
+  RECENT_SERVER_PLAYLIST_ID,
+} from '../utils/recentServerTracks';
 import { BrandIcon } from './BrandIcon';
 import { PWAInstallButton } from './PWAControls';
 import { TrackArtwork } from './TrackArtwork';
@@ -333,8 +339,11 @@ export const HomeView = memo(function HomeView({
     };
   }, [playlists, servers]);
 
+  const recentServerTracks = useMemo(() => getRecentServerTracks(tracks), [tracks]);
+
   const nothingVisible =
     !homeSettings.showQuickTiles &&
+    homeSettings.showRecentlyAdded === false &&
     !homeSettings.showRecentlyPlayed &&
     homeSettings.showDiscoverArtists === false &&
     homeSettings.showGenres === false &&
@@ -672,6 +681,79 @@ export const HomeView = memo(function HomeView({
               </div>
             </div>
           </button>
+        </section>
+      )}
+
+      {/* Server Recently Added Section */}
+      {homeSettings.showRecentlyAdded !== false && (
+        <section className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-display text-lg font-bold text-white flex items-center gap-2">
+              <FolderClock className="w-4 h-4 text-amber-400" />
+              <span>Ajouts récents · Serveur</span>
+            </h2>
+            {recentServerTracks.length > 0 && (
+              <button
+                type="button"
+                onClick={() => onSelectSection('playlists', RECENT_SERVER_PLAYLIST_ID)}
+                className="text-xs font-medium text-amber-400 hover:text-amber-300 flex items-center gap-0.5 whitespace-nowrap"
+              >
+                <span>Tout voir</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          {recentServerTracks.length === 0 ? (
+            <div className="rounded-2xl border border-white/8 bg-white/[0.02] px-4 py-5 text-center text-xs text-zinc-400">
+              Synchronisez un serveur pour afficher automatiquement les pistes ajoutées récemment.
+            </div>
+          ) : (
+            <div className="flex gap-3 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+              {recentServerTracks.slice(0, 20).map((tr) => {
+                const isCurr = tr.id === currentTrack?.id;
+                return (
+                  <button
+                    key={tr.id}
+                    onClick={() =>
+                      isCurr
+                        ? onTogglePlayPause()
+                        : onPlayTrack(tr, recentServerTracks, {
+                            playlistId: RECENT_SERVER_PLAYLIST_ID,
+                          })
+                    }
+                    className="w-32 sm:w-36 shrink-0 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/6 p-2.5 text-left transition-colors group"
+                  >
+                    <div className="relative aspect-square w-full rounded-lg overflow-hidden mb-2">
+                      <TrackArtwork
+                        trackId={tr.id}
+                        artworkUrl={tr.artworkUrl}
+                        hasCachedArtwork={tr.hasCachedArtwork}
+                        title={tr.title}
+                        sourceType={tr.sourceType}
+                        size="lg"
+                        isPlaying={isCurr && isPlaying}
+                        className="!w-full !h-full !rounded-lg !border-0"
+                      />
+                      <span className="absolute bottom-1.5 right-1.5 w-8 h-8 rounded-full bg-amber-500 text-zinc-950 flex items-center justify-center shadow-lg transition-transform group-hover:scale-105">
+                        <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                      </span>
+                    </div>
+                    <div
+                      className={`text-xs font-semibold truncate ${
+                        isCurr ? 'text-amber-400' : 'text-white'
+                      }`}
+                    >
+                      {tr.title}
+                    </div>
+                    <div className="text-[11px] text-zinc-400 truncate mt-0.5">
+                      {tr.artist}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </section>
       )}
 

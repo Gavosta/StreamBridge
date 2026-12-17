@@ -141,6 +141,7 @@ function sanitizeVaultPayload(raw: unknown): StreamBridgeVaultPayload | null {
             showGenres: true,
             showPlaylists: true,
             showRecentlyPlayed: true,
+            showRecentlyAdded: true,
             showDiscoverArtists: true,
             showServers: true,
             showLibrary: true,

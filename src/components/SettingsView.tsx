@@ -241,6 +241,17 @@ export const SettingsView = memo(function SettingsView({
             onToggle={() => toggleHome('showQuickTiles')}
           />
           <ToggleRow
+            label="Dossier Ajouts récents (Serveur)"
+            description="Afficher le dossier regroupant les dernières pistes ajoutées aux serveurs"
+            checked={homeSettings.showRecentlyAdded !== false}
+            onToggle={() =>
+              onChangeHomeSettings({
+                ...homeSettings,
+                showRecentlyAdded: homeSettings.showRecentlyAdded === false,
+              })
+            }
+          />
+          <ToggleRow
             label="Musiques jouées récemment"
             description="Afficher l’historique de vos dernières lectures"
             checked={homeSettings.showRecentlyPlayed}

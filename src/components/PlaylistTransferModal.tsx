@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Download,
@@ -12,6 +12,10 @@ import {
 } from 'lucide-react';
 import { Playlist, ServerConnection, Track } from '../types/audio';
 import { formatSourceLabel } from '../utils/formatters';
+import {
+  getRecentServerTracks,
+  RECENT_SERVER_PLAYLIST_ID,
+} from '../utils/recentServerTracks';
 
 interface PlaylistTransferModalProps {
   isOpen: boolean;
@@ -67,6 +71,8 @@ export function PlaylistTransferModal({
     }
   }, [isOpen, initialTab, selectedPlaylistId, servers, chosenServerId]);
 
+  const recentServerTracks = useMemo(() => getRecentServerTracks(tracks), [tracks]);
+
   if (!isOpen) return null;
 
   const effectivePlaylistId =
@@ -75,6 +81,14 @@ export function PlaylistTransferModal({
 
   const selectablePlaylists = [
     { id: 'favorites', name: `Titres likés (${favoriteIds.length})` },
+    ...(recentServerTracks.length > 0 || selectedPlaylistId === RECENT_SERVER_PLAYLIST_ID
+      ? [
+          {
+            id: RECENT_SERVER_PLAYLIST_ID,
+            name: `Ajouts récents · Serveur (${recentServerTracks.length})`,
+          },
+        ]
+      : []),
     ...playlists.map((p) => ({
       id: p.id,
       name: `${p.name} (${p.trackIds.length})`,
@@ -133,6 +147,7 @@ export function PlaylistTransferModal({
 
   const countForPlaylist = (pid: string) => {
     if (pid === 'favorites') return favoriteIds.length;
+    if (pid === RECENT_SERVER_PLAYLIST_ID) return recentServerTracks.length;
     const pl = playlists.find((p) => p.id === pid);
     if (!pl) return 0;
     return pl.trackIds.filter((id) => tracks.some((t) => t.id === id)).length;

@@ -476,6 +476,7 @@ const TrackRow = memo(function TrackRow({
               {activePlaylistId &&
                 activePlaylistId !== 'favorites' &&
                 activePlaylistId !== 'offline' &&
+                activePlaylistId !== 'recent-server' &&
                 onRemoveFromPlaylist && (
                   <button
                     onClick={() => {

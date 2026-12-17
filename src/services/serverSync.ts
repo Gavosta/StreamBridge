@@ -28,6 +28,30 @@ export interface ServerSyncResult {
   connectionMode?: 'proxy' | 'browser';
 }
 
+function parseServerTimestampMs(raw: unknown): number | undefined {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+    return raw > 1e12 ? raw : raw * 1000;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    if (/^\d+$/.test(trimmed)) {
+      const n = Number(trimmed);
+      if (Number.isFinite(n) && n > 0) {
+        return n > 1e12 ? n : n * 1000;
+      }
+    }
+    const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(trimmed)
+      ? trimmed.replace(' ', 'T')
+      : trimmed;
+    const parsed = Date.parse(normalized);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return parsed;
+    }
+  }
+  return undefined;
+}
+
 interface NativeMediaVolumeHttpPlugin {
   httpRequest?: (opts: {
     url: string;
@@ -773,6 +797,7 @@ async function syncPlexDirect(params: {
     parentGenre?: string;
     Genre?: Array<{ tag?: string }>;
     duration?: number;
+    addedAt?: number;
     thumb?: string;
     Media?: Array<{ Part?: Array<{ key?: string }> }>;
   }) => {
@@ -797,6 +822,7 @@ async function syncPlexDirect(params: {
         (item.grandparentRatingKey
           ? artistGenreMap.get(String(item.grandparentRatingKey))
           : undefined);
+      const serverAddedAt = parseServerTimestampMs(item.addedAt);
       trackMap.set(tid, {
         id: tid,
         externalId: rk,
@@ -813,7 +839,8 @@ async function syncPlexDirect(params: {
         bitrate: `${params.preferredBitrate} kbps`,
         genre: resolvedGenres?.[0] || 'Plex',
         genres: resolvedGenres,
-        addedAt: Date.now(),
+        addedAt: serverAddedAt ?? Date.now(),
+        addedAtFromServer: serverAddedAt !== undefined,
         serverName: resolvedServerName || 'Plex (Direct)',
         serverId,
       });
@@ -1167,7 +1194,7 @@ async function syncKodiDirect(params: {
       jsonrpc: '2.0',
       method: 'AudioLibrary.GetSongs',
       params: {
-        properties: ['title', 'artist', 'album', 'duration', 'file', 'genre'],
+        properties: ['title', 'artist', 'album', 'duration', 'file', 'genre', 'dateadded'],
         limits: { start: 0, end: 120 },
       },
       id: 1,
@@ -1188,22 +1215,27 @@ async function syncKodiDirect(params: {
         duration?: number;
         file: string;
         genre?: string[];
-      }) => ({
-        id: `kodi-lan-${s.songid}`,
-        externalId: String(s.songid),
-        title: s.title || s.label || 'Piste Kodi',
-        artist: s.artist?.join(', ') || 'Artiste Kodi',
-        album: s.album || 'Kodi AudioLibrary',
-        duration: s.duration || 0,
-        sourceType: 'kodi',
-        streamUrl: `${rootBase}/vfs/${encodeURIComponent(s.file)}`,
-        format: params.preferredFormat.toUpperCase(),
-        bitrate: `${params.preferredBitrate} kbps`,
-        genre: s.genre?.[0] || 'Kodi',
-        addedAt: Date.now(),
-        serverName: 'Kodi (Direct)',
-        serverId,
-      })
+        dateadded?: string;
+      }) => {
+        const serverAddedAt = parseServerTimestampMs(s.dateadded);
+        return {
+          id: `kodi-lan-${s.songid}`,
+          externalId: String(s.songid),
+          title: s.title || s.label || 'Piste Kodi',
+          artist: s.artist?.join(', ') || 'Artiste Kodi',
+          album: s.album || 'Kodi AudioLibrary',
+          duration: s.duration || 0,
+          sourceType: 'kodi',
+          streamUrl: `${rootBase}/vfs/${encodeURIComponent(s.file)}`,
+          format: params.preferredFormat.toUpperCase(),
+          bitrate: `${params.preferredBitrate} kbps`,
+          genre: s.genre?.[0] || 'Kodi',
+          addedAt: serverAddedAt ?? Date.now(),
+          addedAtFromServer: serverAddedAt !== undefined,
+          serverName: 'Kodi (Direct)',
+          serverId,
+        };
+      }
     );
 
   return {
@@ -1334,6 +1366,7 @@ export async function syncSubsonicServer(params: {
     const ids: string[] = [];
     for (const entry of detailData['subsonic-response']?.playlist?.entry || []) {
       const tid = `sub-${entry.id}`;
+      const serverAddedAt = parseServerTimestampMs(entry.created);
       tracks.push({
         id: tid,
         externalId: String(entry.id),
@@ -1347,7 +1380,8 @@ export async function syncSubsonicServer(params: {
         format: (entry.suffix || params.preferredFormat).toUpperCase(),
         bitrate: entry.bitRate ? `${entry.bitRate} kbps` : `${params.preferredBitrate} kbps`,
         genre: entry.genre?.trim() || 'Subsonic',
-        addedAt: Date.now(),
+        addedAt: serverAddedAt ?? Date.now(),
+        addedAtFromServer: serverAddedAt !== undefined,
         serverName: 'Subsonic (Direct)',
         serverId,
       });
@@ -1435,6 +1469,8 @@ async function syncPlayOnDirect(params: {
         year?: number;
         artworkUrl?: string;
         streamPath?: string;
+        addedAt?: number | string;
+        createdAt?: number | string;
       }>;
     }>(`${baseUrl}/api/integrations/streambridge/catalog`, { headers }),
     directRequestJson<{
@@ -1479,6 +1515,7 @@ async function syncPlayOnDirect(params: {
     ) {
       return [];
     }
+    const serverAddedAt = parseServerTimestampMs(track.addedAt ?? track.createdAt);
     return [
       {
         id: `playon-${track.id}`,
@@ -1492,7 +1529,8 @@ async function syncPlayOnDirect(params: {
         format: 'ORIGINAL',
         genre: track.genre || 'Musique',
         year: Number(track.year) || undefined,
-        addedAt: Date.now(),
+        addedAt: serverAddedAt ?? Date.now(),
+        addedAtFromServer: serverAddedAt !== undefined,
         serverName: catalogPayload.serverName || parsed.hostname,
         serverId,
         externalId: track.id,

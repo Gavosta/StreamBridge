@@ -80,6 +80,7 @@ export interface HomeDisplaySettings {
   showGenres: boolean;
   showPlaylists: boolean;
   showRecentlyPlayed: boolean;
+  showRecentlyAdded?: boolean;
   showDiscoverArtists?: boolean;
   showServers: boolean;
   showLibrary: boolean;
@@ -101,6 +102,7 @@ export interface Track {
   year?: number;
   lyrics?: string;
   addedAt: number;
+  addedAtFromServer?: boolean;
   isLive?: boolean;
   fileSize?: number;
   synthPreset?: 'drift' | 'nordic' | 'session' | 'pulse';

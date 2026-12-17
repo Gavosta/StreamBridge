@@ -190,6 +190,30 @@ function dedupePlexPlaylists<T extends { ratingKey?: string; title?: string; lea
   return result;
 }
 
+function parseServerTimestampMs(raw: unknown): number | undefined {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+    return raw > 1e12 ? raw : raw * 1000;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    if (/^\d+$/.test(trimmed)) {
+      const n = Number(trimmed);
+      if (Number.isFinite(n) && n > 0) {
+        return n > 1e12 ? n : n * 1000;
+      }
+    }
+    const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(trimmed)
+      ? trimmed.replace(' ', 'T')
+      : trimmed;
+    const parsed = Date.parse(normalized);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return parsed;
+    }
+  }
+  return undefined;
+}
+
 async function createApp() {
   const app = express();
   app.set('trust proxy', true);
@@ -230,6 +254,8 @@ async function createApp() {
           year?: number;
           artworkUrl?: string;
           streamPath?: string;
+          addedAt?: number | string;
+          createdAt?: number | string;
         }>;
       };
       const playlistPayload = playlistResult as {
@@ -265,6 +291,7 @@ async function createApp() {
         ) {
           return [];
         }
+        const serverAddedAt = parseServerTimestampMs(track.addedAt ?? track.createdAt);
         return [{
           id: `playon-${track.id}`,
           title: track.title,
@@ -277,7 +304,8 @@ async function createApp() {
           format: 'ORIGINAL',
           genre: track.genre || 'Musique',
           year: Number(track.year) || undefined,
-          addedAt: Date.now(),
+          addedAt: serverAddedAt ?? Date.now(),
+          addedAtFromServer: serverAddedAt !== undefined,
           serverName: catalogPayload.serverName || validated.hostname,
           externalId: track.id,
         }];
@@ -767,6 +795,7 @@ async function createApp() {
         year?: number;
         parentYear?: number;
         duration?: number;
+        addedAt?: number;
         thumb?: string;
         Media?: Array<{
           audioCodec?: string;
@@ -793,7 +822,8 @@ async function createApp() {
           (item.grandparentRatingKey
             ? artistGenreMap.get(String(item.grandparentRatingKey))
             : undefined);
-        const trackObj = {
+          const serverAddedAt = parseServerTimestampMs(item.addedAt);
+          const trackObj = {
           id,
           externalId: rk,
           parentRatingKey: item.parentRatingKey ? String(item.parentRatingKey) : undefined,
@@ -815,7 +845,8 @@ async function createApp() {
           genre: resolvedGenres?.[0] || 'Plex Server',
           genres: resolvedGenres,
           year: item.parentYear || item.year,
-          addedAt: Date.now(),
+          addedAt: serverAddedAt ?? Date.now(),
+          addedAtFromServer: serverAddedAt !== undefined,
           serverName: playlistsRes.MediaContainer?.friendlyName || 'Plex',
         };
         tracksMap.set(id, trackObj);
@@ -1337,7 +1368,7 @@ async function createApp() {
           jsonrpc: '2.0',
           method: 'AudioLibrary.GetSongs',
           params: {
-            properties: ['title', 'artist', 'album', 'duration', 'file', 'thumbnail', 'genre', 'year'],
+            properties: ['title', 'artist', 'album', 'duration', 'file', 'thumbnail', 'genre', 'year', 'dateadded'],
             limits: { start: 0, end: 120 },
           },
           id: 2,
@@ -1355,6 +1386,7 @@ async function createApp() {
             thumbnail?: string;
             genre?: string[];
             year?: number;
+            dateadded?: string;
           }>;
         };
       };
@@ -1366,6 +1398,7 @@ async function createApp() {
           const vfsPath = `/vfs/${encodeURIComponent(s.file!)}`;
           const thumbPath = s.thumbnail ? `/image/${encodeURIComponent(s.thumbnail)}` : undefined;
           const ext = s.file!.split('.').pop()?.toUpperCase();
+          const serverAddedAt = parseServerTimestampMs(s.dateadded);
           return {
             id: `kodi-${connId.slice(0, 6)}-${s.songid}`,
             externalId: String(s.songid),
@@ -1379,7 +1412,8 @@ async function createApp() {
             format: ext && ext.length <= 5 ? ext : 'FLAC',
             genre: Array.isArray(s.genre) && s.genre[0] ? s.genre[0] : 'Kodi',
             year: s.year && s.year > 0 ? s.year : undefined,
-            addedAt: Date.now(),
+            addedAt: serverAddedAt ?? Date.now(),
+            addedAtFromServer: serverAddedAt !== undefined,
             serverName: 'Kodi',
           };
         });
@@ -1508,6 +1542,7 @@ async function createApp() {
                 size?: number;
                 coverArt?: string;
                 genre?: string;
+                created?: string;
               }>;
             };
           };
@@ -1515,6 +1550,7 @@ async function createApp() {
         const trackIds: string[] = [];
         for (const entry of detail['subsonic-response']?.playlist?.entry || []) {
           const tid = `sub-${connId.slice(0, 6)}-${entry.id}`;
+          const serverAddedAt = parseServerTimestampMs(entry.created);
           tracksMap.set(tid, {
             id: tid,
             title: entry.title,
@@ -1530,7 +1566,8 @@ async function createApp() {
             bitrate: entry.bitRate ? `${entry.bitRate} kbps` : undefined,
             fileSize: entry.size,
             genre: entry.genre?.trim() || 'Subsonic',
-            addedAt: Date.now(),
+            addedAt: serverAddedAt ?? Date.now(),
+            addedAtFromServer: serverAddedAt !== undefined,
             serverName: 'Subsonic',
           });
           trackIds.push(tid);
