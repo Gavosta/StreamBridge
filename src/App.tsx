@@ -3,6 +3,7 @@ import {
   Download,
   Play,
   Plus,
+  RefreshCw,
   Search,
   Trash2,
   Upload,
@@ -815,6 +816,32 @@ export function App() {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
+                    {selectedPlaylistId === RECENT_SERVER_PLAYLIST_ID &&
+                      player.servers.length > 0 && (
+                        <button
+                          onClick={() => {
+                            void Promise.all(
+                              player.servers.map((srv) => player.resyncServer(srv.id))
+                            );
+                          }}
+                          disabled={Object.values(player.syncingServerIds).some(Boolean)}
+                          className="px-3.5 py-2 rounded-xl bg-white/8 hover:bg-white/14 disabled:opacity-60 text-xs font-semibold text-white flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                        >
+                          <RefreshCw
+                            className={`w-3.5 h-3.5 text-amber-400 ${
+                              Object.values(player.syncingServerIds).some(Boolean)
+                                ? 'animate-spin'
+                                : ''
+                            }`}
+                          />
+                          <span>
+                            {Object.values(player.syncingServerIds).some(Boolean)
+                              ? 'Mise à jour...'
+                              : 'Actualiser les serveurs'}
+                          </span>
+                        </button>
+                      )}
+
                     {playlistTracks.length > 0 && (
                       <button
                         onClick={() =>

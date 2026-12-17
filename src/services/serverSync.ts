@@ -889,7 +889,7 @@ async function syncPlexDirect(params: {
     const folderIds: string[] = [];
     let visits = 0;
 
-    while (queue.length > 0 && visits < 150 && folderIds.length < 2500) {
+    while (queue.length > 0 && visits < 1500 && folderIds.length < 10000) {
       const currentKey = queue.shift()!;
       if (visited.has(currentKey)) continue;
       visited.add(currentKey);
@@ -1076,9 +1076,9 @@ async function syncPlexDirect(params: {
 
         const ids: string[] = [];
         const pageSize = 250;
-        for (let start = 0; start < 5000; start += pageSize) {
+        for (let start = 0; start < 25000; start += pageSize) {
           const tracksRes = await fetch(
-            `${cleanBase}/library/sections/${encodeURIComponent(sec.key)}/all?type=10&X-Plex-Container-Start=${start}&X-Plex-Container-Size=${pageSize}`,
+            `${cleanBase}/library/sections/${encodeURIComponent(sec.key)}/all?type=10&sort=addedAt:desc&X-Plex-Container-Start=${start}&X-Plex-Container-Size=${pageSize}`,
             { headers }
           );
           if (!tracksRes.ok) break;
@@ -1195,6 +1195,7 @@ async function syncKodiDirect(params: {
       method: 'AudioLibrary.GetSongs',
       params: {
         properties: ['title', 'artist', 'album', 'duration', 'file', 'genre', 'dateadded'],
+        sort: { method: 'dateadded', order: 'descending' },
         limits: { start: 0, end: 120 },
       },
       id: 1,

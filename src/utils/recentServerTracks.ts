@@ -18,6 +18,11 @@ export function isServerAudioTrack(track: Track): boolean {
 export function getRecentServerTracks(tracks: Track[], limit = 100): Track[] {
   const serverTracks = tracks.filter(isServerAudioTrack);
   serverTracks.sort((a, b) => {
+    const aHasServerDate = a.addedAtFromServer === true ? 1 : 0;
+    const bHasServerDate = b.addedAtFromServer === true ? 1 : 0;
+    if (bHasServerDate !== aHasServerDate) {
+      return bHasServerDate - aHasServerDate;
+    }
     const diff = (b.addedAt || 0) - (a.addedAt || 0);
     if (diff !== 0) return diff;
     return (a.title || '').localeCompare(b.title || '');

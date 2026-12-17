@@ -899,7 +899,7 @@ async function createApp() {
         const folderTrackIds: string[] = [];
         let folderVisits = 0;
 
-        while (queue.length > 0 && folderVisits < 150 && folderTrackIds.length < 2500) {
+        while (queue.length > 0 && folderVisits < 1500 && folderTrackIds.length < 10000) {
           const currentKey = queue.shift()!;
           if (visited.has(currentKey)) continue;
           visited.add(currentKey);
@@ -1111,9 +1111,9 @@ async function createApp() {
 
           const trackIds: string[] = [];
           const pageSize = 250;
-          for (let start = 0; start < 5000; start += pageSize) {
+          for (let start = 0; start < 25000; start += pageSize) {
             const tracksRes = (await fetchJsonWithTimeout(
-              `${baseUrl}/library/sections/${encodeURIComponent(sec.key)}/all?type=10&X-Plex-Container-Start=${start}&X-Plex-Container-Size=${pageSize}`,
+              `${baseUrl}/library/sections/${encodeURIComponent(sec.key)}/all?type=10&sort=addedAt:desc&X-Plex-Container-Start=${start}&X-Plex-Container-Size=${pageSize}`,
               { headers }
             )) as {
               MediaContainer?: {
@@ -1369,6 +1369,7 @@ async function createApp() {
           method: 'AudioLibrary.GetSongs',
           params: {
             properties: ['title', 'artist', 'album', 'duration', 'file', 'thumbnail', 'genre', 'year', 'dateadded'],
+            sort: { method: 'dateadded', order: 'descending' },
             limits: { start: 0, end: 120 },
           },
           id: 2,
