@@ -32,6 +32,7 @@ function startLocalBridgeServer() {
   process.env.NODE_ENV = 'production';
   process.env.STREAMBRIDGE_ROOT = appRoot;
   process.env.OTA_DIST_DIR = OTA_DIR;
+  process.env.STREAMBRIDGE_LOCAL_DESKTOP = '1';
 
   const bundledServer = path.join(appRoot, 'dist-electron', 'server.cjs');
   if (fs.existsSync(bundledServer)) {
@@ -62,6 +63,7 @@ function startLocalBridgeServer() {
       NODE_ENV: 'production',
       STREAMBRIDGE_ROOT: appRoot,
       OTA_DIST_DIR: OTA_DIR,
+      STREAMBRIDGE_LOCAL_DESKTOP: '1',
     },
     stdio: 'ignore',
   });

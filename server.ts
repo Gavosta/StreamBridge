@@ -65,21 +65,29 @@ async function assertSafeExternalUrl(rawUrl: string): Promise<URL> {
   }
 
   const hostname = parsed.hostname.toLowerCase();
+  if (hostname === 'metadata.google.internal' || hostname === '169.254.169.254') {
+    throw new Error('Adresse interne non autorisée.');
+  }
+
+  const isLocalDesktop = process.env.STREAMBRIDGE_LOCAL_DESKTOP === '1';
+  if (isLocalDesktop) {
+    return parsed;
+  }
+
   if (
     hostname === 'localhost' ||
-    hostname === 'metadata.google.internal' ||
     hostname.endsWith('.local') ||
     hostname.endsWith('.internal')
   ) {
     throw new Error(
-      'Adresse locale ou privée détectée. Depuis le cloud, utilisez une URL HTTPS publique (Plex Relay, Cloudflare Tunnel, Tailscale Funnel) ou activez la connexion directe navigateur.'
+      'Adresse locale ou privée détectée. Depuis le cloud, utilisez une URL HTTPS publique (Plex Relay, Cloudflare Tunnel, Tailscale Funnel) ou activez la connexion directe.'
     );
   }
 
   if (net.isIP(hostname)) {
     if (isPrivateOrBlockedIp(hostname)) {
       throw new Error(
-        'Adresse IP privée/locale bloquée côté serveur cloud. Utilisez un tunnel HTTPS public ou la connexion directe navigateur sur votre réseau local.'
+        'Adresse IP privée/locale bloquée côté serveur cloud. Utilisez un tunnel HTTPS public ou la connexion directe sur votre réseau local.'
       );
     }
     return parsed;
@@ -91,11 +99,11 @@ async function assertSafeExternalUrl(rawUrl: string): Promise<URL> {
       if (isPrivateOrBlockedIp(rec.address)) {
         if (hostname.endsWith('.ts.net')) {
           throw new Error(
-            'Cette adresse Tailscale (*.ts.net) résout vers une adresse IP privée, inaccessible depuis le serveur StreamBridge. Activez Tailscale Funnel sur PlayOn ou utilisez une URL HTTPS réellement publique (reverse proxy). HTTPS seul ne rend pas une adresse Tailscale publique.'
+            'Cette adresse Tailscale (*.ts.net) résout vers une adresse IP privée, inaccessible depuis le serveur cloud. Activez Tailscale Funnel sur PlayOn, utilisez la Connexion Directe sur un appareil connecté à Tailscale, ou utilisez une URL HTTPS publique.'
           );
         }
         throw new Error(
-          'Ce nom de domaine pointe vers une adresse IP privée. Utilisez un accès HTTPS public ou la connexion directe navigateur.'
+          'Ce nom de domaine pointe vers une adresse IP privée. Utilisez un accès HTTPS public ou la connexion directe.'
         );
       }
     }

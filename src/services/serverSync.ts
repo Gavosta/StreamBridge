@@ -25,6 +25,141 @@ export interface ServerSyncResult {
   serverName: string;
   playlists: Playlist[];
   tracks: Track[];
+  connectionMode?: 'proxy' | 'browser';
+}
+
+interface NativeMediaVolumeHttpPlugin {
+  httpRequest?: (opts: {
+    url: string;
+    method?: string;
+    headers?: Record<string, string>;
+    body?: string;
+    timeoutMs?: number;
+  }) => Promise<{
+    status: number;
+    ok: boolean;
+    contentType?: string;
+    body?: string;
+  }>;
+  downloadUrlToTempFile?: (opts: {
+    url: string;
+    headers?: Record<string, string>;
+  }) => Promise<{
+    path: string;
+    size: number;
+    contentType?: string;
+  }>;
+  deleteTempFile?: (opts: { path: string }) => Promise<{ ok?: boolean }>;
+}
+
+function getNativeMediaVolumePlugin(): {
+  plugin: NativeMediaVolumeHttpPlugin;
+  convertFileSrc: (path: string) => string;
+} | null {
+  if (typeof window === 'undefined') return null;
+  const cap = (
+    window as unknown as {
+      Capacitor?: {
+        isNativePlatform?: () => boolean;
+        convertFileSrc?: (path: string) => string;
+        Plugins?: { MediaVolume?: NativeMediaVolumeHttpPlugin };
+      };
+    }
+  ).Capacitor;
+  if (!cap?.isNativePlatform?.() || !cap.Plugins?.MediaVolume) {
+    return null;
+  }
+  const convertFileSrc =
+    typeof cap.convertFileSrc === 'function'
+      ? cap.convertFileSrc.bind(cap)
+      : (p: string) => `https://localhost/_capacitor_file_${p.startsWith('/') ? p : `/${p}`}`;
+  return { plugin: cap.Plugins.MediaVolume, convertFileSrc };
+}
+
+async function directRequestJson<T = Record<string, unknown>>(
+  url: string,
+  options: {
+    method?: string;
+    headers?: Record<string, string>;
+    body?: string;
+    timeoutMs?: number;
+  } = {}
+): Promise<T> {
+  const method = options.method || 'GET';
+  const headers = options.headers || {};
+  const timeoutMs = options.timeoutMs || 15000;
+
+  const native = getNativeMediaVolumePlugin();
+  if (native?.plugin.httpRequest) {
+    const res = await native.plugin.httpRequest({
+      url,
+      method,
+      headers,
+      body: options.body,
+      timeoutMs,
+    });
+    const rawBody = (res.body || '').trim();
+    if (!res.ok) {
+      let errMessage = `HTTP ${res.status}`;
+      if (rawBody && !rawBody.startsWith('<')) {
+        try {
+          const parsedErr = JSON.parse(rawBody) as { error?: string; message?: string };
+          if (parsedErr.error) errMessage = parsedErr.error;
+          else if (parsedErr.message) errMessage = parsedErr.message;
+        } catch {
+          errMessage = `${errMessage} — ${rawBody.slice(0, 140)}`;
+        }
+      }
+      throw new Error(errMessage);
+    }
+    if (!rawBody) return {} as T;
+    if (rawBody.startsWith('<')) {
+      throw new Error('Le serveur a renvoyé une page HTML au lieu de données JSON.');
+    }
+    return JSON.parse(rawBody) as T;
+  }
+
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const res = await fetch(url, {
+      method,
+      headers,
+      body: options.body,
+      signal: controller?.signal,
+    });
+    const rawBody = (await res.text()).trim();
+    if (!res.ok) {
+      let errMessage = `HTTP ${res.status}`;
+      if (rawBody && !rawBody.startsWith('<')) {
+        try {
+          const parsedErr = JSON.parse(rawBody) as { error?: string; message?: string };
+          if (parsedErr.error) errMessage = parsedErr.error;
+          else if (parsedErr.message) errMessage = parsedErr.message;
+        } catch {
+          errMessage = `${errMessage} — ${rawBody.slice(0, 140)}`;
+        }
+      }
+      throw new Error(errMessage);
+    }
+    if (!rawBody) return {} as T;
+    if (rawBody.startsWith('<')) {
+      throw new Error('Le serveur a renvoyé une page HTML au lieu de données JSON.');
+    }
+    return JSON.parse(rawBody) as T;
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error('Délai dépassé : impossible de joindre le serveur PlayOn.');
+    }
+    if (err instanceof TypeError) {
+      throw new Error(
+        'Impossible de joindre PlayOn directement (réseau, Tailscale ou CORS bloqué par le navigateur).'
+      );
+    }
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 async function tryBackendJson<T = Record<string, unknown>>(
@@ -1262,12 +1397,154 @@ export async function getAmazonAuthConfig(): Promise<{
   };
 }
 
-export async function syncPlayOnServer(params: {
+async function syncPlayOnDirect(params: {
   serverUrl: string;
   token: string;
   connectionId?: string;
 }): Promise<ServerSyncResult> {
-  const response = await fetch('/api/playon/sync', {
+  let parsed: URL;
+  try {
+    parsed = new URL(params.serverUrl.trim());
+  } catch {
+    throw new Error('URL PlayOn invalide.');
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new Error('La connexion PlayOn doit utiliser HTTPS.');
+  }
+  const token = params.token.trim();
+  if (!token) {
+    throw new Error('Clé privée StreamBridge requise.');
+  }
+
+  const baseUrl = parsed.toString().replace(/\/$/, '');
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    Accept: 'application/json',
+  };
+
+  const [catalogPayload, playlistPayload] = await Promise.all([
+    directRequestJson<{
+      serverName?: string;
+      tracks?: Array<{
+        id?: string;
+        title?: string;
+        artist?: string;
+        album?: string;
+        duration?: number;
+        genre?: string;
+        year?: number;
+        artworkUrl?: string;
+        streamPath?: string;
+      }>;
+    }>(`${baseUrl}/api/integrations/streambridge/catalog`, { headers }),
+    directRequestJson<{
+      playlists?: Array<{
+        id?: string;
+        name?: string;
+        description?: string;
+        trackIds?: string[];
+        createdAt?: number;
+        updatedAt?: number;
+        artworkUrl?: string;
+      }>;
+    }>(`${baseUrl}/api/integrations/streambridge/playlists`, { headers }),
+  ]);
+
+  if (!Array.isArray(catalogPayload.tracks) || !Array.isArray(playlistPayload.playlists)) {
+    throw new Error('PlayOn a retourné un catalogue ou des playlists invalides.');
+  }
+
+  const serverId = params.connectionId?.trim() || `playon-direct-${Date.now()}`;
+  const resolveAssetUrl = (raw?: string): string | undefined => {
+    if (!raw || typeof raw !== 'string') return undefined;
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    if (/^https?:\/\//i.test(trimmed)) return trimmed;
+    if (trimmed.startsWith('/')) return `${baseUrl}${trimmed}`;
+    return `${baseUrl}/${trimmed}`;
+  };
+
+  const catalogIds = new Set(
+    catalogPayload.tracks
+      .filter((track) => typeof track.id === 'string')
+      .map((track) => track.id as string)
+  );
+
+  const tracks: Track[] = catalogPayload.tracks.flatMap((track) => {
+    if (
+      typeof track.id !== 'string' ||
+      typeof track.title !== 'string' ||
+      typeof track.streamPath !== 'string' ||
+      !track.streamPath.startsWith('/api/integrations/streambridge/stream/')
+    ) {
+      return [];
+    }
+    return [
+      {
+        id: `playon-${track.id}`,
+        title: track.title,
+        artist: track.artist || 'Artiste inconnu',
+        album: track.album || '',
+        duration: Number(track.duration) || 0,
+        sourceType: 'playon' as const,
+        streamUrl: `${baseUrl}${track.streamPath}`,
+        artworkUrl: resolveAssetUrl(track.artworkUrl),
+        format: 'ORIGINAL',
+        genre: track.genre || 'Musique',
+        year: Number(track.year) || undefined,
+        addedAt: Date.now(),
+        serverName: catalogPayload.serverName || parsed.hostname,
+        serverId,
+        externalId: track.id,
+      },
+    ];
+  });
+
+  const playlists: Playlist[] = playlistPayload.playlists.flatMap((playlist) => {
+    if (
+      typeof playlist.id !== 'string' ||
+      typeof playlist.name !== 'string' ||
+      !Array.isArray(playlist.trackIds)
+    ) {
+      return [];
+    }
+    return [
+      {
+        id: `pl-playon-${playlist.id}`,
+        name: playlist.name,
+        description: playlist.description || '',
+        trackIds: playlist.trackIds.map((id) =>
+          catalogIds.has(id) ? `playon-${id}` : id
+        ),
+        createdAt: Number(playlist.createdAt) || Date.now(),
+        updatedAt: Number(playlist.updatedAt) || Date.now(),
+        sourceProvider: 'playon' as const,
+        serverId,
+        artworkUrl: resolveAssetUrl(playlist.artworkUrl),
+      },
+    ];
+  });
+
+  return {
+    connectionId: serverId,
+    serverName: catalogPayload.serverName || parsed.hostname,
+    playlists,
+    tracks,
+    connectionMode: 'browser',
+  };
+}
+
+export async function syncPlayOnServer(params: {
+  serverUrl: string;
+  token: string;
+  connectionId?: string;
+  connectionMode?: 'proxy' | 'browser';
+}): Promise<ServerSyncResult> {
+  if (params.connectionMode === 'browser') {
+    return await syncPlayOnDirect(params);
+  }
+
+  const backend = await tryBackendJson<ServerSyncResult>('/api/playon/sync', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -1276,11 +1553,32 @@ export async function syncPlayOnServer(params: {
       connectionId: params.connectionId,
     }),
   });
-  const payload = (await response.json()) as ServerSyncResult & { error?: string };
-  if (!response.ok) {
-    throw new Error(payload.error || `Synchronisation PlayOn refusée (HTTP ${response.status}).`);
+
+  if (!backend.available) {
+    return await syncPlayOnDirect(params);
   }
-  return payload;
+  if (!backend.ok || !backend.data) {
+    throw new Error(backend.error || 'Synchronisation PlayOn refusée.');
+  }
+
+  const serverId = backend.data.connectionId || params.connectionId || `playon-${Date.now()}`;
+  const now = Date.now();
+  return {
+    ...backend.data,
+    connectionId: serverId,
+    connectionMode: 'proxy',
+    playlists: (backend.data.playlists || []).map((pl) => ({
+      ...pl,
+      createdAt: pl.createdAt || now,
+      updatedAt: pl.updatedAt || now,
+      sourceProvider: 'playon' as const,
+      serverId: pl.serverId || serverId,
+    })),
+    tracks: (backend.data.tracks || []).map((t: Track) => ({
+      ...t,
+      serverId: t.serverId || serverId,
+    })),
+  };
 }
 
 export async function syncAmazonBridgeServer(params: {
@@ -1614,13 +1912,52 @@ export function downloadTextFile(filename: string, content: string, mime = 'text
 
 async function pushPlaylistDirect(params: {
   server: ServerConnection;
+  playlistId?: string;
   playlistName: string;
   tracks: Track[];
 }): Promise<{ ok: boolean; pushedCount: number; message: string }> {
   const { server, playlistName } = params;
-  const tracks = params.tracks.slice(0, 250);
+  const tracks = params.tracks.slice(0, server.provider === 'playon' ? 10000 : 250);
   const cleanBase = server.serverUrl.trim().replace(/\/$/, '');
   const cfg = server.syncConfig || {};
+
+  if (server.provider === 'playon') {
+    const token = cfg.token?.trim();
+    if (!cleanBase || !token) {
+      throw new Error('Clé privée PlayOn manquante pour la synchronisation directe.');
+    }
+    const playlistId = (params.playlistId || '').trim();
+    if (!/^[a-zA-Z0-9_-]{1,120}$/.test(playlistId)) {
+      throw new Error('Identifiant de playlist PlayOn invalide.');
+    }
+    const syncResponse = await directRequestJson<{
+      playlists?: Array<{ id?: string; trackIds?: string[] }>;
+    }>(`${cleanBase}/api/integrations/streambridge/playlists`, {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        playlists: [
+          {
+            id: playlistId,
+            name: playlistName,
+            description: 'Playlist synchronisée depuis StreamBridge.',
+            trackIds: tracks.map((track) => track.externalId || track.id || '').filter(Boolean),
+          },
+        ],
+      }),
+    });
+    const pushedCount =
+      syncResponse.playlists?.find((playlist) => playlist.id === playlistId)?.trackIds?.length || 0;
+    return {
+      ok: true,
+      pushedCount,
+      message: `Playlist "${playlistName}" synchronisée avec PlayOn (${pushedCount} référence(s)).`,
+    };
+  }
 
   if (server.provider === 'plex') {
     if (!cleanBase || !cfg.authToken) {
@@ -1909,6 +2246,7 @@ export async function pushPlaylistToServer(params: {
   if (params.server?.connectionMode === 'browser') {
     return await pushPlaylistDirect({
       server: params.server,
+      playlistId: params.playlistId,
       playlistName: params.playlistName,
       tracks: params.tracks,
     });
@@ -1938,6 +2276,7 @@ export async function pushPlaylistToServer(params: {
     if (params.server) {
       return await pushPlaylistDirect({
         server: params.server,
+        playlistId: params.playlistId,
         playlistName: params.playlistName,
         tracks: params.tracks,
       });
@@ -1950,6 +2289,7 @@ export async function pushPlaylistToServer(params: {
     if (params.server && backend.error?.includes('expirée')) {
       return await pushPlaylistDirect({
         server: params.server,
+        playlistId: params.playlistId,
         playlistName: params.playlistName,
         tracks: params.tracks,
       });
@@ -1960,6 +2300,9 @@ export async function pushPlaylistToServer(params: {
 }
 
 export async function registerServerProxyConnection(server: ServerConnection): Promise<void> {
+  if (server.connectionMode === 'browser') {
+    return;
+  }
   const connectionId = server.connectionId || server.id;
   const backend = await tryBackendJson<{ ok?: boolean }>('/api/proxy/reregister', {
     method: 'POST',
@@ -1971,7 +2314,11 @@ export async function registerServerProxyConnection(server: ServerConnection): P
       syncConfig: server.syncConfig,
     }),
   });
-  if (!backend.available || !backend.ok) {
+  if (!backend.available) {
+    // Running without Express backend (Android APK / static mode): direct calls are used instead.
+    return;
+  }
+  if (!backend.ok) {
     throw new Error(backend.error || 'Impossible de rétablir la connexion PlayOn.');
   }
 }
@@ -1979,7 +2326,31 @@ export async function registerServerProxyConnection(server: ServerConnection): P
 export async function deletePlayOnPlaylist(params: {
   connectionId: string;
   playlistId: string;
+  server?: ServerConnection;
 }): Promise<void> {
+  const deleteDirect = async () => {
+    const cleanBase = params.server?.serverUrl?.trim().replace(/\/$/, '') || '';
+    const token = params.server?.syncConfig?.token?.trim() || '';
+    if (!cleanBase || !token) {
+      throw new Error('Impossible de supprimer la playlist sur PlayOn (connexion directe incomplète).');
+    }
+    await directRequestJson(
+      `${cleanBase}/api/integrations/streambridge/playlists/${encodeURIComponent(params.playlistId)}`,
+      {
+        method: 'DELETE',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: 'application/json',
+        },
+      }
+    );
+  };
+
+  if (params.server?.connectionMode === 'browser') {
+    await deleteDirect();
+    return;
+  }
+
   const query = new URLSearchParams({
     connectionId: params.connectionId,
     playlistId: params.playlistId,
@@ -1988,12 +2359,121 @@ export async function deletePlayOnPlaylist(params: {
     `/api/servers/export-playlist?${query.toString()}`,
     { method: 'DELETE' }
   );
+  if (!backend.available && params.server) {
+    await deleteDirect();
+    return;
+  }
   if (!backend.available || !backend.ok) {
     throw new Error(backend.error || 'Impossible de supprimer la playlist sur PlayOn.');
   }
 }
 
 const verifiedProxyConnections = new Set<string>();
+let proxyBackendUnavailable = false;
+
+export function findServerForTrack(
+  track: Track,
+  servers: ServerConnection[]
+): ServerConnection | undefined {
+  let connId = '';
+  if (track.streamUrl && track.streamUrl.startsWith('/api/proxy/stream?')) {
+    try {
+      const q = new URLSearchParams(track.streamUrl.split('?')[1] || '');
+      connId = q.get('conn') || '';
+    } catch {
+      // Ignore parse error
+    }
+  }
+  const sameProviderServers = servers.filter((s) => s.provider === track.sourceType);
+  return (
+    (track.serverId ? servers.find((s) => s.id === track.serverId) : undefined) ||
+    (connId ? servers.find((s) => s.connectionId === connId) : undefined) ||
+    (sameProviderServers.length === 1 ? sameProviderServers[0] : undefined)
+  );
+}
+
+export function resolvePlayOnDirectStreamUrl(
+  track: Track,
+  servers: ServerConnection[]
+): { url: string; headers?: Record<string, string> } {
+  const srv = findServerForTrack(track, servers);
+  const token = srv?.syncConfig?.token?.trim();
+  const headers = token ? { Authorization: `Bearer ${token}` } : undefined;
+  let url = track.streamUrl || '';
+
+  if (url.startsWith('/api/proxy/stream?') && srv?.serverUrl) {
+    try {
+      const q = new URLSearchParams(url.split('?')[1] || '');
+      const relPath = q.get('path') || '';
+      if (relPath.startsWith('/')) {
+        url = `${srv.serverUrl.trim().replace(/\/$/, '')}${relPath}`;
+      }
+    } catch {
+      // Keep original URL
+    }
+  } else if (url.startsWith('/') && !url.startsWith('/api/') && srv?.serverUrl) {
+    url = `${srv.serverUrl.trim().replace(/\/$/, '')}${url}`;
+  }
+
+  return { url, headers };
+}
+
+let activePlayOnTempFilePath: string | null = null;
+let activePlayOnBlobUrl: string | null = null;
+
+export function releaseActivePlayOnPlaybackTemp(): void {
+  if (activePlayOnBlobUrl) {
+    try {
+      URL.revokeObjectURL(activePlayOnBlobUrl);
+    } catch {
+      // Ignore
+    }
+    activePlayOnBlobUrl = null;
+  }
+  if (activePlayOnTempFilePath) {
+    const pathToDelete = activePlayOnTempFilePath;
+    activePlayOnTempFilePath = null;
+    const native = getNativeMediaVolumePlugin();
+    if (native?.plugin.deleteTempFile) {
+      void Promise.resolve(native.plugin.deleteTempFile({ path: pathToDelete })).catch(() => {});
+    }
+  }
+}
+
+export async function preparePlayOnDirectAudioUrl(
+  track: Track,
+  servers: ServerConnection[]
+): Promise<string> {
+  const { url, headers } = resolvePlayOnDirectStreamUrl(track, servers);
+  if (!url || url.startsWith('blob:')) return url;
+  if (url.startsWith('/api/proxy/stream?')) return url;
+
+  const native = getNativeMediaVolumePlugin();
+  if (native?.plugin.downloadUrlToTempFile && /^https?:\/\//i.test(url)) {
+    const downloaded = await native.plugin.downloadUrlToTempFile({ url, headers });
+    if (downloaded?.path) {
+      releaseActivePlayOnPlaybackTemp();
+      activePlayOnTempFilePath = downloaded.path;
+      return native.convertFileSrc(downloaded.path);
+    }
+  }
+
+  if (headers && /^https?:\/\//i.test(url)) {
+    const res = await fetch(url, { headers });
+    if (!res.ok) {
+      throw new Error(`Lecture PlayOn refusée (HTTP ${res.status}).`);
+    }
+    const blob = await res.blob();
+    if (!blob || blob.size === 0) {
+      throw new Error('Fichier audio PlayOn vide reçu.');
+    }
+    releaseActivePlayOnPlaybackTemp();
+    activePlayOnBlobUrl = URL.createObjectURL(blob);
+    return activePlayOnBlobUrl;
+  }
+
+  return url;
+}
 
 export function invalidateProxyConnection(streamUrl?: string): void {
   if (!streamUrl || !streamUrl.startsWith('/api/proxy/stream?')) return;
@@ -2021,7 +2501,12 @@ export async function ensureProxyConnection(
   track: Track,
   servers: ServerConnection[]
 ): Promise<void> {
-  if (track.isOffline || !track.streamUrl || !track.streamUrl.startsWith('/api/proxy/stream?')) {
+  if (
+    proxyBackendUnavailable ||
+    track.isOffline ||
+    !track.streamUrl ||
+    !track.streamUrl.startsWith('/api/proxy/stream?')
+  ) {
     return;
   }
   let connId = '';
@@ -2033,12 +2518,7 @@ export async function ensureProxyConnection(
   }
   if (!connId || verifiedProxyConnections.has(connId)) return;
 
-  const sameProviderServers = servers.filter((s) => s.provider === track.sourceType);
-  const srv =
-    (track.serverId ? servers.find((s) => s.id === track.serverId) : undefined) ||
-    servers.find((s) => s.connectionId === connId) ||
-    (sameProviderServers.length === 1 ? sameProviderServers[0] : undefined);
-
+  const srv = findServerForTrack(track, servers);
   if (!srv || !srv.serverUrl) return;
 
   const backend = await tryBackendJson<{ ok?: boolean }>('/api/proxy/reregister', {
@@ -2051,7 +2531,11 @@ export async function ensureProxyConnection(
       syncConfig: srv.syncConfig,
     }),
   });
-  if (backend.available && backend.ok) {
+  if (!backend.available) {
+    proxyBackendUnavailable = true;
+    return;
+  }
+  if (backend.ok) {
     verifiedProxyConnections.add(connId);
   }
 }

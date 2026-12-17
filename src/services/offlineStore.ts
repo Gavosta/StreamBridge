@@ -736,7 +736,10 @@ export async function lookupOnlineTrackMetadata(
 }
 
 interface NativeDownloadPlugin {
-  downloadUrlToTempFile?: (opts: { url: string }) => Promise<{
+  downloadUrlToTempFile?: (opts: {
+    url: string;
+    headers?: Record<string, string>;
+  }) => Promise<{
     path: string;
     size: number;
     contentType?: string;
@@ -768,12 +771,15 @@ function getNativeDownloadSupport(): {
   return { plugin: cap.Plugins.MediaVolume, convertFileSrc };
 }
 
-async function fetchBlobViaNativeAndroid(url: string): Promise<Blob> {
+async function fetchBlobViaNativeAndroid(
+  url: string,
+  headers?: Record<string, string>
+): Promise<Blob> {
   const native = getNativeDownloadSupport();
   if (!native?.plugin.downloadUrlToTempFile) {
     throw new Error('Téléchargement natif indisponible.');
   }
-  const downloaded = await native.plugin.downloadUrlToTempFile({ url });
+  const downloaded = await native.plugin.downloadUrlToTempFile({ url, headers });
   if (!downloaded?.path) {
     throw new Error('Chemin temporaire natif manquant.');
   }
@@ -801,7 +807,8 @@ async function fetchBlobViaNativeAndroid(url: string): Promise<Blob> {
 async function fetchRemoteBlobResilient(
   sourceUrl: string,
   timeoutMs = 60000,
-  maxAttempts = 3
+  maxAttempts = 3,
+  headers?: Record<string, string>
 ): Promise<Blob> {
   if (sourceUrl.startsWith('blob:')) {
     try {
@@ -820,10 +827,23 @@ async function fetchRemoteBlobResilient(
     throw new Error('Lien proxy serveur inaccessible sur mobile — resynchronisez le serveur.');
   }
 
+  const hasCustomHeaders = Boolean(headers && Object.keys(headers).length > 0);
+  if (hasCustomHeaders && nativeCap && /^https?:\/\//i.test(sourceUrl)) {
+    try {
+      return await fetchBlobViaNativeAndroid(sourceUrl, headers);
+    } catch {
+      // Fall through to standard resilient fetch loop
+    }
+  }
+
   let lastError: unknown = null;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     try {
-      const response = await fetchWithTimeout(sourceUrl, {}, timeoutMs);
+      const response = await fetchWithTimeout(
+        sourceUrl,
+        hasCustomHeaders ? { headers } : {},
+        timeoutMs
+      );
       if (!response.ok) {
         throw new Error(`Échec du téléchargement (${response.status})`);
       }
@@ -841,7 +861,7 @@ async function fetchRemoteBlobResilient(
       const isHttpUrl = /^https?:\/\//i.test(sourceUrl);
       if (isHttpUrl && nativeCap) {
         try {
-          return await fetchBlobViaNativeAndroid(sourceUrl);
+          return await fetchBlobViaNativeAndroid(sourceUrl, headers);
         } catch (nativeErr) {
           lastError = nativeErr;
         }
@@ -861,7 +881,10 @@ async function fetchRemoteBlobResilient(
 export async function cacheTrackForOffline(
   track: Track,
   preferredFormat: AudioQualityFormat = 'mp3',
-  options: CacheOptions & { skipObjectUrl?: boolean } = {
+  options: CacheOptions & {
+    skipObjectUrl?: boolean;
+    authHeaders?: Record<string, string>;
+  } = {
     cacheAudio: true,
     cacheLyrics: true,
     cacheArtwork: true,
@@ -900,7 +923,7 @@ export async function cacheTrackForOffline(
       }
     }
     if (!blob) {
-      blob = await fetchRemoteBlobResilient(sourceUrl, 60000, 3);
+      blob = await fetchRemoteBlobResilient(sourceUrl, 60000, 3, options.authHeaders);
     }
 
     const formatLabel = (track.format || preferredFormat).toUpperCase();
@@ -919,7 +942,17 @@ export async function cacheTrackForOffline(
   let hasSavedArtwork = Boolean(track.hasCachedArtwork);
   if (options.cacheArtwork && track.artworkUrl && !track.hasCachedArtwork) {
     try {
-      const artBlob = await fetchRemoteBlobResilient(track.artworkUrl, 15000, 1);
+      let artHeaders: Record<string, string> | undefined;
+      if (options.authHeaders && track.streamUrl && /^https?:\/\//i.test(track.streamUrl) && /^https?:\/\//i.test(track.artworkUrl)) {
+        try {
+          if (new URL(track.artworkUrl).origin === new URL(track.streamUrl).origin) {
+            artHeaders = options.authHeaders;
+          }
+        } catch {
+          // Ignore URL parse
+        }
+      }
+      const artBlob = await fetchRemoteBlobResilient(track.artworkUrl, 15000, 1, artHeaders);
       if (artBlob && artBlob.size > 0) {
         const savedUrl = await saveOfflineArtwork(track.id, artBlob, createObjUrl);
         if (savedUrl) cachedArtworkUrl = savedUrl;

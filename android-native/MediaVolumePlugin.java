@@ -30,10 +30,12 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.Iterator;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
@@ -964,17 +966,47 @@ public class MediaVolumePlugin extends Plugin {
     call.resolve(res);
   }
 
+  private static boolean isSameHttpOrigin(URL a, URL b) {
+    if (a == null || b == null) return false;
+    int portA = a.getPort() != -1 ? a.getPort() : a.getDefaultPort();
+    int portB = b.getPort() != -1 ? b.getPort() : b.getDefaultPort();
+    return (
+      a.getProtocol().equalsIgnoreCase(b.getProtocol()) &&
+      a.getHost().equalsIgnoreCase(b.getHost()) &&
+      portA == portB
+    );
+  }
+
+  private static void applyCustomHeaders(
+    HttpURLConnection conn,
+    JSObject headersObj,
+    boolean includeAuth
+  ) {
+    if (headersObj == null) return;
+    Iterator<String> keys = headersObj.keys();
+    while (keys.hasNext()) {
+      String key = keys.next();
+      if (key == null || key.trim().isEmpty()) continue;
+      if (!includeAuth && "authorization".equalsIgnoreCase(key.trim())) continue;
+      String val = headersObj.optString(key, "");
+      if (val != null && !val.isEmpty()) {
+        conn.setRequestProperty(key.trim(), val);
+      }
+    }
+  }
+
   @PluginMethod
-  public void downloadUrlToTempFile(PluginCall call) {
+  public void httpRequest(PluginCall call) {
     String rawUrl = call.getString("url", "");
     if (rawUrl == null || rawUrl.trim().isEmpty()) {
       call.reject("URL manquante");
       return;
     }
     final String initialUrl = rawUrl.trim();
+    final URL initialParsed;
     try {
-      URL parsed = new URL(initialUrl);
-      String proto = parsed.getProtocol();
+      initialParsed = new URL(initialUrl);
+      String proto = initialParsed.getProtocol();
       if (!"http".equalsIgnoreCase(proto) && !"https".equalsIgnoreCase(proto)) {
         call.reject("Protocole non pris en charge");
         return;
@@ -983,6 +1015,133 @@ public class MediaVolumePlugin extends Plugin {
       call.reject("URL invalide");
       return;
     }
+
+    String rawMethod = call.getString("method", "GET");
+    final String method =
+      rawMethod != null && !rawMethod.trim().isEmpty()
+        ? rawMethod.trim().toUpperCase(Locale.US)
+        : "GET";
+    final JSObject headersObj = call.getObject("headers");
+    final String bodyText = call.getString("body", null);
+    Integer timeoutObj = call.getInt("timeoutMs", 15000);
+    final int timeoutMs = Math.max(2000, Math.min(60000, timeoutObj != null ? timeoutObj : 15000));
+
+    if (downloadExecutor == null || downloadExecutor.isShutdown()) {
+      downloadExecutor = Executors.newFixedThreadPool(3);
+    }
+
+    downloadExecutor.execute(() -> {
+      String currentUrl = initialUrl;
+      String activeMethod = method;
+      String activeBody = bodyText;
+      try {
+        for (int hop = 0; hop < 6; hop++) {
+          URL target = new URL(currentUrl);
+          String proto = target.getProtocol();
+          if (!"http".equalsIgnoreCase(proto) && !"https".equalsIgnoreCase(proto)) {
+            throw new IOException("Redirection non autorisée.");
+          }
+          HttpURLConnection conn = (HttpURLConnection) target.openConnection();
+          conn.setInstanceFollowRedirects(false);
+          conn.setConnectTimeout(timeoutMs);
+          conn.setReadTimeout(timeoutMs);
+          conn.setRequestMethod(activeMethod);
+          conn.setRequestProperty("User-Agent", "StreamBridge-Android/1.2");
+          conn.setRequestProperty("Accept", "application/json, text/plain, */*");
+          applyCustomHeaders(conn, headersObj, isSameHttpOrigin(initialParsed, target));
+
+          if (
+            activeBody != null &&
+            ("POST".equals(activeMethod) || "PUT".equals(activeMethod) || "PATCH".equals(activeMethod))
+          ) {
+            byte[] payloadBytes = activeBody.getBytes(StandardCharsets.UTF_8);
+            conn.setDoOutput(true);
+            conn.setFixedLengthStreamingMode(payloadBytes.length);
+            try (OutputStream os = conn.getOutputStream()) {
+              os.write(payloadBytes);
+            }
+          }
+
+          try {
+            int code = conn.getResponseCode();
+            if (
+              code == HttpURLConnection.HTTP_MOVED_PERM ||
+              code == HttpURLConnection.HTTP_MOVED_TEMP ||
+              code == HttpURLConnection.HTTP_SEE_OTHER ||
+              code == 307 ||
+              code == 308
+            ) {
+              String location = conn.getHeaderField("Location");
+              if (location == null || location.isEmpty()) {
+                throw new IOException("Redirection invalide (HTTP " + code + ")");
+              }
+              if (code != 307 && code != 308) {
+                activeMethod = "GET";
+                activeBody = null;
+              }
+              currentUrl = new URL(target, location).toString();
+              continue;
+            }
+
+            InputStream stream = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+            String respBody = "";
+            if (stream != null) {
+              try (
+                BufferedInputStream bis = new BufferedInputStream(stream);
+                ByteArrayOutputStream baos = new ByteArrayOutputStream()
+              ) {
+                byte[] buf = new byte[8192];
+                int read;
+                int total = 0;
+                while (total < 16 * 1024 * 1024 && (read = bis.read(buf)) != -1) {
+                  baos.write(buf, 0, read);
+                  total += read;
+                }
+                respBody = new String(baos.toByteArray(), StandardCharsets.UTF_8);
+              }
+            }
+
+            JSObject res = new JSObject();
+            res.put("status", code);
+            res.put("ok", code >= 200 && code < 300);
+            res.put("contentType", conn.getContentType() != null ? conn.getContentType() : "");
+            res.put("body", respBody);
+            call.resolve(res);
+            return;
+          } finally {
+            conn.disconnect();
+          }
+        }
+        throw new IOException("Trop de redirections HTTP");
+      } catch (Exception ex) {
+        String msg = ex.getMessage();
+        call.reject(msg != null && !msg.isEmpty() ? msg : "Échec de la requête réseau native");
+      }
+    });
+  }
+
+  @PluginMethod
+  public void downloadUrlToTempFile(PluginCall call) {
+    String rawUrl = call.getString("url", "");
+    if (rawUrl == null || rawUrl.trim().isEmpty()) {
+      call.reject("URL manquante");
+      return;
+    }
+    final String initialUrl = rawUrl.trim();
+    final URL initialParsed;
+    try {
+      initialParsed = new URL(initialUrl);
+      String proto = initialParsed.getProtocol();
+      if (!"http".equalsIgnoreCase(proto) && !"https".equalsIgnoreCase(proto)) {
+        call.reject("Protocole non pris en charge");
+        return;
+      }
+    } catch (Exception ex) {
+      call.reject("URL invalide");
+      return;
+    }
+
+    final JSObject headersObj = call.getObject("headers");
 
     if (downloadExecutor == null || downloadExecutor.isShutdown()) {
       downloadExecutor = Executors.newFixedThreadPool(3);
@@ -1008,6 +1167,7 @@ public class MediaVolumePlugin extends Plugin {
           conn.setReadTimeout(90000);
           conn.setRequestProperty("User-Agent", "StreamBridge-Android/1.2");
           conn.setRequestProperty("Accept", "audio/*,*/*;q=0.8");
+          applyCustomHeaders(conn, headersObj, isSameHttpOrigin(initialParsed, target));
           try {
             int code = conn.getResponseCode();
             if (

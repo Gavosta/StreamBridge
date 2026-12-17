@@ -52,11 +52,14 @@ import {
   deletePlayOnPlaylist,
   ensureProxyConnection,
   fetchPlexTrackGenres,
+  findServerForTrack,
   invalidateProxyConnection,
   isProxyConnectionVerified,
   parsePlaylistFile,
+  preparePlayOnDirectAudioUrl,
   pushPlaylistToServer,
   registerServerProxyConnection,
+  resolvePlayOnDirectStreamUrl,
   serializePlaylistToJson,
   serializePlaylistToM3u8,
   ServerSyncResult,
@@ -66,6 +69,13 @@ import {
   syncPlexServer,
   syncSubsonicServer,
 } from '../services/serverSync';
+
+function isNativeCapacitorApp(): boolean {
+  if (typeof window === 'undefined') return false;
+  const cap = (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } })
+    .Capacitor;
+  return Boolean(cap?.isNativePlatform?.());
+}
 import {
   AudioBitrate,
   AudioQualityFormat,
@@ -1695,9 +1705,64 @@ export function useStreamBridge() {
     []
   );
 
+  const getPlayOnCacheTarget = useCallback((tr: Track) => {
+    if (tr.sourceType !== 'playon' || tr.isOffline) {
+      return { targetTrack: tr, authHeaders: undefined as Record<string, string> | undefined };
+    }
+    const srv = findServerForTrack(tr, stateRef.current.servers);
+    const shouldUseDirect =
+      isNativeCapacitorApp() ||
+      srv?.connectionMode === 'browser' ||
+      !tr.streamUrl.startsWith('/api/proxy/stream?');
+    if (!shouldUseDirect) {
+      return { targetTrack: tr, authHeaders: undefined as Record<string, string> | undefined };
+    }
+    const { url, headers } = resolvePlayOnDirectStreamUrl(tr, stateRef.current.servers);
+    return {
+      targetTrack: url && url !== tr.streamUrl ? { ...tr, streamUrl: url } : tr,
+      authHeaders: headers,
+    };
+  }, []);
+
   const startPlaybackWithProxyCheck = useCallback(
     (activeTrack: Track, startTimeSec = 0) => {
       const intentId = playbackIntentIdRef.current;
+
+      if (activeTrack.sourceType === 'playon' && !activeTrack.isOffline) {
+        const srv = findServerForTrack(activeTrack, stateRef.current.servers);
+        const shouldUseDirectPlayOn =
+          isNativeCapacitorApp() ||
+          srv?.connectionMode === 'browser' ||
+          !activeTrack.streamUrl.startsWith('/api/proxy/stream?');
+
+        if (shouldUseDirectPlayOn) {
+          pendingProxyCheckRef.current = true;
+          void preparePlayOnDirectAudioUrl(activeTrack, stateRef.current.servers)
+            .then((resolvedUrl) => {
+              if (playbackIntentIdRef.current !== intentId) return;
+              pendingProxyCheckRef.current = false;
+              if (stateRef.current.currentTrackId === activeTrack.id) {
+                const trackToPlay =
+                  resolvedUrl && resolvedUrl !== activeTrack.streamUrl
+                    ? { ...activeTrack, streamUrl: resolvedUrl }
+                    : activeTrack;
+                void audioEngine.loadAndPlay(trackToPlay, true, startTimeSec);
+              }
+            })
+            .catch((err) => {
+              if (playbackIntentIdRef.current !== intentId) return;
+              pendingProxyCheckRef.current = false;
+              setIsBuffering(false);
+              setIsPlaying(false);
+              pushToast(
+                err instanceof Error ? err.message : `Impossible de lire "${activeTrack.title}".`,
+                'error'
+              );
+            });
+          return;
+        }
+      }
+
       const needsProxyPrecheck =
         !activeTrack.isOffline &&
         Boolean(activeTrack.streamUrl) &&
@@ -1719,7 +1784,7 @@ export function useStreamBridge() {
         void audioEngine.loadAndPlay(activeTrack, true, startTimeSec);
       }
     },
-    []
+    [pushToast]
   );
 
   const playTrackInternal = useCallback(
@@ -2487,10 +2552,14 @@ export function useStreamBridge() {
         if (ownsBackgroundService) {
           await startBackgroundCacheService(1, track.title);
         }
-        await ensureProxyConnection(track, stateRef.current.servers);
+        const { targetTrack, authHeaders } = getPlayOnCacheTarget(track);
+        if (!authHeaders) {
+          await ensureProxyConnection(targetTrack, stateRef.current.servers);
+        }
         const res = await runWithBackgroundCacheLock(() =>
-          cacheTrackForOffline(track, preferredFormat, {
+          cacheTrackForOffline(targetTrack, preferredFormat, {
             ...opts,
+            authHeaders,
             enforce320Kbps: true,
           })
         );
@@ -2645,12 +2714,16 @@ export function useStreamBridge() {
               updateBackgroundCacheProgress(queue.processedCount, queue.totalPlanned, tr.title);
 
               try {
-                await ensureProxyConnection(tr, stateRef.current.servers);
-                const res = await cacheTrackForOffline(tr, curFormat, {
+                const { targetTrack, authHeaders } = getPlayOnCacheTarget(tr);
+                if (!authHeaders) {
+                  await ensureProxyConnection(targetTrack, stateRef.current.servers);
+                }
+                const res = await cacheTrackForOffline(targetTrack, curFormat, {
                   ...curCacheOptions,
                   cacheAudio: needsAudio,
                   cacheArtwork: needsArtwork,
                   cacheLyrics: needsLyrics,
+                  authHeaders,
                   enforce320Kbps: true,
                   skipObjectUrl: true,
                 });
@@ -2964,6 +3037,7 @@ export function useStreamBridge() {
         ...connection,
         id: targetServerId,
         connectionId: syncResult.connectionId || connection.connectionId,
+        connectionMode: syncResult.connectionMode || connection.connectionMode,
         name: syncResult.serverName || connection.name,
         lastSyncedAt: Date.now(),
         status: 'connected',
@@ -3170,6 +3244,7 @@ export function useStreamBridge() {
             serverUrl: srv.serverUrl,
             token: cfg!.token!,
             connectionId: srv.connectionId || srv.id,
+            connectionMode: isNativeCapacitorApp() ? 'browser' : srv.connectionMode,
           });
         } else {
           result = await syncAmazonBridgeServer({
@@ -3207,8 +3282,10 @@ export function useStreamBridge() {
                   if (!tr) break;
                   setDownloadingIds((prev) => ({ ...prev, [tr.id]: true }));
                   try {
-                    const cached = await cacheTrackForOffline(tr, preferredFormat, {
+                    const { targetTrack, authHeaders } = getPlayOnCacheTarget(tr);
+                    const cached = await cacheTrackForOffline(targetTrack, preferredFormat, {
                       ...cacheOptions,
+                      authHeaders,
                       enforce320Kbps: true,
                       skipObjectUrl: true,
                     });
@@ -3554,7 +3631,7 @@ export function useStreamBridge() {
           try {
             await registerServerProxyConnection(server);
             if (remove) {
-              await deletePlayOnPlaylist({ connectionId, playlistId });
+              await deletePlayOnPlaylist({ connectionId, playlistId, server });
               continue;
             }
 

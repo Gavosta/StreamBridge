@@ -186,6 +186,7 @@ export function AddProviderSheet({
   const [connectionMode, setConnectionMode] = useState<'proxy' | 'browser'>('proxy');
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const errorBannerRef = useRef<HTMLDivElement | null>(null);
   const [statusMsg, setStatusMsg] = useState('');
   const [authFallbackUrl, setAuthFallbackUrl] = useState<string | null>(null);
   const [sheetDragY, setSheetDragY] = useState(0);
@@ -201,6 +202,12 @@ export function AddProviderSheet({
     startX: 0,
     startY: 0,
   });
+
+  useEffect(() => {
+    if (errorMsg) {
+      errorBannerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [errorMsg]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -854,27 +861,40 @@ export function AddProviderSheet({
   const handleSyncPlayOn = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
+    const normalizedUrl = playOnUrl.trim().replace(/^https:\/\//i, 'https://');
+    const normalizedToken = playOnToken.trim();
+    if (!/^https:\/\//i.test(normalizedUrl)) {
+      setErrorMsg('L’URL PlayOn doit commencer par https://.');
+      return;
+    }
+    if (!normalizedToken) {
+      setErrorMsg('Veuillez coller votre clé privée StreamBridge.');
+      return;
+    }
+    const effectiveMode = isNativeAndroid() ? 'browser' : connectionMode;
     setBusy(true);
     try {
       const result = await syncPlayOnServer({
-        serverUrl: playOnUrl,
-        token: playOnToken,
+        serverUrl: normalizedUrl,
+        token: normalizedToken,
+        connectionMode: effectiveMode,
       });
+      const resolvedMode = result.connectionMode || effectiveMode;
       const conn: ServerConnection = {
         id: result.connectionId || `playon-${Date.now()}`,
         connectionId: result.connectionId,
         provider: 'playon',
         name: result.serverName,
-        serverUrl: playOnUrl.trim(),
+        serverUrl: normalizedUrl,
         connectedAt: Date.now(),
         lastSyncedAt: Date.now(),
         trackCount: result.tracks.length,
         playlistCount: result.playlists.length,
         status: 'connected',
-        connectionMode: 'proxy',
+        connectionMode: resolvedMode,
         preferredFormat: format,
         preferredBitrate: bitrate,
-        syncConfig: { token: playOnToken.trim() },
+        syncConfig: { token: normalizedToken },
       };
       onServerSynced(conn, result);
       handleClose();
@@ -2008,13 +2028,14 @@ export function AddProviderSheet({
               <div className="rounded-2xl border border-orange-500/25 bg-orange-500/10 p-4 space-y-2">
                 <h3 className="text-sm font-semibold text-white">Connecter votre serveur PlayOn</h3>
                 <p className="text-xs leading-relaxed text-zinc-300">
-                  Dans PlayOn, définissez votre URL HTTPS publique et générez une clé dans
+                  Dans PlayOn, définissez votre URL HTTPS et générez une clé dans
                   Administration → StreamBridge. Les fichiers restent sur le serveur PlayOn; ce
                   pont importe les titres et les playlists sans les copier.
                 </p>
                 <p className="text-xs leading-relaxed text-orange-200">
-                  Une URL Tailscale standard (*.ts.net) n’est pas publique : activez Tailscale
-                  Funnel sur PlayOn ou utilisez un reverse proxy HTTPS public.
+                  {isNativeAndroid()
+                    ? 'Sur Android, une adresse Tailscale (*.ts.net) fonctionne directement si Tailscale est actif sur cet appareil (ou via Tailscale Funnel / reverse proxy HTTPS).'
+                    : 'En mode Proxy Cloud, une URL Tailscale (*.ts.net) nécessite Tailscale Funnel ou un reverse proxy HTTPS public. Sinon, utilisez Connexion Directe avec Tailscale actif sur cet appareil.'}
                 </p>
                 <p className="text-xs leading-relaxed text-zinc-300">
                   Après connexion, utilisez l’icône de téléchargement d’un morceau ou le
@@ -2024,12 +2045,11 @@ export function AddProviderSheet({
               </div>
               <div>
                 <label className="mb-1 block text-xs font-medium text-zinc-300">
-                  URL HTTPS publique de PlayOn
+                  URL HTTPS de PlayOn
                 </label>
                 <input
                   type="url"
                   required
-                  pattern="https://.*"
                   value={playOnUrl}
                   onChange={(event) => setPlayOnUrl(event.target.value)}
                   placeholder="https://playon.exemple.com"
@@ -2050,9 +2070,38 @@ export function AddProviderSheet({
                   className="w-full rounded-xl border border-white/12 bg-black/40 px-3.5 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:border-orange-400 focus:outline-none"
                 />
               </div>
+              {!isNativeAndroid() && (
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="text-zinc-400">Mode de connexion :</span>
+                  <div className="flex items-center gap-1 p-1 rounded-lg bg-black/40">
+                    <button
+                      type="button"
+                      onClick={() => setConnectionMode('proxy')}
+                      className={`px-2.5 py-1 rounded-md font-medium ${
+                        connectionMode === 'proxy'
+                          ? 'bg-orange-500 text-zinc-950 font-semibold'
+                          : 'text-zinc-400'
+                      }`}
+                    >
+                      Proxy Cloud
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConnectionMode('browser')}
+                      className={`px-2.5 py-1 rounded-md font-medium ${
+                        connectionMode === 'browser'
+                          ? 'bg-orange-500 text-zinc-950 font-semibold'
+                          : 'text-zinc-400'
+                      }`}
+                    >
+                      Connexion Directe
+                    </button>
+                  </div>
+                </div>
+              )}
               <button
                 type="submit"
-                disabled={busy || !playOnUrl.startsWith('https://') || !playOnToken.trim()}
+                disabled={busy || !/^https:\/\//i.test(playOnUrl.trim()) || !playOnToken.trim()}
                 className="w-full rounded-xl bg-orange-500 py-3 text-sm font-semibold text-zinc-950 hover:bg-orange-400 disabled:opacity-50"
               >
                 {busy ? 'Synchronisation…' : 'Connecter et synchroniser PlayOn'}
@@ -2189,7 +2238,10 @@ export function AddProviderSheet({
           )}
 
           {errorMsg && (
-            <div className="p-3 rounded-xl bg-red-500/12 border border-red-500/30 text-red-200 text-xs">
+            <div
+              ref={errorBannerRef}
+              className="p-3 rounded-xl bg-red-500/12 border border-red-500/30 text-red-200 text-xs"
+            >
               {errorMsg}
             </div>
           )}
