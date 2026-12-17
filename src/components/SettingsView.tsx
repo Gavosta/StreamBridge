@@ -1,4 +1,4 @@
-import { memo, useEffect, useState, type FormEvent } from 'react';
+import { memo, useEffect } from 'react';
 import {
   Check,
   Download,
@@ -18,11 +18,8 @@ import {
   GitHubOtaState,
   GitHubUpdateInfo,
   HomeDisplaySettings,
-  SysNestUsageConfig,
-  StreamBridgeUsageMetrics,
 } from '../types/audio';
 import { formatFileSize } from '../utils/formatters';
-import { TailscaleSettingsPanel } from './TailscaleSettingsPanel';
 
 interface SettingsViewProps {
   homeSettings: HomeDisplaySettings;
@@ -44,10 +41,6 @@ interface SettingsViewProps {
   onCheckUpdates?: () => void;
   onApplyUpdate: () => void;
   onInstallApk?: () => void;
-  sysNestUsageConfig: SysNestUsageConfig | null;
-  sysNestUsageMetrics: StreamBridgeUsageMetrics;
-  sysNestUsageStatus: string;
-  onSaveSysNestUsage: (config: SysNestUsageConfig | null) => void;
 }
 
 function ToggleRow({
@@ -106,45 +99,10 @@ export const SettingsView = memo(function SettingsView({
   onCheckUpdates,
   onApplyUpdate,
   onInstallApk,
-  sysNestUsageConfig,
-  sysNestUsageMetrics,
-  sysNestUsageStatus,
-  onSaveSysNestUsage,
 }: SettingsViewProps) {
-  const [settingsTab, setSettingsTab] = useState<'general' | 'tailscale' | 'sysnest'>('general');
-  const [sysNestUrl, setSysNestUrl] = useState(sysNestUsageConfig?.baseUrl || '');
-  const [sysNestToken, setSysNestToken] = useState(sysNestUsageConfig?.token || '');
-  const [sysNestFormError, setSysNestFormError] = useState('');
-
   useEffect(() => {
     onCheckUpdates?.();
   }, [onCheckUpdates]);
-
-  useEffect(() => {
-    setSysNestUrl(sysNestUsageConfig?.baseUrl || '');
-    setSysNestToken(sysNestUsageConfig?.token || '');
-  }, [sysNestUsageConfig]);
-
-  const saveSysNestUsage = (event: FormEvent) => {
-    event.preventDefault();
-    setSysNestFormError('');
-    let parsed: URL;
-    try {
-      parsed = new URL(sysNestUrl.trim());
-    } catch {
-      setSysNestFormError('Saisissez une URL SysNest valide.');
-      return;
-    }
-    if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) {
-      setSysNestFormError('Utilisez une URL HTTP(S) sans identifiants.');
-      return;
-    }
-    if (sysNestToken.trim().length < 32) {
-      setSysNestFormError('La clé de télémétrie SysNest est requise.');
-      return;
-    }
-    onSaveSysNestUsage({ baseUrl: parsed.origin, token: sysNestToken.trim() });
-  };
 
   const toggleHome = (key: keyof HomeDisplaySettings) => {
     onChangeHomeSettings({
@@ -171,112 +129,6 @@ export const SettingsView = memo(function SettingsView({
         </p>
       </div>
 
-      <div role="tablist" aria-label="Onglets des paramètres" className="flex gap-2 border-b border-white/8">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={settingsTab === 'general'}
-          onClick={() => setSettingsTab('general')}
-          className={`border-b-2 px-4 py-2.5 text-sm font-semibold transition-colors ${
-            settingsTab === 'general'
-              ? 'border-amber-400 text-amber-300'
-              : 'border-transparent text-zinc-400 hover:text-zinc-200'
-          }`}
-        >
-          Général
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={settingsTab === 'tailscale'}
-          onClick={() => setSettingsTab('tailscale')}
-          className={`border-b-2 px-4 py-2.5 text-sm font-semibold transition-colors ${
-            settingsTab === 'tailscale'
-              ? 'border-amber-400 text-amber-300'
-              : 'border-transparent text-zinc-400 hover:text-zinc-200'
-          }`}
-        >
-          Tailscale
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={settingsTab === 'sysnest'}
-          onClick={() => setSettingsTab('sysnest')}
-          className={`border-b-2 px-4 py-2.5 text-sm font-semibold transition-colors ${
-            settingsTab === 'sysnest'
-              ? 'border-amber-400 text-amber-300'
-              : 'border-transparent text-zinc-400 hover:text-zinc-200'
-          }`}
-        >
-          SysNest
-        </button>
-      </div>
-
-      {settingsTab === 'tailscale' ? (
-        <TailscaleSettingsPanel />
-      ) : settingsTab === 'sysnest' ? (
-        <section className="rounded-2xl border border-sky-500/25 bg-[#12151C] p-5 space-y-5">
-          <div>
-            <h2 className="text-base font-semibold text-white">Rapport d’utilisation vers SysNest</h2>
-            <p className="mt-1 text-xs leading-relaxed text-zinc-400">
-              Envoie seulement le nombre de pistes, playlists et fournisseurs connectés, l’état lecture/pause et la durée d’exécution. Aucun titre, identifiant de piste ou nom de playlist n’est transmis.
-            </p>
-          </div>
-          <div className="grid gap-3 sm:grid-cols-4">
-            {[
-              ['Pistes', sysNestUsageMetrics.trackCount],
-              ['Playlists', sysNestUsageMetrics.playlistCount],
-              ['Fournisseurs', sysNestUsageMetrics.providerCount],
-              ['Lecture', sysNestUsageMetrics.isPlaying ? 'Active' : 'En pause'],
-            ].map(([label, value]) => (
-              <div key={label} className="rounded-xl bg-black/20 p-3">
-                <p className="text-xs text-zinc-400">{label}</p>
-                <p className="mt-1 text-sm font-semibold text-white">{value}</p>
-              </div>
-            ))}
-          </div>
-          <form onSubmit={saveSysNestUsage} className="space-y-3">
-            <label className="block text-xs font-medium text-zinc-300">
-              URL du serveur SysNest
-              <input
-                type="url"
-                value={sysNestUrl}
-                onChange={(event) => setSysNestUrl(event.target.value)}
-                placeholder="https://sysnest.example.ts.net"
-                className="mt-1.5 w-full rounded-lg border border-white/10 bg-black/20 px-3 py-2 font-mono text-xs text-white"
-              />
-            </label>
-            <label className="block text-xs font-medium text-zinc-300">
-              Clé créée dans Admin &gt; Réseau &amp; Confidentialité &gt; Intégrations SysNest
-              <input
-                type="password"
-                value={sysNestToken}
-                onChange={(event) => setSysNestToken(event.target.value)}
-                autoComplete="new-password"
-                className="mt-1.5 w-full rounded-lg border border-white/10 bg-black/20 px-3 py-2 font-mono text-xs text-white"
-              />
-            </label>
-            {sysNestFormError && <p role="alert" className="text-xs text-red-400">{sysNestFormError}</p>}
-            <p role="status" className="text-xs text-zinc-400">{sysNestUsageStatus}</p>
-            <div className="flex flex-wrap gap-2">
-              <button type="submit" className="rounded-lg bg-sky-400 px-4 py-2 text-xs font-semibold text-slate-950">
-                Enregistrer la connexion
-              </button>
-              {sysNestUsageConfig && (
-                <button
-                  type="button"
-                  onClick={() => onSaveSysNestUsage(null)}
-                  className="rounded-lg border border-red-500/30 px-4 py-2 text-xs font-semibold text-red-300"
-                >
-                  Déconnecter SysNest
-                </button>
-              )}
-            </div>
-          </form>
-        </section>
-      ) : (
-        <>
       {/* Section 0: Automatic Updates */}
       <section className="rounded-2xl border border-amber-500/25 bg-[#12151C] p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -393,12 +245,6 @@ export const SettingsView = memo(function SettingsView({
             description="Afficher l’historique de vos dernières lectures"
             checked={homeSettings.showRecentlyPlayed}
             onToggle={() => toggleHome('showRecentlyPlayed')}
-          />
-          <ToggleRow
-            label="Ajoutées récemment"
-            description="Afficher les pistes récemment ajoutées sur vos serveurs"
-            checked={homeSettings.showRecentlyAdded}
-            onToggle={() => toggleHome('showRecentlyAdded')}
           />
           <ToggleRow
             label="Artistes à redécouvrir"
@@ -548,8 +394,6 @@ export const SettingsView = memo(function SettingsView({
           </div>
         </div>
       </section>
-        </>
-      )}
     </div>
   );
 });

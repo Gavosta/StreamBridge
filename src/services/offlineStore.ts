@@ -801,8 +801,7 @@ async function fetchBlobViaNativeAndroid(url: string): Promise<Blob> {
 async function fetchRemoteBlobResilient(
   sourceUrl: string,
   timeoutMs = 60000,
-  maxAttempts = 3,
-  headers?: Record<string, string>
+  maxAttempts = 3
 ): Promise<Blob> {
   if (sourceUrl.startsWith('blob:')) {
     try {
@@ -821,15 +820,10 @@ async function fetchRemoteBlobResilient(
     throw new Error('Lien proxy serveur inaccessible sur mobile — resynchronisez le serveur.');
   }
 
-  const hasCustomHeaders = Boolean(headers && Object.keys(headers).length > 0);
   let lastError: unknown = null;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     try {
-      const response = await fetchWithTimeout(
-        sourceUrl,
-        hasCustomHeaders ? { headers } : {},
-        timeoutMs
-      );
+      const response = await fetchWithTimeout(sourceUrl, {}, timeoutMs);
       if (!response.ok) {
         throw new Error(`Échec du téléchargement (${response.status})`);
       }
@@ -845,7 +839,7 @@ async function fetchRemoteBlobResilient(
     } catch (err) {
       lastError = err;
       const isHttpUrl = /^https?:\/\//i.test(sourceUrl);
-      if (isHttpUrl && nativeCap && !hasCustomHeaders) {
+      if (isHttpUrl && nativeCap) {
         try {
           return await fetchBlobViaNativeAndroid(sourceUrl);
         } catch (nativeErr) {
@@ -867,7 +861,7 @@ async function fetchRemoteBlobResilient(
 export async function cacheTrackForOffline(
   track: Track,
   preferredFormat: AudioQualityFormat = 'mp3',
-  options: CacheOptions & { skipObjectUrl?: boolean; requestHeaders?: Record<string, string> } = {
+  options: CacheOptions & { skipObjectUrl?: boolean } = {
     cacheAudio: true,
     cacheLyrics: true,
     cacheArtwork: true,
@@ -906,7 +900,7 @@ export async function cacheTrackForOffline(
       }
     }
     if (!blob) {
-      blob = await fetchRemoteBlobResilient(sourceUrl, 60000, 3, options.requestHeaders);
+      blob = await fetchRemoteBlobResilient(sourceUrl, 60000, 3);
     }
 
     const formatLabel = (track.format || preferredFormat).toUpperCase();
@@ -925,12 +919,7 @@ export async function cacheTrackForOffline(
   let hasSavedArtwork = Boolean(track.hasCachedArtwork);
   if (options.cacheArtwork && track.artworkUrl && !track.hasCachedArtwork) {
     try {
-      const artBlob = await fetchRemoteBlobResilient(
-        track.artworkUrl,
-        15000,
-        1,
-        options.requestHeaders
-      );
+      const artBlob = await fetchRemoteBlobResilient(track.artworkUrl, 15000, 1);
       if (artBlob && artBlob.size > 0) {
         const savedUrl = await saveOfflineArtwork(track.id, artBlob, createObjUrl);
         if (savedUrl) cachedArtworkUrl = savedUrl;

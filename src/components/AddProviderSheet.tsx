@@ -446,7 +446,6 @@ export function AddProviderSheet({
 
   useEffect(() => {
     setSelected(initialProvider ?? null);
-    setBusy(false);
     setErrorMsg('');
     setStatusMsg('');
     setAuthFallbackUrl(null);
@@ -852,73 +851,30 @@ export function AddProviderSheet({
     }
   };
 
-  const sanitizePlayOnUrlInput = (raw: string) =>
-    raw.replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '').replace(/^\s+/, '');
-
-  const normalizePlayOnServerUrl = (raw: string): string => {
-    const cleaned = raw.replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '').trim();
-    if (!cleaned) {
-      throw new Error('Saisissez l’URL HTTPS publique de votre serveur PlayOn.');
-    }
-    if (/^http:\/\//i.test(cleaned)) {
-      throw new Error('La connexion PlayOn doit utiliser HTTPS (https://…).');
-    }
-    const withScheme = /^https:\/\//i.test(cleaned)
-      ? `https://${cleaned.slice('https://'.length)}`
-      : cleaned.includes('://')
-        ? cleaned
-        : `https://${cleaned}`;
-    let parsed: URL;
-    try {
-      parsed = new URL(withScheme);
-    } catch {
-      throw new Error('URL PlayOn invalide. Exemple : https://serveur.tailnet.ts.net');
-    }
-    if (parsed.protocol !== 'https:' || !parsed.hostname) {
-      throw new Error('La connexion PlayOn doit utiliser une URL HTTPS valide.');
-    }
-    return parsed.toString().replace(/\/$/, '');
-  };
-
   const handleSyncPlayOn = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
-    setStatusMsg('');
-    let normalizedUrl = '';
-    try {
-      normalizedUrl = normalizePlayOnServerUrl(playOnUrl);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'URL PlayOn invalide.');
-      return;
-    }
-    const cleanToken = playOnToken.replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '').trim();
-    if (!cleanToken) {
-      setErrorMsg('Collez la clé privée StreamBridge générée dans PlayOn.');
-      return;
-    }
-    setPlayOnUrl(normalizedUrl);
-    setPlayOnToken(cleanToken);
     setBusy(true);
     try {
       const result = await syncPlayOnServer({
-        serverUrl: normalizedUrl,
-        token: cleanToken,
+        serverUrl: playOnUrl,
+        token: playOnToken,
       });
       const conn: ServerConnection = {
         id: result.connectionId || `playon-${Date.now()}`,
         connectionId: result.connectionId,
         provider: 'playon',
         name: result.serverName,
-        serverUrl: normalizedUrl,
+        serverUrl: playOnUrl.trim(),
         connectedAt: Date.now(),
         lastSyncedAt: Date.now(),
         trackCount: result.tracks.length,
         playlistCount: result.playlists.length,
         status: 'connected',
-        connectionMode: result.connectionMode || 'proxy',
+        connectionMode: 'proxy',
         preferredFormat: format,
         preferredBitrate: bitrate,
-        syncConfig: { token: cleanToken },
+        syncConfig: { token: playOnToken.trim() },
       };
       onServerSynced(conn, result);
       handleClose();
@@ -1134,10 +1090,7 @@ export function AddProviderSheet({
         </div>
 
         {/* Body */}
-        <div
-          style={{ paddingBottom: 'calc(1.25rem + var(--safe-bottom))' }}
-          className="flex-1 overflow-y-auto p-5 space-y-4"
-        >
+        <div className="flex-1 overflow-y-auto p-5 space-y-4">
           {!selected ? (
             /* Symfonium-style Provider List (Matches Photo 3) */
             <div className="space-y-2.5">
@@ -2051,7 +2004,7 @@ export function AddProviderSheet({
               )}
             </div>
           ) : selected === 'playon' ? (
-            <form noValidate onSubmit={(event) => void handleSyncPlayOn(event)} className="space-y-4">
+            <form onSubmit={(event) => void handleSyncPlayOn(event)} className="space-y-4">
               <div className="rounded-2xl border border-orange-500/25 bg-orange-500/10 p-4 space-y-2">
                 <h3 className="text-sm font-semibold text-white">Connecter votre serveur PlayOn</h3>
                 <p className="text-xs leading-relaxed text-zinc-300">
@@ -2074,13 +2027,11 @@ export function AddProviderSheet({
                   URL HTTPS publique de PlayOn
                 </label>
                 <input
-                  type="text"
-                  inputMode="url"
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  spellCheck={false}
+                  type="url"
+                  required
+                  pattern="https://.*"
                   value={playOnUrl}
-                  onChange={(event) => setPlayOnUrl(sanitizePlayOnUrlInput(event.target.value))}
+                  onChange={(event) => setPlayOnUrl(event.target.value)}
                   placeholder="https://playon.exemple.com"
                   className="w-full rounded-xl border border-white/12 bg-black/40 px-3.5 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:border-orange-400 focus:outline-none"
                 />
@@ -2091,10 +2042,8 @@ export function AddProviderSheet({
                 </label>
                 <input
                   type="password"
+                  required
                   autoComplete="new-password"
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  spellCheck={false}
                   value={playOnToken}
                   onChange={(event) => setPlayOnToken(event.target.value)}
                   placeholder="Collez la clé générée dans PlayOn"
@@ -2103,8 +2052,8 @@ export function AddProviderSheet({
               </div>
               <button
                 type="submit"
-                disabled={busy}
-                className="w-full rounded-xl bg-orange-500 py-3 text-sm font-semibold text-zinc-950 transition-colors hover:bg-orange-400 active:scale-[0.99] disabled:opacity-50"
+                disabled={busy || !playOnUrl.startsWith('https://') || !playOnToken.trim()}
+                className="w-full rounded-xl bg-orange-500 py-3 text-sm font-semibold text-zinc-950 hover:bg-orange-400 disabled:opacity-50"
               >
                 {busy ? 'Synchronisation…' : 'Connecter et synchroniser PlayOn'}
               </button>

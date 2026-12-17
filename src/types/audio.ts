@@ -80,7 +80,6 @@ export interface HomeDisplaySettings {
   showGenres: boolean;
   showPlaylists: boolean;
   showRecentlyPlayed: boolean;
-  showRecentlyAdded: boolean;
   showDiscoverArtists?: boolean;
   showServers: boolean;
   showLibrary: boolean;
@@ -102,7 +101,6 @@ export interface Track {
   year?: number;
   lyrics?: string;
   addedAt: number;
-  serverAddedAt?: number;
   isLive?: boolean;
   fileSize?: number;
   synthPreset?: 'drift' | 'nordic' | 'session' | 'pulse';
@@ -126,19 +124,6 @@ export interface Playlist {
   sourceProvider?: AudioSourceType;
   serverId?: string;
   artworkUrl?: string;
-}
-
-export interface SysNestUsageConfig {
-  baseUrl: string;
-  token: string;
-}
-
-export interface StreamBridgeUsageMetrics {
-  trackCount: number;
-  playlistCount: number;
-  providerCount: number;
-  isPlaying: boolean;
-  uptimeSec: number;
 }
 
 export interface EqBand {
