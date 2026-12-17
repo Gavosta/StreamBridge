@@ -162,7 +162,7 @@ jobs:
           fi
       - name: Restore Persistent Android Signing Keystore
         if: steps.check-signing-secret.outputs.has_secret != 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.streambridge-signing
           key: streambridge-android-signing-v1-${{ github.run_id }}
