@@ -118,6 +118,15 @@ jobs:
           if [ -n "$SDKMANAGER" ]; then
             yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
           fi
+      - name: Cache Gradle Dependencies
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-android-${{ runner.os }}-${{ hashFiles('package-lock.json', 'capacitor.config.ts') }}
+          restore-keys: |
+            gradle-android-${{ runner.os }}-
       - run: npm install
       - name: Inject Build Version into OTA Manifest
         run: |
@@ -247,11 +256,70 @@ jobs:
         env:
           VER_CODE: ${{ needs.prepare-release-meta.outputs.version_code }}
           VER_NAME: ${{ needs.prepare-release-meta.outputs.version }}
+      - name: Configure Gradle Mirror & Network Resiliency
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cat <<'EOF' > "$HOME/.gradle/init.d/maven-mirror.gradle"
+          def mirrorUrl = "https://maven-central.storage-download.googleapis.com/maven2"
+
+          gradle.beforeSettings { settings ->
+              try {
+                  settings.pluginManagement.repositories {
+                      maven { url = uri(mirrorUrl) }
+                  }
+              } catch (Throwable ignored) {
+              }
+          }
+
+          gradle.settingsEvaluated { settings ->
+              try {
+                  def depRepos = settings.dependencyResolutionManagement.repositories
+                  if (depRepos != null && depRepos.size() > 0 && !depRepos.any { it.hasProperty("url") && it.url?.toString()?.startsWith(mirrorUrl) }) {
+                      def m = depRepos.maven { url = uri(mirrorUrl) }
+                      depRepos.remove(m)
+                      depRepos.add(0, m)
+                  }
+              } catch (Throwable ignored) {
+              }
+          }
+
+          gradle.allprojects { p ->
+              try {
+                  p.buildscript.repositories {
+                      maven { url = uri(mirrorUrl) }
+                  }
+              } catch (Throwable ignored) {
+              }
+              try {
+                  p.repositories {
+                      maven { url = uri(mirrorUrl) }
+                  }
+              } catch (Throwable ignored) {
+              }
+          }
+          EOF
       - name: Build Signed Release Android APK
+        env:
+          GRADLE_OPTS: >-
+            -Dorg.gradle.internal.http.connectionTimeout=60000
+            -Dorg.gradle.internal.http.socketTimeout=60000
+            -Dorg.gradle.internal.repository.max.retries=5
+            -Dorg.gradle.internal.repository.initial.backoff=2000
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon --stacktrace || ./gradlew assembleRelease --no-daemon --stacktrace
+          ATTEMPT=1
+          MAX_ATTEMPTS=3
+          until ./gradlew assembleRelease --no-daemon --max-workers=2 --stacktrace; do
+            if [ "$ATTEMPT" -ge "$MAX_ATTEMPTS" ]; then
+              echo "Gradle build failed after $MAX_ATTEMPTS attempts."
+              exit 1
+            fi
+            WAIT_SEC=$((ATTEMPT * 15))
+            echo "Gradle build attempt $ATTEMPT failed; retrying in ${WAIT_SEC}s..."
+            sleep "$WAIT_SEC"
+            ATTEMPT=$((ATTEMPT + 1))
+          done
           RELEASE_APK="app/build/outputs/apk/release/app-release.apk"
           if [ ! -f "$RELEASE_APK" ]; then
             echo "APK release introuvable: $RELEASE_APK"
