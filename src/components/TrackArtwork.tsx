@@ -38,6 +38,7 @@ export const TrackArtwork = memo(function TrackArtwork({
   className = '',
 }: TrackArtworkProps) {
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const [proxyRetryTick, setProxyRetryTick] = useState(0);
   const [resolvedCached, setResolvedCached] = useState<{
     trackId: string;
     url: string;
@@ -65,6 +66,18 @@ export const TrackArtwork = memo(function TrackArtwork({
     (artworkUrl?.startsWith('blob:') ? artworkUrl : asyncCachedUrl) ||
     artworkUrl;
   const hasFailed = !effectiveUrl || failedUrl === effectiveUrl;
+
+  useEffect(() => {
+    if (!failedUrl || !failedUrl.startsWith('/api/proxy/stream?')) return;
+    const handleProxyReady = () => {
+      setFailedUrl(null);
+      setProxyRetryTick((n) => n + 1);
+    };
+    window.addEventListener('streambridge-proxy-ready', handleProxyReady);
+    return () => {
+      window.removeEventListener('streambridge-proxy-ready', handleProxyReady);
+    };
+  }, [failedUrl]);
 
   const renderFallbackIcon = () => {
     const iconSize = size === 'xl' ? 'w-12 h-12' : size === 'lg' ? 'w-6 h-6' : 'w-4 h-4';
@@ -106,7 +119,7 @@ export const TrackArtwork = memo(function TrackArtwork({
     >
       {!hasFailed && effectiveUrl ? (
         <img
-          key={`${trackId || ''}:${effectiveUrl}`}
+          key={`${trackId || ''}:${effectiveUrl}:${proxyRetryTick}`}
           src={effectiveUrl}
           alt={`${safeTitle} artwork`}
           loading={priority ? 'eager' : 'lazy'}

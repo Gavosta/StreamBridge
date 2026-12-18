@@ -702,6 +702,7 @@ async function createApp() {
       const serverUrl = String(req.body?.serverUrl || '').trim();
       const authToken = String(req.body?.authToken || '').trim();
       const clientId = String(req.body?.clientId || 'streambridge-web').trim();
+      const preferredConnectionId = String(req.body?.connectionId || '').trim();
       const preferredFormat = String(req.body?.preferredFormat || 'mp3').toLowerCase();
       const preferredBitrate = Number(req.body?.preferredBitrate || 320);
       const importPlaylists = req.body?.importPlaylists !== false;
@@ -731,14 +732,17 @@ async function createApp() {
         'X-Plex-Product': 'StreamBridge',
       };
 
-      const connId = registerConnection({
-        provider: 'plex',
-        baseUrl,
-        headers: {
-          'X-Plex-Token': authToken,
-          'X-Plex-Client-Identifier': clientId,
+      const connId = registerConnection(
+        {
+          provider: 'plex',
+          baseUrl,
+          headers: {
+            'X-Plex-Token': authToken,
+            'X-Plex-Client-Identifier': clientId,
+          },
         },
-      });
+        preferredConnectionId
+      );
 
       const playlistsRes = (await fetchJsonWithTimeout(
         `${baseUrl}/playlists?playlistType=audio`,
@@ -768,6 +772,8 @@ async function createApp() {
       const albumGenreMap = new Map<string, string[]>();
       const artistGenreMap = new Map<string, string[]>();
       const trackGenreMap = new Map<string, string[]>();
+      const albumThumbMap = new Map<string, string>();
+      const albumAddedAtMap = new Map<string, number>();
 
       const addUniqueGenre = (target: Map<string, string[]>, key: string, genreTitle: string) => {
         const clean = genreTitle.trim();
@@ -797,6 +803,8 @@ async function createApp() {
         duration?: number;
         addedAt?: number;
         thumb?: string;
+        parentThumb?: string;
+        grandparentThumb?: string;
         Media?: Array<{
           audioCodec?: string;
           bitrate?: number;
@@ -806,9 +814,12 @@ async function createApp() {
         const part = item.Media?.[0]?.Part?.[0];
         if (!part?.key || !item.ratingKey) return null;
         const rk = String(item.ratingKey);
+        const pKey = item.parentRatingKey ? String(item.parentRatingKey) : '';
         const id = `plex-${rk}`;
         const streamUrl = buildStreamProxyUrl(connId, part.key);
-        const artworkUrl = item.thumb ? buildStreamProxyUrl(connId, item.thumb) : undefined;
+        const initialThumb =
+          (pKey ? albumThumbMap.get(pKey) : undefined) || item.parentThumb || item.thumb;
+        const artworkUrl = initialThumb ? buildStreamProxyUrl(connId, initialThumb) : undefined;
         const rawFormat = (item.Media?.[0]?.audioCodec || part.container || preferredFormat).toUpperCase();
         const normalizedFormat = rawFormat === 'M4A' || rawFormat === 'AAC' ? 'MP4' : rawFormat;
         const itemGenres = (item.Genre || [])
@@ -826,10 +837,12 @@ async function createApp() {
           const trackObj = {
           id,
           externalId: rk,
-          parentRatingKey: item.parentRatingKey ? String(item.parentRatingKey) : undefined,
+          parentRatingKey: pKey || undefined,
           grandparentRatingKey: item.grandparentRatingKey
             ? String(item.grandparentRatingKey)
             : undefined,
+          rawThumb: item.thumb || undefined,
+          rawParentThumb: item.parentThumb || undefined,
           title: item.title || 'Piste Plex',
           artist: item.grandparentTitle || item.originalTitle || 'Artiste Plex',
           album: item.parentTitle || 'Plex Music',
@@ -1067,9 +1080,13 @@ async function createApp() {
           }
 
           try {
-            const [albumsRes, artistsRes] = await Promise.all([
+            const [albumsRes, recentlyAddedRes, artistsRes] = await Promise.all([
               fetchJsonWithTimeout(
-                `${baseUrl}/library/sections/${encodeURIComponent(secKey)}/all?type=9&X-Plex-Container-Start=0&X-Plex-Container-Size=2000`,
+                `${baseUrl}/library/sections/${encodeURIComponent(secKey)}/all?type=9&sort=addedAt:desc&X-Plex-Container-Start=0&X-Plex-Container-Size=2000`,
+                { headers }
+              ).catch(() => null),
+              fetchJsonWithTimeout(
+                `${baseUrl}/library/sections/${encodeURIComponent(secKey)}/recentlyAdded?X-Plex-Container-Start=0&X-Plex-Container-Size=200`,
                 { headers }
               ).catch(() => null),
               fetchJsonWithTimeout(
@@ -1077,16 +1094,50 @@ async function createApp() {
                 { headers }
               ).catch(() => null),
             ]);
+            const recentAlbums =
+              (recentlyAddedRes as {
+                MediaContainer?: {
+                  Metadata?: Array<{
+                    ratingKey?: string;
+                    type?: string;
+                    thumb?: string;
+                    addedAt?: number;
+                    Genre?: Array<{ tag?: string }>;
+                  }>;
+                };
+              } | null)?.MediaContainer?.Metadata || [];
+            for (const item of recentAlbums) {
+              if (!item.ratingKey) continue;
+              const rk = String(item.ratingKey);
+              if (item.type === 'album' || !item.type) {
+                if (item.thumb) albumThumbMap.set(rk, item.thumb);
+                const ts = parseServerTimestampMs(item.addedAt);
+                if (ts) albumAddedAtMap.set(rk, ts);
+              }
+            }
             const albums =
               (albumsRes as {
                 MediaContainer?: {
-                  Metadata?: Array<{ ratingKey?: string; Genre?: Array<{ tag?: string }> }>;
+                  Metadata?: Array<{
+                    ratingKey?: string;
+                    thumb?: string;
+                    addedAt?: number;
+                    Genre?: Array<{ tag?: string }>;
+                  }>;
                 };
               } | null)?.MediaContainer?.Metadata || [];
             for (const alb of albums) {
               if (!alb.ratingKey) continue;
+              const rk = String(alb.ratingKey);
+              if (alb.thumb && !albumThumbMap.has(rk)) {
+                albumThumbMap.set(rk, alb.thumb);
+              }
+              const ts = parseServerTimestampMs(alb.addedAt);
+              if (ts && !albumAddedAtMap.has(rk)) {
+                albumAddedAtMap.set(rk, ts);
+              }
               for (const g of alb.Genre || []) {
-                if (g.tag?.trim()) addUniqueGenre(albumGenreMap, String(alb.ratingKey), g.tag);
+                if (g.tag?.trim()) addUniqueGenre(albumGenreMap, rk, g.tag);
               }
             }
             const artists =
@@ -1102,7 +1153,7 @@ async function createApp() {
               }
             }
           } catch {
-            // Optional album/artist genre lookup
+            // Optional album/artist genre & artwork lookup
           }
         };
 
@@ -1156,8 +1207,24 @@ async function createApp() {
           tr.genre = resolved[0];
           tr.genres = resolved;
         }
+        const resolvedThumb =
+          (pKey ? albumThumbMap.get(pKey) : undefined) ||
+          (typeof tr.rawParentThumb === 'string' ? tr.rawParentThumb : undefined) ||
+          (typeof tr.rawThumb === 'string' ? tr.rawThumb : undefined);
+        if (resolvedThumb) {
+          tr.artworkUrl = buildStreamProxyUrl(connId, resolvedThumb);
+        }
+        if (tr.addedAtFromServer !== true && pKey) {
+          const albAddedAt = albumAddedAtMap.get(pKey);
+          if (albAddedAt) {
+            tr.addedAt = albAddedAt;
+            tr.addedAtFromServer = true;
+          }
+        }
         delete tr.parentRatingKey;
         delete tr.grandparentRatingKey;
+        delete tr.rawThumb;
+        delete tr.rawParentThumb;
       }
 
       res.json({

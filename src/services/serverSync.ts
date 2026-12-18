@@ -768,9 +768,17 @@ async function syncPlexDirect(params: {
   const albumGenreMap = new Map<string, string[]>();
   const artistGenreMap = new Map<string, string[]>();
   const trackGenreMap = new Map<string, string[]>();
+  const albumThumbMap = new Map<string, string>();
+  const albumAddedAtMap = new Map<string, number>();
   const trackRatingKeysMap = new Map<
     string,
-    { externalId: string; parent?: string; grandparent?: string }
+    {
+      externalId: string;
+      parent?: string;
+      grandparent?: string;
+      rawThumb?: string;
+      rawParentThumb?: string;
+    }
   >();
 
   const addUniqueGenre = (target: Map<string, string[]>, key: string, genreTitle: string) => {
@@ -799,16 +807,21 @@ async function syncPlexDirect(params: {
     duration?: number;
     addedAt?: number;
     thumb?: string;
+    parentThumb?: string;
+    grandparentThumb?: string;
     Media?: Array<{ Part?: Array<{ key?: string }> }>;
   }) => {
     const part = item.Media?.[0]?.Part?.[0];
     if (!part?.key || !item.ratingKey) return null;
     const rk = String(item.ratingKey);
+    const pKey = item.parentRatingKey ? String(item.parentRatingKey) : undefined;
     const tid = `plex-lan-${rk}`;
     trackRatingKeysMap.set(tid, {
       externalId: rk,
-      parent: item.parentRatingKey ? String(item.parentRatingKey) : undefined,
+      parent: pKey,
       grandparent: item.grandparentRatingKey ? String(item.grandparentRatingKey) : undefined,
+      rawThumb: item.thumb || undefined,
+      rawParentThumb: item.parentThumb || undefined,
     });
     if (!trackMap.has(tid)) {
       const itemGenres = (item.Genre || [])
@@ -818,11 +831,13 @@ async function syncPlexDirect(params: {
         trackGenreMap.get(rk) ||
         (itemGenres.length > 0 ? itemGenres : undefined) ||
         (item.parentGenre?.trim() ? [item.parentGenre.trim()] : undefined) ||
-        (item.parentRatingKey ? albumGenreMap.get(String(item.parentRatingKey)) : undefined) ||
+        (pKey ? albumGenreMap.get(pKey) : undefined) ||
         (item.grandparentRatingKey
           ? artistGenreMap.get(String(item.grandparentRatingKey))
           : undefined);
       const serverAddedAt = parseServerTimestampMs(item.addedAt);
+      const initialThumb =
+        (pKey ? albumThumbMap.get(pKey) : undefined) || item.parentThumb || item.thumb;
       trackMap.set(tid, {
         id: tid,
         externalId: rk,
@@ -832,8 +847,8 @@ async function syncPlexDirect(params: {
         duration: item.duration ? Math.round(item.duration / 1000) : 0,
         sourceType: 'plex',
         streamUrl: `${cleanBase}${part.key}?X-Plex-Token=${encodeURIComponent(params.authToken)}`,
-        artworkUrl: item.thumb
-          ? `${cleanBase}${item.thumb}?X-Plex-Token=${encodeURIComponent(params.authToken)}`
+        artworkUrl: initialThumb
+          ? `${cleanBase}${initialThumb}?X-Plex-Token=${encodeURIComponent(params.authToken)}`
           : undefined,
         format: params.preferredFormat.toUpperCase(),
         bitrate: `${params.preferredBitrate} kbps`,
@@ -1044,9 +1059,15 @@ async function syncPlexDirect(params: {
         }
 
         try {
-          const [albumsRes, artistsRes] = await Promise.all([
+          const [albumsRes, recentlyAddedRes, artistsRes] = await Promise.all([
             fetch(
-              `${cleanBase}/library/sections/${encodeURIComponent(sec.key)}/all?type=9&X-Plex-Container-Start=0&X-Plex-Container-Size=2000`,
+              `${cleanBase}/library/sections/${encodeURIComponent(sec.key)}/all?type=9&sort=addedAt:desc&X-Plex-Container-Start=0&X-Plex-Container-Size=2000`,
+              { headers }
+            )
+              .then((r) => (r.ok ? r.json() : null))
+              .catch(() => null),
+            fetch(
+              `${cleanBase}/library/sections/${encodeURIComponent(sec.key)}/recentlyAdded?X-Plex-Container-Start=0&X-Plex-Container-Size=200`,
               { headers }
             )
               .then((r) => (r.ok ? r.json() : null))
@@ -1058,10 +1079,27 @@ async function syncPlexDirect(params: {
               .then((r) => (r.ok ? r.json() : null))
               .catch(() => null),
           ]);
+          for (const item of recentlyAddedRes?.MediaContainer?.Metadata || []) {
+            if (!item.ratingKey) continue;
+            const rk = String(item.ratingKey);
+            if (item.type === 'album' || !item.type) {
+              if (item.thumb) albumThumbMap.set(rk, String(item.thumb));
+              const ts = parseServerTimestampMs(item.addedAt);
+              if (ts) albumAddedAtMap.set(rk, ts);
+            }
+          }
           for (const alb of albumsRes?.MediaContainer?.Metadata || []) {
             if (!alb.ratingKey) continue;
+            const rk = String(alb.ratingKey);
+            if (alb.thumb && !albumThumbMap.has(rk)) {
+              albumThumbMap.set(rk, String(alb.thumb));
+            }
+            const ts = parseServerTimestampMs(alb.addedAt);
+            if (ts && !albumAddedAtMap.has(rk)) {
+              albumAddedAtMap.set(rk, ts);
+            }
             for (const g of (alb.Genre as Array<{ tag?: string }> | undefined) || []) {
-              if (g.tag?.trim()) addUniqueGenre(albumGenreMap, String(alb.ratingKey), g.tag);
+              if (g.tag?.trim()) addUniqueGenre(albumGenreMap, rk, g.tag);
             }
           }
           for (const art of artistsRes?.MediaContainer?.Metadata || []) {
@@ -1071,7 +1109,7 @@ async function syncPlexDirect(params: {
             }
           }
         } catch {
-          // Optional album/artist genre lookup
+          // Optional album/artist genre & artwork lookup
         }
 
         const ids: string[] = [];
@@ -1120,6 +1158,20 @@ async function syncPlexDirect(params: {
       tr.genre = resolved[0];
       tr.genres = resolved;
     }
+    const resolvedThumb =
+      (keys?.parent ? albumThumbMap.get(keys.parent) : undefined) ||
+      keys?.rawParentThumb ||
+      keys?.rawThumb;
+    if (resolvedThumb) {
+      tr.artworkUrl = `${cleanBase}${resolvedThumb}?X-Plex-Token=${encodeURIComponent(params.authToken)}`;
+    }
+    if (tr.addedAtFromServer !== true && keys?.parent) {
+      const albAddedAt = albumAddedAtMap.get(keys.parent);
+      if (albAddedAt) {
+        tr.addedAt = albAddedAt;
+        tr.addedAtFromServer = true;
+      }
+    }
   }
 
   return {
@@ -1143,6 +1195,7 @@ export async function syncPlexServer(params: {
   importPlaylists?: boolean;
   explicitNoMusicLibrary?: boolean;
   existingServerId?: string;
+  existingConnectionId?: string;
 }): Promise<ServerSyncResult> {
   if (params.connectionMode === 'browser') {
     return await syncPlexDirect(params);
@@ -1156,7 +1209,10 @@ export async function syncPlexServer(params: {
   }>('/api/plex/sync', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(params),
+    body: JSON.stringify({
+      ...params,
+      connectionId: params.existingConnectionId,
+    }),
   });
   if (!backend.available) {
     return await syncPlexDirect(params);
@@ -2338,27 +2394,54 @@ export async function pushPlaylistToServer(params: {
   return backend.data;
 }
 
-export async function registerServerProxyConnection(server: ServerConnection): Promise<void> {
-  if (server.connectionMode === 'browser') {
+function notifyProxyConnectionReady(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('streambridge-proxy-ready'));
+  }
+}
+
+export async function registerServerProxyConnection(
+  server: ServerConnection,
+  extraConnectionIds: string[] = []
+): Promise<void> {
+  if (server.connectionMode === 'browser' || !server.serverUrl) {
     return;
   }
-  const connectionId = server.connectionId || server.id;
-  const backend = await tryBackendJson<{ ok?: boolean }>('/api/proxy/reregister', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      connId: connectionId,
-      provider: server.provider,
-      serverUrl: server.serverUrl,
-      syncConfig: server.syncConfig,
-    }),
-  });
-  if (!backend.available) {
-    // Running without Express backend (Android APK / static mode): direct calls are used instead.
-    return;
+  const candidateIds = Array.from(
+    new Set(
+      [server.connectionId || server.id, ...extraConnectionIds].filter((id) =>
+        /^[a-f0-9]{16,32}$/i.test(id)
+      )
+    )
+  );
+  if (candidateIds.length === 0) return;
+
+  let registeredAny = false;
+  for (const connId of candidateIds) {
+    if (verifiedProxyConnections.has(connId)) continue;
+    const backend = await tryBackendJson<{ ok?: boolean }>('/api/proxy/reregister', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        connId,
+        provider: server.provider,
+        serverUrl: server.serverUrl,
+        syncConfig: server.syncConfig,
+      }),
+    });
+    if (!backend.available) {
+      // Running without Express backend (Android APK / static mode): direct calls are used instead.
+      proxyBackendUnavailable = true;
+      return;
+    }
+    if (!backend.ok) {
+      throw new Error(backend.error || 'Impossible de rétablir la connexion proxy.');
+    }
+    verifiedProxyConnections.add(connId);
+    registeredAny = true;
   }
-  if (!backend.ok) {
-    throw new Error(backend.error || 'Impossible de rétablir la connexion PlayOn.');
+  if (registeredAny) {
+    notifyProxyConnectionReady();
   }
 }
 
@@ -2576,6 +2659,7 @@ export async function ensureProxyConnection(
   }
   if (backend.ok) {
     verifiedProxyConnections.add(connId);
+    notifyProxyConnectionReady();
   }
 }
 

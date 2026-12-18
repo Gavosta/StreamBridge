@@ -13,6 +13,7 @@ import {
 import {
   cacheTrackForOffline,
   clearAllOfflineTracks,
+  deleteOfflineArtworksBatch,
   deleteOfflineTrack,
   deleteOfflineTracksBatch,
   getAllOfflineSnapshot,
@@ -79,6 +80,35 @@ function isNativeCapacitorApp(): boolean {
   const cap = (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } })
     .Capacitor;
   return Boolean(cap?.isNativePlatform?.());
+}
+
+function extractArtworkSignature(url?: string): string {
+  if (!url || url.startsWith('blob:')) return '';
+  if (url.startsWith('/api/proxy/stream?')) {
+    try {
+      const q = new URLSearchParams(url.split('?')[1] || '');
+      return q.get('path') || url;
+    } catch {
+      return url;
+    }
+  }
+  try {
+    const parsed = new URL(url);
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return url;
+  }
+}
+
+function extractProxyConnId(url?: string): string {
+  if (!url || !url.startsWith('/api/proxy/stream?')) return '';
+  try {
+    const q = new URLSearchParams(url.split('?')[1] || '');
+    const conn = q.get('conn') || '';
+    return /^[a-f0-9]{16,32}$/i.test(conn) ? conn : '';
+  } catch {
+    return '';
+  }
 }
 import {
   AudioBitrate,
@@ -1181,6 +1211,44 @@ export function useStreamBridge() {
       // Ignore
     }
   }, [servers]);
+
+  const reregisteredProxyKeysRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (isNativeCapacitorApp()) return;
+    const proxyServers = servers.filter(
+      (srv) => srv.connectionMode !== 'browser' && Boolean(srv.serverUrl)
+    );
+    if (proxyServers.length === 0) return;
+
+    const sameProviderCounts = new Map<string, number>();
+    for (const s of servers) {
+      sameProviderCounts.set(s.provider, (sameProviderCounts.get(s.provider) || 0) + 1);
+    }
+
+    for (const srv of proxyServers) {
+      const isSingleProviderServer = (sameProviderCounts.get(srv.provider) || 0) === 1;
+      const trackConnIds = new Set<string>();
+      for (const tr of tracks) {
+        if (
+          tr.serverId === srv.id ||
+          (!tr.serverId && isSingleProviderServer && tr.sourceType === srv.provider)
+        ) {
+          const artConn = extractProxyConnId(tr.artworkUrl);
+          if (artConn) trackConnIds.add(artConn);
+          const streamConn = extractProxyConnId(tr.streamUrl);
+          if (streamConn) trackConnIds.add(streamConn);
+        }
+      }
+      const extraConnIds = Array.from(trackConnIds);
+      const sig = `${srv.id}:${srv.connectionId || ''}:${srv.serverUrl}:${extraConnIds.join(',')}`;
+      if (reregisteredProxyKeysRef.current.has(sig)) continue;
+      reregisteredProxyKeysRef.current.add(sig);
+      void registerServerProxyConnection(srv, extraConnIds).catch(() => {
+        // Allow retry if backend wasn't ready yet
+        reregisteredProxyKeysRef.current.delete(sig);
+      });
+    }
+  }, [servers, tracks]);
 
   useEffect(() => {
     try {
@@ -3078,6 +3146,7 @@ export function useStreamBridge() {
         }
       }
 
+      const changedArtworkIds: string[] = [];
       setTracks((prev) => {
         const existingMap = new Map(prev.map((t) => [t.id, t]));
         if (replaceExisting) {
@@ -3101,6 +3170,12 @@ export function useStreamBridge() {
             : old && !isPlaceholderGenre(old.genre)
             ? old.genre
             : tr.genre;
+          const oldArtSig = old ? extractArtworkSignature(old.artworkUrl) : '';
+          const newArtSig = extractArtworkSignature(tr.artworkUrl);
+          const artworkChanged = Boolean(old && newArtSig && oldArtSig && oldArtSig !== newArtSig);
+          if (artworkChanged) {
+            changedArtworkIds.push(tr.id);
+          }
           existingMap.set(
             tr.id,
             old
@@ -3111,8 +3186,14 @@ export function useStreamBridge() {
                   genres: nextGenres,
                   isOffline: old.isOffline,
                   offlineSizeBytes: old.offlineSizeBytes,
-                  hasCachedArtwork: old.hasCachedArtwork,
-                  artworkUrl: old.hasCachedArtwork && old.artworkUrl ? old.artworkUrl : tr.artworkUrl,
+                  hasCachedArtwork: artworkChanged ? false : old.hasCachedArtwork,
+                  artworkUrl: artworkChanged
+                    ? tr.artworkUrl
+                    : old.hasCachedArtwork && old.artworkUrl
+                    ? old.artworkUrl.startsWith('blob:')
+                      ? old.artworkUrl
+                      : tr.artworkUrl || old.artworkUrl
+                    : tr.artworkUrl || old.artworkUrl,
                   hasCachedLyrics: old.hasCachedLyrics,
                   lyrics: old.lyrics || tr.lyrics,
                 }
@@ -3121,6 +3202,10 @@ export function useStreamBridge() {
         }
         return Array.from(existingMap.values());
       });
+
+      if (changedArtworkIds.length > 0) {
+        void deleteOfflineArtworksBatch(changedArtworkIds);
+      }
 
       if (removedTrackIdSet.size > 0) {
         setQueueIds((prev) => prev.filter((id) => !removedTrackIdSet.has(id)));
@@ -3231,6 +3316,7 @@ export function useStreamBridge() {
             importPlaylists: cfg?.importPlaylists,
             explicitNoMusicLibrary: cfg?.explicitNoMusicLibrary,
             existingServerId: srv.id,
+            existingConnectionId: srv.connectionId,
           });
         } else if (srv.provider === 'kodi') {
           result = await syncKodiServer({

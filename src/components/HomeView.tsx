@@ -25,6 +25,7 @@ import {
 } from '../types/audio';
 import { formatSourceLabel } from '../utils/formatters';
 import {
+  getRecentServerAlbumGroups,
   getRecentServerTracks,
   RECENT_SERVER_PLAYLIST_ID,
 } from '../utils/recentServerTracks';
@@ -340,6 +341,10 @@ export const HomeView = memo(function HomeView({
   }, [playlists, servers]);
 
   const recentServerTracks = useMemo(() => getRecentServerTracks(tracks), [tracks]);
+  const recentServerAlbumGroups = useMemo(
+    () => getRecentServerAlbumGroups(tracks, 20),
+    [tracks]
+  );
 
   const nothingVisible =
     !homeSettings.showQuickTiles &&
@@ -710,15 +715,16 @@ export const HomeView = memo(function HomeView({
             </div>
           ) : (
             <div className="flex gap-3 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-              {recentServerTracks.slice(0, 20).map((tr) => {
-                const isCurr = tr.id === currentTrack?.id;
+              {recentServerAlbumGroups.map((group) => {
+                const tr = group.coverTrack;
+                const isCurr = group.tracks.some((t) => t.id === currentTrack?.id);
                 return (
                   <button
-                    key={tr.id}
+                    key={group.key}
                     onClick={() =>
                       isCurr
                         ? onTogglePlayPause()
-                        : onPlayTrack(tr, recentServerTracks, {
+                        : onPlayTrack(group.playTrack, recentServerTracks, {
                             playlistId: RECENT_SERVER_PLAYLIST_ID,
                           })
                     }
@@ -729,7 +735,7 @@ export const HomeView = memo(function HomeView({
                         trackId={tr.id}
                         artworkUrl={tr.artworkUrl}
                         hasCachedArtwork={tr.hasCachedArtwork}
-                        title={tr.title}
+                        title={group.title}
                         sourceType={tr.sourceType}
                         size="lg"
                         isPlaying={isCurr && isPlaying}
@@ -744,10 +750,10 @@ export const HomeView = memo(function HomeView({
                         isCurr ? 'text-amber-400' : 'text-white'
                       }`}
                     >
-                      {tr.title}
+                      {group.title}
                     </div>
                     <div className="text-[11px] text-zinc-400 truncate mt-0.5">
-                      {tr.artist}
+                      {group.subtitle}
                     </div>
                   </button>
                 );

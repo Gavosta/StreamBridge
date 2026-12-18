@@ -580,6 +580,35 @@ export async function deleteOfflineTracksBatch(trackIds: string[]): Promise<void
   }
 }
 
+export async function deleteOfflineArtworksBatch(trackIds: string[]): Promise<void> {
+  const uniqueIds = Array.from(new Set(trackIds.filter(Boolean)));
+  if (uniqueIds.length === 0) return;
+
+  for (const trackId of uniqueIds) {
+    const existingArt = memoryArtworkUrlCache.get(trackId);
+    if (existingArt) {
+      URL.revokeObjectURL(existingArt);
+      memoryArtworkUrlCache.delete(trackId);
+    }
+    inFlightArtworkReads.delete(trackId);
+  }
+
+  try {
+    const db = await openDb();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction([ARTWORK_STORE], 'readwrite');
+      const artStore = tx.objectStore(ARTWORK_STORE);
+      for (const trackId of uniqueIds) {
+        artStore.delete(trackId);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch {
+    // Ignore
+  }
+}
+
 export async function clearAllOfflineTracks(): Promise<void> {
   for (const url of memoryBlobUrlCache.values()) URL.revokeObjectURL(url);
   for (const url of memoryArtworkUrlCache.values()) URL.revokeObjectURL(url);

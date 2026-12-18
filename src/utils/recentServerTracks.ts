@@ -29,3 +29,84 @@ export function getRecentServerTracks(tracks: Track[], limit = 100): Track[] {
   });
   return limit > 0 ? serverTracks.slice(0, limit) : serverTracks;
 }
+
+const GENERIC_ALBUM_LABELS = new Set([
+  '',
+  'plex music',
+  'kodi audiolibrary',
+  'subsonic',
+  'playon',
+  'amazon music',
+  'flux web',
+  'appareil local',
+  'radio live',
+  'unknown album',
+  'album inconnu',
+]);
+
+export interface RecentServerAlbumGroup {
+  key: string;
+  title: string;
+  subtitle: string;
+  coverTrack: Track;
+  playTrack: Track;
+  tracks: Track[];
+}
+
+export function getRecentServerAlbumGroups(
+  tracks: Track[],
+  limit = 20
+): RecentServerAlbumGroup[] {
+  const recentTracks = getRecentServerTracks(tracks, Math.max(limit * 30, 500));
+  const groups: RecentServerAlbumGroup[] = [];
+  const groupByKey = new Map<string, RecentServerAlbumGroup>();
+
+  for (const tr of recentTracks) {
+    const rawAlbum = tr.album?.trim() || '';
+    const normAlbum = rawAlbum.toLowerCase();
+    const hasRealAlbum = !GENERIC_ALBUM_LABELS.has(normAlbum);
+    const rawArtist = tr.artist?.trim() || 'Artiste inconnu';
+    const key = hasRealAlbum
+      ? `${tr.serverId || tr.sourceType}::${normAlbum}::${rawArtist.toLowerCase()}`
+      : `track::${tr.id}`;
+
+    const existing = groupByKey.get(key);
+    if (existing) {
+      existing.tracks.push(tr);
+      if (
+        !existing.coverTrack.artworkUrl &&
+        !existing.coverTrack.hasCachedArtwork &&
+        (tr.artworkUrl || tr.hasCachedArtwork)
+      ) {
+        existing.coverTrack = tr;
+      }
+      if (existing.tracks.length === 2 && hasRealAlbum) {
+        existing.title = rawAlbum;
+      }
+      if (existing.tracks.length >= 2) {
+        existing.subtitle = `${rawArtist} · ${existing.tracks.length} titres`;
+      }
+      continue;
+    }
+
+    if (limit > 0 && groups.length >= limit) {
+      continue;
+    }
+
+    const group: RecentServerAlbumGroup = {
+      key,
+      title: tr.title,
+      subtitle:
+        hasRealAlbum && normAlbum !== (tr.title || '').trim().toLowerCase()
+          ? `${rawArtist} · ${rawAlbum}`
+          : rawArtist,
+      coverTrack: tr,
+      playTrack: tr,
+      tracks: [tr],
+    };
+    groupByKey.set(key, group);
+    groups.push(group);
+  }
+
+  return groups;
+}
