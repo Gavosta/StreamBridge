@@ -747,6 +747,8 @@ export function App() {
                   onResyncServer={player.resyncServer}
                   onRemoveServer={player.removeServer}
                   onBatchDownloadOffline={handleBatchDownloadOffline}
+                  onCancelBatchDownload={player.cancelBatchDownload}
+                  offlineTransferProgress={player.offlineTransferProgress}
                   onDownloadServerOffline={handleDownloadServerOffline}
                   onClearOfflineCache={handleClearOfflineCache}
                 />

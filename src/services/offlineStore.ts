@@ -111,6 +111,119 @@ async function fetchWithTimeout(
   }
 }
 
+const IDB_WRITE_TIMEOUT_MS = 25000;
+const STREAM_STALL_TIMEOUT_MS = 20000;
+const STREAM_TOTAL_TIMEOUT_MS = 90000;
+let lyricsFailureStreak = 0;
+let lyricsCooldownUntil = 0;
+
+function isPermanentHttpStatus(status: number): boolean {
+  return status === 400 || status === 401 || status === 403 || status === 404 || status === 410 || status === 415;
+}
+
+function getHttpStatusFromError(err: unknown): number | null {
+  if (!err || typeof err !== 'object') return null;
+  const status = (err as { httpStatus?: unknown }).httpStatus;
+  return typeof status === 'number' ? status : null;
+}
+
+function makeHttpError(message: string, status: number): Error & { httpStatus: number } {
+  const err = new Error(message) as Error & { httpStatus: number };
+  err.httpStatus = status;
+  return err;
+}
+
+async function readResponseBlobWithStallTimeout(
+  response: Response,
+  controller: AbortController | null,
+  stallMs = STREAM_STALL_TIMEOUT_MS,
+  totalMs = STREAM_TOTAL_TIMEOUT_MS
+): Promise<Blob> {
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    // Fallback when ReadableStream isn't exposed (e.g. opaque/legacy WebView)
+    let totalTimer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        totalTimer = setTimeout(() => {
+          controller?.abort();
+          reject(new Error('Délai de téléchargement dépassé (connexion figée).'));
+        }, totalMs);
+      });
+      return await Promise.race([response.blob(), timeoutPromise]);
+    } finally {
+      if (totalTimer) clearTimeout(totalTimer);
+    }
+  }
+
+  const reader = response.body.getReader();
+  const chunks: BlobPart[] = [];
+  const startedAt = Date.now();
+  let stallTimer: ReturnType<typeof setTimeout> | null = null;
+  let totalTimer: ReturnType<typeof setTimeout> | null = null;
+  let timedOutReason: string | null = null;
+
+  const armStallTimer = () => {
+    if (stallTimer) clearTimeout(stallTimer);
+    stallTimer = setTimeout(() => {
+      timedOutReason = 'Connexion bloquée (aucune donnée reçue).';
+      try {
+        void reader.cancel();
+      } catch {
+        // Ignore cancel errors
+      }
+      controller?.abort();
+    }, stallMs);
+  };
+
+  totalTimer = setTimeout(() => {
+    timedOutReason = 'Téléchargement trop long (délai maximal atteint).';
+    try {
+      void reader.cancel();
+    } catch {
+      // Ignore cancel errors
+    }
+    controller?.abort();
+  }, totalMs);
+
+  try {
+    armStallTimer();
+    while (true) {
+      if (Date.now() - startedAt > totalMs) {
+        timedOutReason = 'Téléchargement trop long (délai maximal atteint).';
+        break;
+      }
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength > 0) {
+        chunks.push(
+          value.byteOffset === 0 && value.byteLength === value.buffer.byteLength
+            ? (value.buffer as ArrayBuffer)
+            : value.slice()
+        );
+        armStallTimer();
+      }
+    }
+    if (timedOutReason) {
+      throw new Error(timedOutReason);
+    }
+    const contentType = response.headers.get('content-type') || 'audio/mpeg';
+    return new Blob(chunks, { type: contentType });
+  } catch (err) {
+    if (timedOutReason) {
+      throw new Error(timedOutReason);
+    }
+    throw err;
+  } finally {
+    if (stallTimer) clearTimeout(stallTimer);
+    if (totalTimer) clearTimeout(totalTimer);
+    try {
+      reader.releaseLock();
+    } catch {
+      // Ignore release errors
+    }
+  }
+}
+
 export async function saveOfflineBlob(
   trackId: string,
   blob: Blob,
@@ -118,7 +231,6 @@ export async function saveOfflineBlob(
   bitrate = 320,
   createObjectUrl = true
 ): Promise<{ sizeBytes: number; objectUrl: string }> {
-  const db = await openDb();
   const now = Date.now();
   const record: StoredAudioRecord = {
     trackId,
@@ -135,13 +247,49 @@ export async function saveOfflineBlob(
     cachedAt: now,
   };
 
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction([AUDIO_STORE, META_STORE], 'readwrite');
-    tx.objectStore(AUDIO_STORE).put(record);
-    tx.objectStore(META_STORE).put(metaRecord);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error || new Error('Erreur sauvegarde hors ligne'));
-  });
+  let lastErr: unknown = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const db = await openDb();
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          try {
+            tx.abort();
+          } catch {
+            // Ignore abort error
+          }
+          reject(new Error('Délai dépassé lors de la sauvegarde IndexedDB.'));
+        }, IDB_WRITE_TIMEOUT_MS);
+        const tx = db.transaction([AUDIO_STORE, META_STORE], 'readwrite');
+        tx.objectStore(AUDIO_STORE).put(record);
+        tx.objectStore(META_STORE).put(metaRecord);
+        tx.oncomplete = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        tx.onerror = () => {
+          clearTimeout(timer);
+          reject(tx.error || new Error('Erreur sauvegarde hors ligne'));
+        };
+        tx.onabort = () => {
+          clearTimeout(timer);
+          reject(tx.error || new Error('Transaction IndexedDB interrompue'));
+        };
+      });
+      lastErr = null;
+      break;
+    } catch (err) {
+      lastErr = err;
+      dbPromise = null;
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 350));
+      }
+    }
+  }
+
+  if (lastErr) {
+    throw lastErr instanceof Error ? lastErr : new Error('Erreur sauvegarde hors ligne');
+  }
 
   if (!createObjectUrl) {
     return { sizeBytes: blob.size, objectUrl: '' };
@@ -637,18 +785,23 @@ export async function clearAllOfflineTracks(): Promise<void> {
 }
 
 export async function lookupOnlineLyrics(title: string, artist: string): Promise<string | null> {
+  if (Date.now() < lyricsCooldownUntil) {
+    return null;
+  }
+
   if (!lyricsBackendUnavailable) {
     try {
       const res = await fetchWithTimeout(
         `/api/lyrics?title=${encodeURIComponent(title)}&artist=${encodeURIComponent(artist)}`,
         {},
-        8000
+        5000
       );
       const ct = (res.headers.get('content-type') || '').toLowerCase();
       if (res.ok && ct.includes('application/json')) {
         const text = (await res.text()).trim();
         if (text && !text.startsWith('<')) {
           const data = JSON.parse(text) as { lyrics?: string | null };
+          lyricsFailureStreak = 0;
           return data.lyrics || null;
         }
       } else if (!ct.includes('application/json')) {
@@ -663,7 +816,14 @@ export async function lookupOnlineLyrics(title: string, artist: string): Promise
     const url = new URL('https://lrclib.net/api/get');
     url.searchParams.set('track_name', title);
     if (artist) url.searchParams.set('artist_name', artist);
-    const directRes = await fetchWithTimeout(url.toString(), {}, 8000);
+    const directRes = await fetchWithTimeout(url.toString(), {}, 5000);
+    if (directRes.status === 429 || directRes.status >= 500) {
+      lyricsFailureStreak++;
+      if (lyricsFailureStreak >= 3) {
+        lyricsCooldownUntil = Date.now() + 30000;
+      }
+      return null;
+    }
     if (!directRes.ok) return null;
     const text = (await directRes.text()).trim();
     if (!text || text.startsWith('<')) return null;
@@ -671,8 +831,13 @@ export async function lookupOnlineLyrics(title: string, artist: string): Promise
       syncedLyrics?: string | null;
       plainLyrics?: string | null;
     };
+    lyricsFailureStreak = 0;
     return data.syncedLyrics || data.plainLyrics || null;
   } catch {
+    lyricsFailureStreak++;
+    if (lyricsFailureStreak >= 3) {
+      lyricsCooldownUntil = Date.now() + 30000;
+    }
     return null;
   }
 }
@@ -802,23 +967,40 @@ function getNativeDownloadSupport(): {
 
 async function fetchBlobViaNativeAndroid(
   url: string,
-  headers?: Record<string, string>
+  headers?: Record<string, string>,
+  timeoutMs = 75000
 ): Promise<Blob> {
   const native = getNativeDownloadSupport();
   if (!native?.plugin.downloadUrlToTempFile) {
     throw new Error('Téléchargement natif indisponible.');
   }
-  const downloaded = await native.plugin.downloadUrlToTempFile({ url, headers });
+  let dlTimer: ReturnType<typeof setTimeout> | null = null;
+  const downloaded = await Promise.race([
+    native.plugin.downloadUrlToTempFile({ url, headers }),
+    new Promise<never>((_, reject) => {
+      dlTimer = setTimeout(() => reject(new Error('Délai téléchargement natif dépassé.')), timeoutMs);
+    }),
+  ]).finally(() => {
+    if (dlTimer) clearTimeout(dlTimer);
+  });
+
   if (!downloaded?.path) {
     throw new Error('Chemin temporaire natif manquant.');
   }
   try {
     const localUrl = native.convertFileSrc(downloaded.path);
-    const localRes = await fetchWithTimeout(localUrl, {}, 60000);
-    if (!localRes.ok) {
-      throw new Error(`Lecture locale temporaire impossible (${localRes.status})`);
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const headerTimer = setTimeout(() => controller?.abort(), 15000);
+    let localRes: Response;
+    try {
+      localRes = await fetch(localUrl, controller ? { signal: controller.signal } : {});
+    } finally {
+      clearTimeout(headerTimer);
     }
-    const rawBlob = await localRes.blob();
+    if (!localRes.ok) {
+      throw makeHttpError(`Lecture locale temporaire impossible (${localRes.status})`, localRes.status);
+    }
+    const rawBlob = await readResponseBlobWithStallTimeout(localRes, controller, 15000, 45000);
     if (!rawBlob || rawBlob.size === 0) {
       throw new Error('Fichier audio vide reçu.');
     }
@@ -835,15 +1017,29 @@ async function fetchBlobViaNativeAndroid(
 
 async function fetchRemoteBlobResilient(
   sourceUrl: string,
-  timeoutMs = 60000,
+  headerTimeoutMs = 25000,
   maxAttempts = 3,
-  headers?: Record<string, string>
+  headers?: Record<string, string>,
+  stallTimeoutMs = STREAM_STALL_TIMEOUT_MS,
+  totalTimeoutMs = STREAM_TOTAL_TIMEOUT_MS,
+  externalSignal?: AbortSignal
 ): Promise<Blob> {
+  if (externalSignal?.aborted) {
+    throw new Error('Téléchargement annulé.');
+  }
+
   if (sourceUrl.startsWith('blob:')) {
     try {
-      const res = await fetchWithTimeout(sourceUrl, {}, timeoutMs);
-      if (!res.ok) throw new Error(`Échec lecture locale (${res.status})`);
-      const blob = await res.blob();
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = setTimeout(() => controller?.abort(), headerTimeoutMs);
+      let res: Response;
+      try {
+        res = await fetch(sourceUrl, controller ? { signal: controller.signal } : {});
+      } finally {
+        clearTimeout(timer);
+      }
+      if (!res.ok) throw makeHttpError(`Échec lecture locale (${res.status})`, res.status);
+      const blob = await readResponseBlobWithStallTimeout(res, controller, stallTimeoutMs, totalTimeoutMs);
       if (!blob || blob.size === 0) throw new Error('Fichier local vide.');
       return blob;
     } catch {
@@ -867,26 +1063,56 @@ async function fetchRemoteBlobResilient(
 
   let lastError: unknown = null;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    if (externalSignal?.aborted) {
+      throw new Error('Téléchargement annulé.');
+    }
+
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const onExternalAbort = () => controller?.abort();
+    if (externalSignal && controller) {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+    const headerTimer = setTimeout(() => controller?.abort(), headerTimeoutMs);
+
     try {
-      const response = await fetchWithTimeout(
-        sourceUrl,
-        hasCustomHeaders ? { headers } : {},
-        timeoutMs
-      );
+      const fetchInit: RequestInit = {};
+      if (hasCustomHeaders && headers) fetchInit.headers = headers;
+      if (controller) fetchInit.signal = controller.signal;
+
+      const response = await fetch(sourceUrl, fetchInit);
+      clearTimeout(headerTimer);
+
       if (!response.ok) {
-        throw new Error(`Échec du téléchargement (${response.status})`);
+        throw makeHttpError(`Échec du téléchargement (${response.status})`, response.status);
       }
       const ct = (response.headers.get('content-type') || '').toLowerCase();
       if (ct.includes('text/html')) {
-        throw new Error('Réponse HTML reçue à la place du fichier média.');
+        throw makeHttpError('Réponse HTML reçue à la place du fichier média.', 415);
       }
-      const fetched = await response.blob();
+
+      const fetched = await readResponseBlobWithStallTimeout(
+        response,
+        controller,
+        stallTimeoutMs,
+        totalTimeoutMs
+      );
       if (!fetched || fetched.size === 0) {
         throw new Error('Fichier audio vide reçu.');
       }
       return fetched;
     } catch (err) {
+      clearTimeout(headerTimer);
       lastError = err;
+
+      if (externalSignal?.aborted) {
+        throw new Error('Téléchargement annulé.');
+      }
+
+      const status = getHttpStatusFromError(err);
+      if (status !== null && isPermanentHttpStatus(status)) {
+        throw err;
+      }
+
       const isHttpUrl = /^https?:\/\//i.test(sourceUrl);
       if (isHttpUrl && nativeCap) {
         try {
@@ -895,9 +1121,16 @@ async function fetchRemoteBlobResilient(
           lastError = nativeErr;
         }
       }
+
       if (attempt < maxAttempts - 1) {
-        const delayMs = attempt === 0 ? 800 : 2000;
-        await new Promise((r) => setTimeout(r, delayMs));
+        const baseDelay = attempt === 0 ? 600 : attempt === 1 ? 1500 : 3000;
+        const jitter = Math.floor(Math.random() * 250);
+        await new Promise((r) => setTimeout(r, baseDelay + jitter));
+      }
+    } finally {
+      clearTimeout(headerTimer);
+      if (externalSignal && controller) {
+        externalSignal.removeEventListener('abort', onExternalAbort);
       }
     }
   }
@@ -913,6 +1146,7 @@ export async function cacheTrackForOffline(
   options: CacheOptions & {
     skipObjectUrl?: boolean;
     authHeaders?: Record<string, string>;
+    signal?: AbortSignal;
   } = {
     cacheAudio: true,
     cacheLyrics: true,
@@ -932,10 +1166,11 @@ export async function cacheTrackForOffline(
 
   const targetBitrate = options.enforce320Kbps ? 320 : 320;
   const createObjUrl = !options.skipObjectUrl;
-  let sizeBytes = track.offlineSizeBytes || 0;
-  let objectUrl = '';
 
-  if (options.cacheAudio) {
+  const audioTask = async (): Promise<{ sizeBytes: number; objectUrl: string }> => {
+    if (!options.cacheAudio) {
+      return { sizeBytes: track.offlineSizeBytes || 0, objectUrl: '' };
+    }
     let sourceUrl = track.streamUrl;
     if (track.sourceType === 'library' && track.synthPreset) {
       sourceUrl = getSynthTrackBlobUrl(track.synthPreset, track.duration || 28);
@@ -952,27 +1187,36 @@ export async function cacheTrackForOffline(
       }
     }
     if (!blob) {
-      blob = await fetchRemoteBlobResilient(sourceUrl, 60000, 3, options.authHeaders);
+      blob = await fetchRemoteBlobResilient(
+        sourceUrl,
+        25000,
+        3,
+        options.authHeaders,
+        STREAM_STALL_TIMEOUT_MS,
+        STREAM_TOTAL_TIMEOUT_MS,
+        options.signal
+      );
     }
 
     const formatLabel = (track.format || preferredFormat).toUpperCase();
-    const saved = await saveOfflineBlob(
-      track.id,
-      blob,
-      formatLabel,
-      targetBitrate,
-      createObjUrl
-    );
-    sizeBytes = saved.sizeBytes;
-    objectUrl = saved.objectUrl;
-  }
+    return saveOfflineBlob(track.id, blob, formatLabel, targetBitrate, createObjUrl);
+  };
 
-  let cachedArtworkUrl: string | undefined;
-  let hasSavedArtwork = Boolean(track.hasCachedArtwork);
-  if (options.cacheArtwork && track.artworkUrl && !track.hasCachedArtwork) {
+  const artworkTask = async (): Promise<{
+    cachedArtworkUrl?: string;
+    hasSavedArtwork: boolean;
+  }> => {
+    if (!options.cacheArtwork || !track.artworkUrl || track.hasCachedArtwork) {
+      return { hasSavedArtwork: Boolean(track.hasCachedArtwork) };
+    }
     try {
       let artHeaders: Record<string, string> | undefined;
-      if (options.authHeaders && track.streamUrl && /^https?:\/\//i.test(track.streamUrl) && /^https?:\/\//i.test(track.artworkUrl)) {
+      if (
+        options.authHeaders &&
+        track.streamUrl &&
+        /^https?:\/\//i.test(track.streamUrl) &&
+        /^https?:\/\//i.test(track.artworkUrl)
+      ) {
         try {
           if (new URL(track.artworkUrl).origin === new URL(track.streamUrl).origin) {
             artHeaders = options.authHeaders;
@@ -981,19 +1225,27 @@ export async function cacheTrackForOffline(
           // Ignore URL parse
         }
       }
-      const artBlob = await fetchRemoteBlobResilient(track.artworkUrl, 15000, 1, artHeaders);
+      const artBlob = await fetchRemoteBlobResilient(
+        track.artworkUrl,
+        8000,
+        1,
+        artHeaders,
+        8000,
+        12000,
+        options.signal
+      );
       if (artBlob && artBlob.size > 0) {
         const savedUrl = await saveOfflineArtwork(track.id, artBlob, createObjUrl);
-        if (savedUrl) cachedArtworkUrl = savedUrl;
-        hasSavedArtwork = true;
+        return { cachedArtworkUrl: savedUrl || undefined, hasSavedArtwork: true };
       }
     } catch {
       // Artwork caching is best-effort
     }
-  }
+    return { hasSavedArtwork: Boolean(track.hasCachedArtwork) };
+  };
 
-  let cachedLyrics: string | undefined;
-  if (options.cacheLyrics && !track.hasCachedLyrics) {
+  const lyricsTask = async (): Promise<string | undefined> => {
+    if (!options.cacheLyrics || track.hasCachedLyrics) return undefined;
     try {
       let text = track.lyrics || (await getOfflineLyrics(track.id));
       if (!text) {
@@ -1001,14 +1253,28 @@ export async function cacheTrackForOffline(
       }
       if (text) {
         await saveOfflineLyrics(track.id, text);
-        cachedLyrics = text;
+        return text;
       }
     } catch {
       // Lyrics caching is best-effort
     }
-  }
+    return undefined;
+  };
 
-  return { sizeBytes, objectUrl, cachedArtworkUrl, hasSavedArtwork, cachedLyrics };
+  // Download audio, artwork, and lyrics in parallel so slow artwork/lyrics never block audio
+  const [audioResult, artworkResult, lyricsResult] = await Promise.all([
+    audioTask(),
+    artworkTask(),
+    lyricsTask(),
+  ]);
+
+  return {
+    sizeBytes: audioResult.sizeBytes,
+    objectUrl: audioResult.objectUrl,
+    cachedArtworkUrl: artworkResult.cachedArtworkUrl,
+    hasSavedArtwork: artworkResult.hasSavedArtwork,
+    cachedLyrics: lyricsResult,
+  };
 }
 
 export async function saveVaultRecord<T extends object>(payload: T): Promise<void> {

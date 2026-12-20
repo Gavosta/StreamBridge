@@ -209,3 +209,16 @@ export interface GitHubOtaState {
   syncedSha: string | null;
   lastSyncedAt: number | null;
 }
+
+export interface OfflineTransferProgress {
+  active: boolean;
+  completed: number;
+  total: number;
+  ok: number;
+  failed: number;
+  retrying: boolean;
+  currentTitle: string;
+  bytesPerSec: number;
+  etaSeconds: number | null;
+  startedAt: number;
+}

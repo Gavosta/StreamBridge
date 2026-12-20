@@ -13,6 +13,7 @@ import {
 import {
   AudioBitrate,
   AudioQualityFormat,
+  OfflineTransferProgress,
   Playlist,
   ServerConnection,
   ServerProviderId,
@@ -37,6 +38,8 @@ interface ServersViewProps {
   onResyncServer: (serverId: string) => Promise<{ ok: boolean; needsReconnect?: boolean }>;
   onRemoveServer: (serverId: string, mode?: ServerRemoveMode) => void;
   onBatchDownloadOffline: (trackIds: string[]) => void;
+  onCancelBatchDownload?: () => void;
+  offlineTransferProgress?: OfflineTransferProgress;
   onDownloadServerOffline: (serverId: string) => void;
   onClearOfflineCache: () => void;
 }
@@ -56,6 +59,8 @@ export const ServersView = memo(function ServersView({
   onResyncServer,
   onRemoveServer,
   onBatchDownloadOffline,
+  onCancelBatchDownload,
+  offlineTransferProgress,
   onDownloadServerOffline,
   onClearOfflineCache,
 }: ServersViewProps) {
@@ -215,6 +220,79 @@ export const ServersView = memo(function ServersView({
             </span>
           </div>
 
+          {offlineTransferProgress?.active && (
+            <div className="rounded-xl bg-white/[0.04] border border-amber-500/25 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Loader2 className="w-3.5 h-3.5 text-amber-400 animate-spin shrink-0" />
+                  <span className="font-semibold text-white truncate">
+                    {offlineTransferProgress.retrying
+                      ? 'Reprise automatique des échecs...'
+                      : offlineTransferProgress.currentTitle || 'Téléchargement en cours...'}
+                  </span>
+                </div>
+                <span className="font-mono-tabular text-amber-300 shrink-0">
+                  {offlineTransferProgress.completed}/{offlineTransferProgress.total} (
+                  {offlineTransferProgress.total > 0
+                    ? Math.min(
+                        100,
+                        Math.round(
+                          (offlineTransferProgress.completed / offlineTransferProgress.total) * 100
+                        )
+                      )
+                    : 0}
+                  %)
+                </span>
+              </div>
+              <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+                <div
+                  className="h-full bg-amber-400 transition-all duration-300"
+                  style={{
+                    width: `${
+                      offlineTransferProgress.total > 0
+                        ? Math.min(
+                            100,
+                            Math.round(
+                              (offlineTransferProgress.completed / offlineTransferProgress.total) *
+                                100
+                            )
+                          )
+                        : 0
+                    }%`,
+                  }}
+                />
+              </div>
+              <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-400">
+                <span className="font-mono-tabular truncate">
+                  {offlineTransferProgress.bytesPerSec > 0
+                    ? `${formatFileSize(offlineTransferProgress.bytesPerSec)}/s`
+                    : 'Calcul...'}
+                  {offlineTransferProgress.etaSeconds !== null
+                    ? ` · ~${
+                        offlineTransferProgress.etaSeconds >= 60
+                          ? `${Math.floor(offlineTransferProgress.etaSeconds / 60)} min ${
+                              offlineTransferProgress.etaSeconds % 60
+                            } s`
+                          : `${offlineTransferProgress.etaSeconds} s`
+                      }`
+                    : ''}
+                  {offlineTransferProgress.failed > 0
+                    ? ` · ${offlineTransferProgress.failed} échec(s)`
+                    : ''}
+                </span>
+                {onCancelBatchDownload && (
+                  <button
+                    type="button"
+                    onClick={onCancelBatchDownload}
+                    className="text-red-400 hover:text-red-300 font-semibold shrink-0"
+                  >
+                    Arrêter
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/6">
             {uncachedTrackIds.length > 0 ? (
               <button
@@ -222,7 +300,11 @@ export const ServersView = memo(function ServersView({
                 className="text-xs font-medium text-amber-400 hover:text-amber-300 flex items-center gap-1.5"
               >
                 <Download className="w-3.5 h-3.5" />
-                <span>Tout mettre hors ligne ({uncachedTrackIds.length})</span>
+                <span>
+                  {offlineTransferProgress?.active
+                    ? `Transfert en cours (${uncachedTrackIds.length} restants)`
+                    : `Tout mettre hors ligne (${uncachedTrackIds.length})`}
+                </span>
               </button>
             ) : hasCacheableTracks ? (
               <span className="text-xs font-medium text-emerald-400 flex items-center gap-1.5">
