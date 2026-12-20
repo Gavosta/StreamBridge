@@ -206,7 +206,7 @@ const DEFAULT_HOME_SETTINGS: HomeDisplaySettings = {
   showRecentlyPlayed: true,
   showRecentlyAdded: true,
   showDiscoverArtists: true,
-  showServers: true,
+  showServers: false,
   showLibrary: true,
 };
 
@@ -557,10 +557,23 @@ export function useStreamBridge() {
   const [cacheOptions, setCacheOptions] = useState<CacheOptions>(() =>
     loadJson(STORAGE_KEYS.cacheOptions, DEFAULT_CACHE_OPTIONS)
   );
-  const [homeSettings, setHomeSettings] = useState<HomeDisplaySettings>(() => ({
-    ...DEFAULT_HOME_SETTINGS,
-    ...loadJson<Partial<HomeDisplaySettings>>(STORAGE_KEYS.homeSettings, {}),
-  }));
+  const [homeSettings, setHomeSettings] = useState<HomeDisplaySettings>(() => {
+    const saved = loadJson<Partial<HomeDisplaySettings>>(STORAGE_KEYS.homeSettings, {});
+    const merged: HomeDisplaySettings = {
+      ...DEFAULT_HOME_SETTINGS,
+      ...saved,
+    };
+    try {
+      const migrateKey = 'streambridge_hide_sources_migrated_v1';
+      if (localStorage.getItem(migrateKey) !== '1') {
+        merged.showServers = false;
+        localStorage.setItem(migrateKey, '1');
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return merged;
+  });
   const [lyricsAutoScroll, setLyricsAutoScroll] = useState<boolean>(() =>
     loadJson(STORAGE_KEYS.lyricsScrollEnabled, true)
   );

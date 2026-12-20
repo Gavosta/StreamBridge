@@ -39,7 +39,7 @@ const RADIO_TAGS = [
   { id: 'country', label: 'Country' },
   { id: 'jazz', label: 'Jazz' },
   { id: 'electronic', label: 'Électro' },
-  { id: 'hiphop', label: 'Hip-Hop' },
+  { id: 'hiphop', label: 'Hip Hop' },
   { id: 'news', label: 'Actualités' },
   { id: 'classical', label: 'Classique' },
   { id: 'ambient', label: 'Ambient' },

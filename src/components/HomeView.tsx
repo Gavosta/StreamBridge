@@ -282,8 +282,13 @@ export const HomeView = memo(function HomeView({
           ? [tr.genre.trim()]
           : [];
       for (const rawGenre of trackGenres) {
-        const cleanGenre = rawGenre.trim();
-        if (!cleanGenre) continue;
+        const trimmed = rawGenre.trim();
+        if (!trimmed) continue;
+        const lower = trimmed.toLowerCase();
+        const cleanGenre =
+          lower === 'hip-hop' || lower === 'hip hop' || lower === 'hiphop'
+            ? 'Hip Hop'
+            : trimmed;
         const key = cleanGenre.toLowerCase();
         if (IGNORED_GENRE_LABELS.has(key)) continue;
 

@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useState } from 'react';
-import { Calendar, Disc3, Play, Search, X } from 'lucide-react';
+import { ArrowLeft, Play, Search, X } from 'lucide-react';
 import { AudioSourceType, NavSection, Playlist, Track } from '../types/audio';
 import { TrackArtwork } from './TrackArtwork';
 import { TrackList } from './TrackList';
@@ -35,6 +35,46 @@ interface BrowseCategory {
   gradient: string;
   filterSource?: AudioSourceType | 'offline' | 'favorites';
   jumpToSection?: NavSection;
+  openGenresFolder?: boolean;
+}
+
+const SERVER_SOURCE_TYPES = new Set<AudioSourceType>([
+  'plex',
+  'kodi',
+  'amazon',
+  'subsonic',
+  'playon',
+]);
+
+const IGNORED_GENRE_LABELS = new Set([
+  'radio live',
+  'radio internet',
+  'radio',
+  'bibliothèque locale',
+  'local',
+  'flux',
+  'flux url',
+  'url',
+  'plex',
+  'kodi',
+  'subsonic',
+  'playon',
+  'amazon music',
+  'm3u playlist',
+  'playlist importée',
+  'pls playlist',
+  'unknown',
+  'genre inconnu',
+  'public radio',
+]);
+
+function normalizeGenreName(raw: string): string {
+  const clean = raw.trim();
+  const lower = clean.toLowerCase();
+  if (lower === 'hip-hop' || lower === 'hip hop' || lower === 'hiphop') {
+    return 'Hip Hop';
+  }
+  return clean;
 }
 
 const BROWSE_CATEGORIES: BrowseCategory[] = [
@@ -86,6 +126,23 @@ const BROWSE_CATEGORIES: BrowseCategory[] = [
     gradient: 'from-[#4F46E5] via-[#6D28D9] to-[#9333EA]',
     filterSource: 'favorites',
   },
+  {
+    id: 'genres',
+    label: 'Genres',
+    gradient: 'from-[#0F766E] via-[#0D9488] to-[#14B8A6]',
+    openGenresFolder: true,
+  },
+];
+
+const GENRE_GRADIENTS = [
+  'from-[#0F766E] via-[#0D9488] to-[#14B8A6]',
+  'from-[#9A3412] via-[#C2410C] to-[#EA580C]',
+  'from-[#4338CA] via-[#4F46E5] to-[#6366F1]',
+  'from-[#9D174D] via-[#BE185D] to-[#DB2777]',
+  'from-[#1D4ED8] via-[#2563EB] to-[#3B82F6]',
+  'from-[#3F6212] via-[#4D7C0F] to-[#65A30D]',
+  'from-[#6B21A8] via-[#7E22CE] to-[#9333EA]',
+  'from-[#92400E] via-[#B45309] to-[#D97706]',
 ];
 
 export const SearchView = memo(function SearchView({
@@ -115,7 +172,7 @@ export const SearchView = memo(function SearchView({
   const [query, setQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<BrowseCategory | null>(null);
   const [selectedGenre, setSelectedGenre] = useState<string>('all');
-  const [selectedYear, setSelectedYear] = useState<string>('all');
+  const [showGenresFolder, setShowGenresFolder] = useState(false);
 
   useEffect(() => {
     if (initialGenre) {
@@ -124,33 +181,44 @@ export const SearchView = memo(function SearchView({
     }
   }, [initialGenre, onConsumeInitialGenre]);
 
-  const availableGenres = useMemo(() => {
-    const set = new Set<string>();
+  const genreStats = useMemo(() => {
+    const map = new Map<string, { name: string; count: number }>();
     for (const t of tracks) {
-      if (Array.isArray(t.genres) && t.genres.length > 0) {
-        for (const g of t.genres) {
-          if (g && g.trim()) set.add(g.trim());
+      if (t.isLive || t.sourceType === 'radio' || t.sourceType === 'url') continue;
+      if (!SERVER_SOURCE_TYPES.has(t.sourceType) && !t.serverId) continue;
+
+      const seenForTrack = new Set<string>();
+      const rawGenres =
+        Array.isArray(t.genres) && t.genres.length > 0
+          ? t.genres
+          : t.genre
+          ? [t.genre]
+          : [];
+      for (const g of rawGenres) {
+        const clean = normalizeGenreName(g || '');
+        if (!clean) continue;
+        const key = clean.toLowerCase();
+        if (IGNORED_GENRE_LABELS.has(key) || /^\d{4}$/.test(clean)) continue;
+        if (seenForTrack.has(key)) continue;
+        seenForTrack.add(key);
+
+        const existing = map.get(key);
+        if (existing) {
+          existing.count += 1;
+        } else {
+          map.set(key, { name: clean, count: 1 });
         }
-      } else if (t.genre && t.genre.trim()) {
-        set.add(t.genre.trim());
       }
     }
-    return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [tracks]);
-
-  const availableYears = useMemo(() => {
-    const set = new Set<number>();
-    for (const t of tracks) {
-      if (t.year && t.year > 1900) set.add(t.year);
-    }
-    return Array.from(set).sort((a, b) => b - a);
+    return Array.from(map.values()).sort(
+      (a, b) => b.count - a.count || a.name.localeCompare(b.name, 'fr')
+    );
   }, [tracks]);
 
   const hasActiveFilter =
     Boolean(query.trim()) ||
     Boolean(selectedCategory) ||
-    selectedGenre !== 'all' ||
-    selectedYear !== 'all';
+    selectedGenre !== 'all';
 
   const matchingTracks = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -171,18 +239,16 @@ export const SearchView = memo(function SearchView({
       }
 
       if (selectedGenre !== 'all') {
-        const target = selectedGenre.toLowerCase();
+        if (t.isLive || t.sourceType === 'radio' || t.sourceType === 'url') return false;
+        if (!SERVER_SOURCE_TYPES.has(t.sourceType) && !t.serverId) return false;
+        const target = normalizeGenreName(selectedGenre).toLowerCase();
         const tGenres =
           Array.isArray(t.genres) && t.genres.length > 0
-            ? t.genres.map((g) => g.toLowerCase())
+            ? t.genres.map((g) => normalizeGenreName(g).toLowerCase())
             : t.genre
-            ? [t.genre.toLowerCase()]
+            ? [normalizeGenreName(t.genre).toLowerCase()]
             : [];
         if (!tGenres.includes(target)) return false;
-      }
-
-      if (selectedYear !== 'all') {
-        if (String(t.year || '') !== selectedYear) return false;
       }
 
       if (!q) return hasActiveFilter;
@@ -203,7 +269,6 @@ export const SearchView = memo(function SearchView({
     query,
     selectedCategory,
     selectedGenre,
-    selectedYear,
     favoriteIds,
     hasActiveFilter,
   ]);
@@ -222,7 +287,7 @@ export const SearchView = memo(function SearchView({
     setQuery('');
     setSelectedCategory(null);
     setSelectedGenre('all');
-    setSelectedYear('all');
+    setShowGenresFolder(false);
   };
 
   return (
@@ -252,57 +317,11 @@ export const SearchView = memo(function SearchView({
             </button>
           )}
         </div>
-
-        {/* Genre & Year Filters */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          <label className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-[#151820] border border-white/10">
-            <Disc3 className="w-4 h-4 text-amber-400 shrink-0" />
-            <span className="text-xs font-medium text-zinc-400 shrink-0">Genre</span>
-            <select
-              value={selectedGenre}
-              onChange={(e) => setSelectedGenre(e.target.value)}
-              aria-label="Filtrer par genre"
-              className="flex-1 bg-transparent text-xs sm:text-sm font-medium text-white focus:outline-none cursor-pointer"
-            >
-              <option value="all" className="bg-[#151820] text-white">
-                Tous les genres ({availableGenres.length})
-              </option>
-              {availableGenres.map((genre) => (
-                <option key={genre} value={genre} className="bg-[#151820] text-white">
-                  {genre}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <label className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-[#151820] border border-white/10">
-            <Calendar className="w-4 h-4 text-amber-400 shrink-0" />
-            <span className="text-xs font-medium text-zinc-400 shrink-0">Année</span>
-            <select
-              value={selectedYear}
-              onChange={(e) => setSelectedYear(e.target.value)}
-              aria-label="Filtrer par année"
-              className="flex-1 bg-transparent text-xs sm:text-sm font-medium text-white focus:outline-none cursor-pointer"
-            >
-              <option value="all" className="bg-[#151820] text-white">
-                Toutes les années ({availableYears.length})
-              </option>
-              {availableYears.map((yr) => (
-                <option key={yr} value={String(yr)} className="bg-[#151820] text-white">
-                  {yr}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
       </div>
 
-      {/* Category Grid */}
-      {!hasActiveFilter ? (
-        <section className="space-y-3">
-          <h2 className="font-display text-base font-bold text-white">
-            Parcourir par source et format
-          </h2>
+      {/* Category Grid / Genres Folder / Results */}
+      {!hasActiveFilter && !showGenresFolder ? (
+        <section>
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5">
             {BROWSE_CATEGORIES.map((cat) => (
               <button
@@ -310,6 +329,8 @@ export const SearchView = memo(function SearchView({
                 onClick={() => {
                   if (cat.jumpToSection) {
                     onSelectSection(cat.jumpToSection);
+                  } else if (cat.openGenresFolder) {
+                    setShowGenresFolder(true);
                   } else {
                     setSelectedCategory(cat);
                   }
@@ -323,15 +344,62 @@ export const SearchView = memo(function SearchView({
             ))}
           </div>
         </section>
+      ) : !hasActiveFilter && showGenresFolder ? (
+        <section className="space-y-4">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setShowGenresFolder(false)}
+              aria-label="Retour"
+              className="w-9 h-9 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 flex items-center justify-center text-zinc-200 transition-colors shrink-0"
+            >
+              <ArrowLeft className="w-4 h-4" />
+            </button>
+            <div>
+              <h2 className="font-display text-lg font-bold text-white">Genres</h2>
+              <p className="text-xs text-zinc-400">
+                Genres issus de vos serveurs ({genreStats.length})
+              </p>
+            </div>
+          </div>
+
+          {genreStats.length === 0 ? (
+            <div className="rounded-2xl border border-white/8 bg-[#12151C] p-8 text-center text-sm text-zinc-400">
+              Aucun genre serveur disponible pour le moment. Synchronisez un serveur (Plex, Kodi, PlayOn, Subsonic ou Amazon Music) pour voir vos genres ici.
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5">
+              {genreStats.map((g, idx) => (
+                <button
+                  key={g.name}
+                  onClick={() => setSelectedGenre(g.name)}
+                  className={`relative h-24 sm:h-28 rounded-xl bg-gradient-to-br ${
+                    GENRE_GRADIENTS[idx % GENRE_GRADIENTS.length]
+                  } p-3.5 text-left overflow-hidden shadow-md active:scale-[0.98] transition-transform flex flex-col justify-between`}
+                >
+                  <span className="font-display text-sm sm:text-base font-bold text-white leading-snug block max-w-[90%] truncate">
+                    {g.name}
+                  </span>
+                  <span className="text-xs font-medium text-white/80 font-mono-tabular">
+                    {g.count} titre{g.count > 1 ? 's' : ''}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
       ) : (
         <div className="space-y-6">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs sm:text-sm text-zinc-300">
               <span className="font-display text-base sm:text-lg font-bold text-white">
-                {selectedCategory ? selectedCategory.label : 'Résultats'}
+                {selectedCategory
+                  ? selectedCategory.label
+                  : selectedGenre !== 'all'
+                  ? selectedGenre
+                  : 'Résultats'}
               </span>
-              {selectedGenre !== 'all' && <span>· {selectedGenre}</span>}
-              {selectedYear !== 'all' && <span>· {selectedYear}</span>}
+              {selectedCategory && selectedGenre !== 'all' && <span>· {selectedGenre}</span>}
               <span className="text-zinc-400 font-mono-tabular">
                 · {matchingTracks.length} titre{matchingTracks.length > 1 ? 's' : ''}
               </span>
