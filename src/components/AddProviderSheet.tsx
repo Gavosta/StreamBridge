@@ -7,6 +7,8 @@ import {
   ChevronRight,
   Copy,
   ExternalLink,
+  Eye,
+  EyeOff,
   Folder,
   FolderOpen,
   Globe,
@@ -262,6 +264,9 @@ export function AddProviderSheet({
   const [subPass, setSubPass] = useState('');
   const [playOnUrl, setPlayOnUrl] = useState('');
   const [playOnToken, setPlayOnToken] = useState('');
+  const [showPlayOnToken, setShowPlayOnToken] = useState(false);
+  const playOnUrlInputRef = useRef<HTMLInputElement | null>(null);
+  const playOnTokenInputRef = useRef<HTMLInputElement | null>(null);
 
   // Amazon Music state
   const [amazonMode, setAmazonMode] = useState<'browser' | 'bridge' | 'm3u'>('browser');
@@ -858,15 +863,27 @@ export function AddProviderSheet({
     }
   };
 
-  const handleSyncPlayOn = async (e: React.FormEvent) => {
+  const sanitizePlayOnInput = (value: string) =>
+    value.replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, '').trim();
+
+  const handleSyncPlayOn = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setErrorMsg('');
-    const normalizedUrl = playOnUrl
-      .trim()
+    const rawUrl = sanitizePlayOnInput(playOnUrlInputRef.current?.value ?? playOnUrl);
+    const rawToken = sanitizePlayOnInput(playOnTokenInputRef.current?.value ?? playOnToken);
+    const withScheme =
+      rawUrl && !/^[a-z][a-z0-9+.-]*:\/\//i.test(rawUrl) ? `https://${rawUrl}` : rawUrl;
+    const normalizedUrl = withScheme
       .replace(/^https:\/\//i, 'https://')
       .replace(/\/api\/integrations\/streambridge(?:\/.*)?$/i, '')
       .replace(/\/+$/, '');
-    const normalizedToken = playOnToken.trim();
+    const normalizedToken = rawToken;
+    setPlayOnUrl(normalizedUrl);
+    setPlayOnToken(normalizedToken);
+    if (!normalizedUrl) {
+      setErrorMsg('Veuillez saisir l’URL HTTPS de votre serveur PlayOn.');
+      return;
+    }
     if (!/^https:\/\//i.test(normalizedUrl)) {
       setErrorMsg('L’URL PlayOn doit commencer par https://.');
       return;
@@ -1114,7 +1131,10 @@ export function AddProviderSheet({
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-4">
+        <div
+          style={{ paddingBottom: 'calc(var(--safe-bottom) + 1.25rem)' }}
+          className="flex-1 overflow-y-auto p-5 space-y-4"
+        >
           {!selected ? (
             /* Symfonium-style Provider List (Matches Photo 3) */
             <div className="space-y-2.5">
@@ -2028,7 +2048,11 @@ export function AddProviderSheet({
               )}
             </div>
           ) : selected === 'playon' ? (
-            <form onSubmit={(event) => void handleSyncPlayOn(event)} className="space-y-4">
+            <form
+              noValidate
+              onSubmit={(event) => void handleSyncPlayOn(event)}
+              className="space-y-4"
+            >
               <div className="rounded-2xl border border-orange-500/25 bg-orange-500/10 p-4 space-y-2">
                 <h3 className="text-sm font-semibold text-white">Connecter votre serveur PlayOn</h3>
                 <p className="text-xs leading-relaxed text-zinc-300">
@@ -2052,32 +2076,52 @@ export function AddProviderSheet({
                   URL HTTPS de PlayOn
                 </label>
                 <input
+                  ref={playOnUrlInputRef}
                   type="url"
-                  required
+                  inputMode="url"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   value={playOnUrl}
                   onChange={(event) => setPlayOnUrl(event.target.value)}
+                  onInput={(event) => setPlayOnUrl((event.target as HTMLInputElement).value)}
                   placeholder="https://playon.exemple.com"
                   className="w-full rounded-xl border border-white/12 bg-black/40 px-3.5 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:border-orange-400 focus:outline-none"
                 />
-                {playOnUrl.trim() && !/^https:\/\//i.test(playOnUrl.trim()) && (
-                  <p className="mt-1.5 text-[11px] text-amber-300">
-                    L’adresse doit commencer par <code className="font-mono">https://</code>.
-                  </p>
-                )}
+                {sanitizePlayOnInput(playOnUrl) &&
+                  /^http:\/\//i.test(sanitizePlayOnInput(playOnUrl)) && (
+                    <p className="mt-1.5 text-[11px] text-amber-300">
+                      L’adresse doit commencer par <code className="font-mono">https://</code>.
+                    </p>
+                  )}
               </div>
               <div>
                 <label className="mb-1 block text-xs font-medium text-zinc-300">
                   Clé privée StreamBridge
                 </label>
-                <input
-                  type="password"
-                  required
-                  autoComplete="new-password"
-                  value={playOnToken}
-                  onChange={(event) => setPlayOnToken(event.target.value)}
-                  placeholder="Collez la clé générée dans PlayOn"
-                  className="w-full rounded-xl border border-white/12 bg-black/40 px-3.5 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:border-orange-400 focus:outline-none"
-                />
+                <div className="relative">
+                  <input
+                    ref={playOnTokenInputRef}
+                    type={showPlayOnToken ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    value={playOnToken}
+                    onChange={(event) => setPlayOnToken(event.target.value)}
+                    onInput={(event) => setPlayOnToken((event.target as HTMLInputElement).value)}
+                    placeholder="Collez la clé générée dans PlayOn"
+                    className="w-full rounded-xl border border-white/12 bg-black/40 pl-3.5 pr-11 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:border-orange-400 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPlayOnToken((prev) => !prev)}
+                    aria-label={showPlayOnToken ? 'Masquer la clé' : 'Afficher la clé'}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-zinc-400 hover:text-white"
+                  >
+                    {showPlayOnToken ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
               </div>
               {!isNativeAndroid() && (
                 <div className="space-y-2">
@@ -2126,8 +2170,8 @@ export function AddProviderSheet({
               )}
               <button
                 type="submit"
-                disabled={busy || !/^https:\/\//i.test(playOnUrl.trim()) || !playOnToken.trim()}
-                className="w-full rounded-xl bg-orange-500 py-3 text-sm font-semibold text-zinc-950 hover:bg-orange-400 disabled:opacity-50"
+                disabled={busy}
+                className="w-full min-h-[48px] rounded-xl bg-orange-500 py-3 text-sm font-semibold text-zinc-950 hover:bg-orange-400 active:scale-[0.99] transition disabled:opacity-50"
               >
                 {busy ? 'Synchronisation…' : 'Connecter et synchroniser PlayOn'}
               </button>

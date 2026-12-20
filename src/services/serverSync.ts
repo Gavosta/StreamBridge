@@ -1493,8 +1493,9 @@ async function syncPlayOnDirect(params: {
   token: string;
   connectionId?: string;
 }): Promise<ServerSyncResult> {
-  const cleanedUrl = params.serverUrl
-    .trim()
+  const stripInvisible = (s: string) =>
+    s.replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, '').trim();
+  const cleanedUrl = stripInvisible(params.serverUrl)
     .replace(/\/api\/integrations\/streambridge(?:\/.*)?$/i, '')
     .replace(/\/+$/, '');
   let parsed: URL;
@@ -1506,7 +1507,7 @@ async function syncPlayOnDirect(params: {
   if (parsed.protocol !== 'https:') {
     throw new Error('La connexion PlayOn doit utiliser HTTPS.');
   }
-  const token = params.token.trim();
+  const token = stripInvisible(params.token);
   if (!token) {
     throw new Error('Clé privée StreamBridge requise.');
   }

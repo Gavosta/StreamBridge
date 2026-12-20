@@ -225,6 +225,7 @@ async function createApp() {
 
   function normalizePlayOnBaseUrl(rawUrl: string): string {
     return rawUrl
+      .replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, '')
       .trim()
       .replace(/\/api\/integrations\/streambridge(?:\/.*)?$/i, '')
       .replace(/\/+$/, '');
@@ -297,7 +298,9 @@ async function createApp() {
   app.post('/api/playon/sync', async (req: Request, res: Response) => {
     try {
       const serverUrl = normalizePlayOnBaseUrl(String(req.body?.serverUrl || ''));
-      const token = String(req.body?.token || '').trim();
+      const token = String(req.body?.token || '')
+        .replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, '')
+        .trim();
       const preferredConnectionId = String(req.body?.connectionId || '').trim();
       if (!serverUrl || !token || token.length > 256) {
         return res.status(400).json({ error: 'Adresse PlayOn HTTPS et clé privée requises.' });
