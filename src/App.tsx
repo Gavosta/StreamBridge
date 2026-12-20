@@ -27,6 +27,7 @@ import {
   getRecentServerTracks,
   RECENT_SERVER_PLAYLIST_ID,
 } from './utils/recentServerTracks';
+import { extractRawRadioUrl, getPlayableRadioUrl } from './services/radioDirectory';
 
 const SearchView = lazy(() =>
   import('./components/SearchView').then((m) => ({ default: m.SearchView }))
@@ -406,9 +407,30 @@ export function App() {
     playerRef.current.addRadioStation(station, true);
   }, []);
 
-  const handleSaveStation = useCallback((station: RadioStation) => {
-    playerRef.current.addRadioStation(station, false);
+  const handleToggleFavoriteStation = useCallback((station: RadioStation) => {
+    const p = playerRef.current;
+    const rawUrl = station.url_resolved.trim();
+    const playableUrl = getPlayableRadioUrl(rawUrl);
+    const existing = p.tracks.find(
+      (t) =>
+        t.sourceType === 'radio' &&
+        (t.streamUrl === playableUrl ||
+          t.streamUrl === rawUrl ||
+          extractRawRadioUrl(t.streamUrl) === rawUrl)
+    );
+    if (existing) {
+      p.toggleFavorite(existing.id);
+      return;
+    }
+    const added = p.addRadioStation(station, false);
+    if (added) {
+      p.toggleFavorite(added.id);
+    }
   }, []);
+
+  const handleBackToSearch = useCallback(() => {
+    handleSelectSection('search');
+  }, [handleSelectSection]);
 
   const isCurrentFavorite = player.currentTrack
     ? favoriteIdSet.has(player.currentTrack.id)
@@ -735,10 +757,13 @@ export function App() {
               <Suspense fallback={<ViewFallback />}>
                 <RadioBrowserView
                   savedTracks={player.tracks}
+                  favoriteIds={player.favoriteIds}
                   currentTrack={player.currentTrack}
                   isPlaying={player.isPlaying}
                   onPlayStation={handlePlayStation}
-                  onSaveStation={handleSaveStation}
+                  onTogglePlayPause={handleTogglePlayPause}
+                  onToggleFavoriteStation={handleToggleFavoriteStation}
+                  onBackToSearch={handleBackToSearch}
                 />
               </Suspense>
             )}

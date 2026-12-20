@@ -2840,6 +2840,98 @@ async function createApp() {
     }
   });
 
+  app.get('/api/radio/stream', async (req: Request, res: Response) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    if (!rawUrl) {
+      return res.status(400).json({ error: 'Paramètre url manquant.' });
+    }
+
+    const ac = new AbortController();
+    const onClose = () => ac.abort();
+    req.on('close', onClose);
+
+    try {
+      let currentUrl = (await assertSafeExternalUrl(rawUrl)).toString();
+      let upstream: globalThis.Response | null = null;
+
+      for (let hop = 0; hop < 4; hop += 1) {
+        const resp = await fetch(currentUrl, {
+          redirect: 'manual',
+          signal: ac.signal,
+          headers: {
+            'User-Agent': 'StreamBridge/1.2',
+            Accept: '*/*',
+            'Icy-MetaData': '0',
+          },
+        });
+
+        if (resp.status >= 300 && resp.status < 400) {
+          const loc = resp.headers.get('location');
+          if (!loc) {
+            return res.status(502).json({ error: 'Redirection radio invalide.' });
+          }
+          const next = new URL(loc, currentUrl).toString();
+          currentUrl = (await assertSafeExternalUrl(next)).toString();
+          continue;
+        }
+
+        upstream = resp;
+        break;
+      }
+
+      if (!upstream) {
+        return res.status(502).json({ error: 'Trop de redirections pour ce flux radio.' });
+      }
+
+      if (!upstream.ok) {
+        return res.status(upstream.status).end();
+      }
+
+      const contentType = (upstream.headers.get('content-type') || '').toLowerCase();
+      const allowedType =
+        !contentType ||
+        contentType.startsWith('audio/') ||
+        contentType.includes('mpegurl') ||
+        contentType.includes('ogg') ||
+        contentType.includes('octet-stream') ||
+        contentType.startsWith('video/mp4') ||
+        contentType.startsWith('video/mpeg') ||
+        contentType.includes('aac') ||
+        contentType.includes('pls');
+
+      if (!allowedType) {
+        return res.status(415).json({ error: 'Ce lien ne correspond pas à un flux audio.' });
+      }
+
+      res.status(200);
+      res.setHeader('Content-Type', upstream.headers.get('content-type') || 'audio/mpeg');
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+
+      if (!upstream.body) {
+        return res.end();
+      }
+
+      const nodeStream = Readable.fromWeb(
+        upstream.body as unknown as import('node:stream/web').ReadableStream
+      );
+      nodeStream.on('error', () => {
+        if (!res.headersSent) res.status(502).end();
+        else res.end();
+      });
+      nodeStream.pipe(res);
+    } catch (err) {
+      if (ac.signal.aborted) return;
+      if (!res.headersSent) {
+        const msg =
+          err instanceof Error ? err.message : 'Impossible de lire ce flux radio.';
+        res.status(502).json({ error: msg });
+      }
+    } finally {
+      req.off('close', onClose);
+    }
+  });
+
   // ---------------------------------------------------------------------------
   // VITE DEV MIDDLEWARE OR PRODUCTION STATIC SERVING
   // ---------------------------------------------------------------------------

@@ -146,10 +146,20 @@ export interface RadioStation {
   name: string;
   url_resolved: string;
   country: string;
+  countrycode?: string;
+  state?: string;
+  language?: string;
   tags: string;
   codec: string;
   bitrate: number;
+  votes?: number;
   favicon?: string;
+}
+
+export interface RadioCountry {
+  name: string;
+  iso_3166_1: string;
+  stationcount: number;
 }
 
 export interface ToastMessage {

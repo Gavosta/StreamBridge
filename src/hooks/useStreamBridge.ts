@@ -126,6 +126,7 @@ import {
   ToastMessage,
   Track,
 } from '../types/audio';
+import { extractRawRadioUrl, getPlayableRadioUrl } from '../services/radioDirectory';
 import { extractAudioTags } from '../utils/audioTags';
 import { extractFilenameMeta } from '../utils/formatters';
 
@@ -218,10 +219,18 @@ const LEGACY_DEFAULT_TRACK_IDS = new Set([
   'radio-somafm-drone',
   'radio-radioparadise-mellow',
   'radio-nightride-chillsynth',
+  'radio-dir-somafm-groovesalad',
+  'radio-dir-somafm-defcon',
+  'radio-dir-somafm-lush',
+  'radio-dir-somafm-deepspace',
+  'radio-dir-radioparadise-main',
+  'radio-dir-fip-paris',
+  'radio-dir-kexp',
+  'radio-dir-nightride-fm',
 ]);
 
 const LEGACY_DEFAULT_PLAYLIST_IDS = new Set(['pl-late-night', 'pl-studio-mix']);
-const PURGE_FLAG_KEY = 'streambridge_defaults_purged_v1';
+const PURGE_FLAG_KEY = 'streambridge_defaults_purged_v2';
 
 function purgeLegacyDefaultsOnce(): void {
   try {
@@ -3964,8 +3973,14 @@ export function useStreamBridge() {
 
   const addRadioStation = useCallback(
     (station: RadioStation, autoPlay = false) => {
+      const rawUrl = station.url_resolved.trim();
+      const playableUrl = getPlayableRadioUrl(rawUrl);
       const existing = tracks.find(
-        (t) => t.sourceType === 'radio' && t.streamUrl === station.url_resolved
+        (t) =>
+          t.sourceType === 'radio' &&
+          (t.streamUrl === playableUrl ||
+            t.streamUrl === rawUrl ||
+            extractRawRadioUrl(t.streamUrl) === rawUrl)
       );
       if (existing) {
         if (autoPlay) playTrackInternal(existing);
@@ -3977,27 +3992,31 @@ export function useStreamBridge() {
         id: `radio-${station.stationuuid}`,
         title: station.name,
         artist: station.country || 'Radio Internet',
-        album: station.tags ? station.tags.split(',').slice(0, 2).join(' / ') : 'Radio Live',
+        album: station.tags ? station.tags.split(',').slice(0, 2).join(' / ') : 'Radio Internet',
         duration: 0,
         sourceType: 'radio',
-        streamUrl: station.url_resolved,
+        streamUrl: playableUrl,
         artworkUrl:
           station.favicon && station.favicon.startsWith('https://')
             ? station.favicon
             : undefined,
         format: station.codec || 'MP3',
-        bitrate: station.bitrate ? `${station.bitrate} kbps` : '320 kbps',
-        genre: station.tags ? station.tags.split(',')[0]?.trim() : 'Radio Live',
+        bitrate: station.bitrate ? `${station.bitrate} kbps` : '128 kbps',
+        genre: station.tags ? station.tags.split(',')[0]?.trim() : 'Radio Internet',
         year: new Date().getFullYear(),
         isLive: true,
         addedAt: Date.now(),
       };
 
-      setTracks((prev) => [newTrack, ...prev]);
+      setTracks((prev) =>
+        prev.some((t) => t.id === newTrack.id || t.streamUrl === playableUrl)
+          ? prev
+          : [newTrack, ...prev]
+      );
       if (autoPlay) {
         playTrackInternal(newTrack);
       } else {
-        pushToast(`"${station.name}" enregistré dans Radio Live.`, 'success');
+        pushToast(`"${station.name}" ajouté à vos radios.`, 'success');
       }
       return newTrack;
     },

@@ -76,7 +76,7 @@ const BROWSE_CATEGORIES: BrowseCategory[] = [
   },
   {
     id: 'radio',
-    label: 'Radio Live',
+    label: 'Radio Internet',
     gradient: 'from-[#D9388C] via-[#DC6E6D] to-[#E7AD67]',
     jumpToSection: 'radio',
   },

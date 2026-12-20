@@ -133,7 +133,7 @@ const TrackRow = memo(function TrackRow({
   return (
     <div
       ref={rowRef}
-      className={`group grid grid-cols-[1fr_auto] sm:grid-cols-[40px_minmax(0,2.2fr)_minmax(0,1.2fr)_72px_136px] items-center gap-3 sm:gap-4 px-3 sm:px-4 transition-colors ${
+      className={`group grid grid-cols-[1fr_auto] sm:grid-cols-[40px_minmax(0,2.2fr)_minmax(0,1.2fr)_72px_116px] items-center gap-3 sm:gap-4 px-3 sm:px-4 transition-colors ${
         fixedHeight
           ? 'h-[61px] border-b border-white/5 box-border'
           : 'py-2.5'
@@ -257,36 +257,8 @@ const TrackRow = memo(function TrackRow({
           >
             {track.title}
           </div>
-          <div className="text-xs text-zinc-400 truncate flex items-center gap-1.5">
-            <span className="truncate">{track.artist}</span>
-            {track.genre && (
-              <>
-                <span aria-hidden="true" className="hidden md:inline">
-                  ·
-                </span>
-                <span className="truncate text-zinc-500 hidden md:inline">
-                  {track.genre}
-                </span>
-              </>
-            )}
-            {track.year && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="font-mono-tabular text-zinc-500 shrink-0">
-                  {track.year}
-                </span>
-              </>
-            )}
-            {track.isOffline && (
-              <>
-                <span aria-hidden="true" className="sm:hidden">
-                  ·
-                </span>
-                <span className="text-emerald-400 whitespace-nowrap sm:hidden">
-                  Hors ligne
-                </span>
-              </>
-            )}
+          <div className="text-xs text-zinc-400 truncate">
+            {track.artist}
           </div>
         </div>
       </div>
@@ -379,17 +351,6 @@ const TrackRow = memo(function TrackRow({
           </button>
         )}
 
-        <button
-          onClick={() => onToggleFavorite(track.id)}
-          aria-label={isFav ? 'Retirer des favoris' : 'Ajouter aux favoris'}
-          className={`min-w-[36px] min-h-[36px] rounded-lg flex items-center justify-center transition-colors ${
-            isFav
-              ? 'text-amber-400 hover:bg-amber-500/10'
-              : 'text-zinc-500 hover:text-zinc-200 hover:bg-white/6'
-          }`}
-        >
-          <Heart className={`w-4 h-4 ${isFav ? 'fill-amber-400' : ''}`} />
-        </button>
 
         <button
           onClick={() => onAddToQueue(track.id, false)}
@@ -419,6 +380,18 @@ const TrackRow = memo(function TrackRow({
                 menuAbove ? 'bottom-10' : 'top-10'
               } z-30 w-60 rounded-xl bg-[#181C24] border border-white/12 shadow-xl py-1.5 text-sm`}
             >
+              <button
+                onClick={() => {
+                  onToggleFavorite(track.id);
+                  onSetOpenMenuId(null);
+                }}
+                className={`w-full px-3.5 py-2 text-left hover:bg-white/6 flex items-center gap-2.5 transition-colors ${
+                  isFav ? 'text-amber-400' : 'text-zinc-200'
+                }`}
+              >
+                <Heart className={`w-4 h-4 shrink-0 ${isFav ? 'fill-amber-400' : ''}`} />
+                <span>{isFav ? 'Retirer des favoris' : 'Ajouter aux favoris'}</span>
+              </button>
               <button
                 onClick={() => {
                   onAddToQueue(track.id, true);
@@ -866,7 +839,7 @@ export const TrackList = memo(function TrackList({
           : 'border border-white/8 bg-[#11141A] rounded-2xl overflow-visible'
       }
     >
-      <div className="hidden sm:grid shrink-0 grid-cols-[40px_minmax(0,2.2fr)_minmax(0,1.2fr)_72px_136px] gap-4 px-4 py-3 border-b border-white/6 text-xs font-medium text-zinc-500">
+      <div className="hidden sm:grid shrink-0 grid-cols-[40px_minmax(0,2.2fr)_minmax(0,1.2fr)_72px_116px] gap-4 px-4 py-3 border-b border-white/6 text-xs font-medium text-zinc-500">
         <span className="text-center">{selectionMode ? 'Choix' : '#'}</span>
         <span>Titre & Artiste</span>
         <span>Source · Qualité</span>
