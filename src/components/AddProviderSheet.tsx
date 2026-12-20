@@ -861,7 +861,11 @@ export function AddProviderSheet({
   const handleSyncPlayOn = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
-    const normalizedUrl = playOnUrl.trim().replace(/^https:\/\//i, 'https://');
+    const normalizedUrl = playOnUrl
+      .trim()
+      .replace(/^https:\/\//i, 'https://')
+      .replace(/\/api\/integrations\/streambridge(?:\/.*)?$/i, '')
+      .replace(/\/+$/, '');
     const normalizedToken = playOnToken.trim();
     if (!/^https:\/\//i.test(normalizedUrl)) {
       setErrorMsg('L’URL PlayOn doit commencer par https://.');
@@ -2055,6 +2059,11 @@ export function AddProviderSheet({
                   placeholder="https://playon.exemple.com"
                   className="w-full rounded-xl border border-white/12 bg-black/40 px-3.5 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:border-orange-400 focus:outline-none"
                 />
+                {playOnUrl.trim() && !/^https:\/\//i.test(playOnUrl.trim()) && (
+                  <p className="mt-1.5 text-[11px] text-amber-300">
+                    L’adresse doit commencer par <code className="font-mono">https://</code>.
+                  </p>
+                )}
               </div>
               <div>
                 <label className="mb-1 block text-xs font-medium text-zinc-300">
@@ -2071,32 +2080,48 @@ export function AddProviderSheet({
                 />
               </div>
               {!isNativeAndroid() && (
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <span className="text-zinc-400">Mode de connexion :</span>
-                  <div className="flex items-center gap-1 p-1 rounded-lg bg-black/40">
-                    <button
-                      type="button"
-                      onClick={() => setConnectionMode('proxy')}
-                      className={`px-2.5 py-1 rounded-md font-medium ${
-                        connectionMode === 'proxy'
-                          ? 'bg-orange-500 text-zinc-950 font-semibold'
-                          : 'text-zinc-400'
-                      }`}
-                    >
-                      Proxy Cloud
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConnectionMode('browser')}
-                      className={`px-2.5 py-1 rounded-md font-medium ${
-                        connectionMode === 'browser'
-                          ? 'bg-orange-500 text-zinc-950 font-semibold'
-                          : 'text-zinc-400'
-                      }`}
-                    >
-                      Connexion Directe
-                    </button>
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="text-zinc-400">Mode de connexion :</span>
+                    <div className="flex items-center gap-1 p-1 rounded-lg bg-black/40">
+                      <button
+                        type="button"
+                        onClick={() => setConnectionMode('proxy')}
+                        className={`px-2.5 py-1 rounded-md font-medium ${
+                          connectionMode === 'proxy'
+                            ? 'bg-orange-500 text-zinc-950 font-semibold'
+                            : 'text-zinc-400'
+                        }`}
+                      >
+                        Proxy Cloud
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConnectionMode('browser')}
+                        className={`px-2.5 py-1 rounded-md font-medium ${
+                          connectionMode === 'browser'
+                            ? 'bg-orange-500 text-zinc-950 font-semibold'
+                            : 'text-zinc-400'
+                        }`}
+                      >
+                        Connexion Directe
+                      </button>
+                    </div>
                   </div>
+                  {connectionMode === 'proxy' && /\.ts\.net(:\d+)?(\/|$)/i.test(playOnUrl.trim()) && (
+                    <div className="rounded-xl border border-amber-500/25 bg-amber-500/10 p-3 text-xs text-amber-100 flex items-center justify-between gap-3">
+                      <span>
+                        Adresse Tailscale détectée. Sans Tailscale Funnel, passez en Connexion Directe.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setConnectionMode('browser')}
+                        className="shrink-0 rounded-lg bg-amber-500 px-2.5 py-1 font-semibold text-zinc-950 hover:bg-amber-400"
+                      >
+                        Passer en direct
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
               <button

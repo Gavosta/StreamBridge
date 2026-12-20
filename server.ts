@@ -223,9 +223,80 @@ async function createApp() {
     res.json({ ok: true });
   });
 
+  function normalizePlayOnBaseUrl(rawUrl: string): string {
+    return rawUrl
+      .trim()
+      .replace(/\/api\/integrations\/streambridge(?:\/.*)?$/i, '')
+      .replace(/\/+$/, '');
+  }
+
+  function formatPlayOnUpstreamError(error: unknown): { status: number; message: string } {
+    const raw = error instanceof Error ? error.message : String(error || '');
+    const causeObj =
+      error && typeof error === 'object' && 'cause' in error
+        ? (error as { cause?: { code?: string; message?: string } }).cause
+        : undefined;
+    const causeCode = String(causeObj?.code || '');
+    const causeMsg = String(causeObj?.message || '');
+    const combined = `${raw} ${causeCode} ${causeMsg}`.trim();
+
+    if (/abort|UND_ERR_CONNECT_TIMEOUT|ETIMEDOUT/i.test(combined)) {
+      return {
+        status: 504,
+        message:
+          'Délai dépassé : le serveur PlayOn ne répond pas via le tunnel Tailscale depuis le cloud. Vérifiez que « tailscale funnel » est actif (pas seulement « tailscale serve ») et que le PC hôte est allumé.',
+      };
+    }
+    if (/HTTP 401|HTTP 403/i.test(combined)) {
+      return {
+        status: 401,
+        message:
+          'Clé privée StreamBridge refusée par PlayOn (HTTP 401/403). Générez une nouvelle clé dans Administration → StreamBridge.',
+      };
+    }
+    if (/HTTP 404/i.test(combined)) {
+      return {
+        status: 404,
+        message:
+          'Point d’accès StreamBridge introuvable sur PlayOn (HTTP 404). Vérifiez l’URL racine HTTPS du tunnel Tailscale et que l’intégration StreamBridge est activée.',
+      };
+    }
+    if (/HTTP 502|HTTP 503/i.test(combined)) {
+      return {
+        status: 502,
+        message:
+          'Le tunnel Tailscale répond, mais le serveur PlayOn derrière ne répond pas (HTTP 502/503). Vérifiez que PlayOn est lancé et que le port configuré dans Tailscale Funnel correspond au port de PlayOn.',
+      };
+    }
+    if (/CERT_|SELF_SIGNED|UNABLE_TO_VERIFY|ERR_TLS|DEPTH_ZERO/i.test(combined)) {
+      return {
+        status: 502,
+        message: `Certificat HTTPS invalide ou non approuvé pour ce tunnel (${causeCode || 'TLS'}). Vérifiez la configuration HTTPS de Tailscale Funnel.`,
+      };
+    }
+    if (/Unexpected token|JSON/i.test(combined) || /page HTML/i.test(combined)) {
+      return {
+        status: 502,
+        message:
+          'PlayOn a renvoyé une page HTML au lieu de données JSON (vérifiez l’URL racine, une redirection d’authentification ou le proxy).',
+      };
+    }
+    if (/ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|fetch failed/i.test(combined)) {
+      const detail = causeCode ? ` (${causeCode})` : '';
+      return {
+        status: 502,
+        message: `Impossible de joindre le tunnel Tailscale PlayOn depuis le cloud${detail}. Vérifiez que Tailscale Funnel est public (et non limité au tailnet avec Serve), le port éventuel (:443, :8443, :10000) et le statut du serveur.`,
+      };
+    }
+    return {
+      status: 502,
+      message: raw || 'Impossible de synchroniser PlayOn.',
+    };
+  }
+
   app.post('/api/playon/sync', async (req: Request, res: Response) => {
     try {
-      const serverUrl = String(req.body?.serverUrl || '').trim();
+      const serverUrl = normalizePlayOnBaseUrl(String(req.body?.serverUrl || ''));
       const token = String(req.body?.token || '').trim();
       const preferredConnectionId = String(req.body?.connectionId || '').trim();
       if (!serverUrl || !token || token.length > 256) {
@@ -236,11 +307,25 @@ async function createApp() {
       if (validated.protocol !== 'https:') {
         return res.status(400).json({ error: 'La connexion PlayOn doit utiliser HTTPS.' });
       }
-      const baseUrl = validated.toString().replace(/\/$/, '');
+      const baseUrl = normalizePlayOnBaseUrl(validated.toString());
       const headers = { Authorization: `Bearer ${token}`, Accept: 'application/json' };
+      const fetchPlayOnJson = async (endpointUrl: string) => {
+        const response = await fetchWithTimeout(endpointUrl, { headers }, 15000);
+        const text = await response.text().catch(() => '');
+        const trimmed = text.trim();
+        if (!response.ok) {
+          throw new Error(
+            `HTTP ${response.status} ${response.statusText}${trimmed && !trimmed.startsWith('<') ? ` — ${trimmed.slice(0, 140)}` : ''}`
+          );
+        }
+        if (!trimmed || trimmed.startsWith('<')) {
+          throw new Error('PlayOn a renvoyé une page HTML au lieu de données JSON.');
+        }
+        return JSON.parse(trimmed);
+      };
       const [catalogResult, playlistResult] = await Promise.all([
-        fetchJsonWithTimeout(`${baseUrl}/api/integrations/streambridge/catalog`, { headers }),
-        fetchJsonWithTimeout(`${baseUrl}/api/integrations/streambridge/playlists`, { headers }),
+        fetchPlayOnJson(`${baseUrl}/api/integrations/streambridge/catalog`),
+        fetchPlayOnJson(`${baseUrl}/api/integrations/streambridge/playlists`),
       ]);
       const catalogPayload = catalogResult as {
         serverName?: string;
@@ -277,6 +362,17 @@ async function createApp() {
         { provider: 'playon', baseUrl, headers },
         preferredConnectionId
       );
+      const resolvePlayOnArtwork = (raw?: string): string | undefined => {
+        if (!raw || typeof raw !== 'string') return undefined;
+        const trimmed = raw.trim();
+        if (!trimmed) return undefined;
+        if (/^https?:\/\//i.test(trimmed)) return trimmed;
+        if (trimmed.startsWith('/api/integrations/streambridge/')) {
+          return buildStreamProxyUrl(connectionId, trimmed);
+        }
+        if (trimmed.startsWith('/')) return `${baseUrl}${trimmed}`;
+        return `${baseUrl}/${trimmed}`;
+      };
       const catalogIds = new Set(
         catalogPayload.tracks
           .filter((track) => typeof track.id === 'string')
@@ -300,7 +396,7 @@ async function createApp() {
           duration: Number(track.duration) || 0,
           sourceType: 'playon' as const,
           streamUrl: buildStreamProxyUrl(connectionId, track.streamPath),
-          artworkUrl: track.artworkUrl,
+          artworkUrl: resolvePlayOnArtwork(track.artworkUrl),
           format: 'ORIGINAL',
           genre: track.genre || 'Musique',
           year: Number(track.year) || undefined,
@@ -329,7 +425,7 @@ async function createApp() {
           updatedAt: Number(playlist.updatedAt) || Date.now(),
           sourceProvider: 'playon' as const,
           serverId: connectionId,
-          artworkUrl: playlist.artworkUrl,
+          artworkUrl: resolvePlayOnArtwork(playlist.artworkUrl),
         }];
       });
 
@@ -340,8 +436,9 @@ async function createApp() {
         tracks,
       });
     } catch (error) {
-      return res.status(502).json({
-        error: error instanceof Error ? error.message : 'Impossible de synchroniser PlayOn.',
+      const formatted = formatPlayOnUpstreamError(error);
+      return res.status(formatted.status).json({
+        error: formatted.message,
       });
     }
   });

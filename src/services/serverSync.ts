@@ -1493,9 +1493,13 @@ async function syncPlayOnDirect(params: {
   token: string;
   connectionId?: string;
 }): Promise<ServerSyncResult> {
+  const cleanedUrl = params.serverUrl
+    .trim()
+    .replace(/\/api\/integrations\/streambridge(?:\/.*)?$/i, '')
+    .replace(/\/+$/, '');
   let parsed: URL;
   try {
-    parsed = new URL(params.serverUrl.trim());
+    parsed = new URL(cleanedUrl);
   } catch {
     throw new Error('URL PlayOn invalide.');
   }
@@ -1507,7 +1511,10 @@ async function syncPlayOnDirect(params: {
     throw new Error('Clé privée StreamBridge requise.');
   }
 
-  const baseUrl = parsed.toString().replace(/\/$/, '');
+  const baseUrl = parsed
+    .toString()
+    .replace(/\/api\/integrations\/streambridge(?:\/.*)?$/i, '')
+    .replace(/\/+$/, '');
   const headers = {
     Authorization: `Bearer ${token}`,
     Accept: 'application/json',
