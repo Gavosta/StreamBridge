@@ -227,16 +227,7 @@ function extractPlayOnTrackTimestamp(track: Record<string, unknown>): number | u
     track.uploaded_at,
     track.importedAt,
     track.imported_at,
-    track.updatedAt,
-    track.updated_at,
-    track.modifiedAt,
-    track.modified_at,
-    track.lastModified,
-    track.fileModifiedAt,
-    track.fileMtime,
-    track.mtime,
     track.added,
-    track.timestamp,
   ];
   for (const raw of candidates) {
     const parsed = parseServerTimestampMs(raw);
@@ -412,14 +403,21 @@ async function createApp() {
         if (trimmed.startsWith('/')) return `${baseUrl}${trimmed}`;
         return `${baseUrl}/${trimmed}`;
       };
+      const normalizeTrackId = (raw: unknown): string =>
+        typeof raw === 'string'
+          ? raw.trim()
+          : typeof raw === 'number' && Number.isFinite(raw)
+          ? String(raw)
+          : '';
       const catalogIds = new Set(
         catalogPayload.tracks
-          .filter((track) => typeof track.id === 'string')
-          .map((track) => track.id as string)
+          .map((track) => normalizeTrackId(track.id))
+          .filter((id) => id.length > 0)
       );
       const tracks = catalogPayload.tracks.flatMap((track) => {
+        const trackId = normalizeTrackId(track.id);
         if (
-          typeof track.id !== 'string' ||
+          !trackId ||
           typeof track.title !== 'string' ||
           typeof track.streamPath !== 'string' ||
           !track.streamPath.startsWith('/api/integrations/streambridge/stream/')
@@ -428,7 +426,7 @@ async function createApp() {
         }
         const serverAddedAt = extractPlayOnTrackTimestamp(track as Record<string, unknown>);
         return [{
-          id: `playon-${track.id}`,
+          id: `playon-${trackId}`,
           title: track.title,
           artist: track.artist || 'Artiste inconnu',
           album: track.album || '',
@@ -442,24 +440,26 @@ async function createApp() {
           addedAt: serverAddedAt ?? Date.now(),
           addedAtFromServer: serverAddedAt !== undefined,
           serverName: catalogPayload.serverName || validated.hostname,
-          externalId: track.id,
+          externalId: trackId,
         }];
       });
       const playlists = playlistPayload.playlists.flatMap((playlist) => {
+        const playlistId = normalizeTrackId(playlist.id);
         if (
-          typeof playlist.id !== 'string' ||
+          !playlistId ||
           typeof playlist.name !== 'string' ||
           !Array.isArray(playlist.trackIds)
         ) {
           return [];
         }
         return [{
-          id: `pl-playon-${playlist.id}`,
+          id: `pl-playon-${playlistId}`,
           name: playlist.name,
           description: playlist.description || '',
-          trackIds: playlist.trackIds.map((id) =>
-            catalogIds.has(id) ? `playon-${id}` : id
-          ),
+          trackIds: playlist.trackIds.map((rawId) => {
+            const id = normalizeTrackId(rawId);
+            return catalogIds.has(id) ? `playon-${id}` : id;
+          }),
           createdAt: Number(playlist.createdAt) || Date.now(),
           updatedAt: Number(playlist.updatedAt) || Date.now(),
           sourceProvider: 'playon' as const,

@@ -88,6 +88,7 @@ export function App() {
   const [windowDragActive, setWindowDragActive] = useState(false);
   const [libraryAlphabetSort, setLibraryAlphabetSort] = useState<'title' | 'artist'>('title');
   const [playingPlaylistId, setPlayingPlaylistId] = useState<string | null>(null);
+  const [recentSyncFeedback, setRecentSyncFeedback] = useState<string | null>(null);
 
   const mainScrollRef = useRef<HTMLElement | null>(null);
   const relinkInputRef = useRef<HTMLInputElement | null>(null);
@@ -163,7 +164,7 @@ export function App() {
       return player.offlineTracks;
     }
     if (selectedPlaylistId === RECENT_SERVER_PLAYLIST_ID) {
-      return getRecentServerTracks(player.tracks);
+      return getRecentServerTracks(player.tracks, 250);
     }
     if (!activePlaylist || !Array.isArray(activePlaylist.trackIds)) return [];
     return activePlaylist.trackIds
@@ -847,9 +848,25 @@ export function App() {
                       player.servers.length > 0 && (
                         <button
                           onClick={() => {
+                            setRecentSyncFeedback(null);
                             void Promise.all(
                               player.servers.map((srv) => player.resyncServer(srv.id))
-                            );
+                            ).then((results) => {
+                              const lines = results.map((res, idx) => {
+                                const name = res.serverName || player.servers[idx]?.name || 'Serveur';
+                                if (!res.ok) {
+                                  return `${name} : ${res.error || 'échec de synchronisation'}`;
+                                }
+                                const added = res.addedCount ?? 0;
+                                const total = res.totalCount ?? 0;
+                                return added > 0
+                                  ? `${name} : +${added} nouveau(x) (${total} titres)`
+                                  : `${name} : à jour (${total} titres)`;
+                              });
+                              if (lines.length > 0) {
+                                setRecentSyncFeedback(lines.join(' · '));
+                              }
+                            });
                           }}
                           disabled={Object.values(player.syncingServerIds).some(Boolean)}
                           className="px-3.5 py-2 rounded-xl bg-white/8 hover:bg-white/14 disabled:opacity-60 text-xs font-semibold text-white flex items-center gap-1.5 transition-colors whitespace-nowrap"
@@ -924,6 +941,20 @@ export function App() {
                     )}
                   </div>
                 </div>
+
+                {selectedPlaylistId === RECENT_SERVER_PLAYLIST_ID && recentSyncFeedback && (
+                  <div className="rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-2 text-xs text-zinc-300 flex items-center justify-between gap-3">
+                    <span className="truncate">{recentSyncFeedback}</span>
+                    <button
+                      type="button"
+                      onClick={() => setRecentSyncFeedback(null)}
+                      aria-label="Fermer le message"
+                      className="text-zinc-500 hover:text-zinc-200 shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
 
                 <TrackList
                   tracks={playlistTracks}

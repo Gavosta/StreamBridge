@@ -3386,12 +3386,24 @@ export function useStreamBridge() {
                   hasCachedLyrics: old.hasCachedLyrics,
                   lyrics: old.lyrics || tr.lyrics,
                 }
-              : hasExistingServerTracks && replaceExisting && !tr.addedAtFromServer
-              ? {
-                  ...tr,
-                  addedAt: syncNow,
-                  addedAtFromServer: true,
-                }
+              : hasExistingServerTracks && replaceExisting
+              ? tr.sourceType === 'playon'
+                ? {
+                    ...tr,
+                    addedAt:
+                      tr.addedAtFromServer &&
+                      tr.addedAt >= Math.max(0, (connection.lastSyncedAt || 0) - 60_000)
+                        ? tr.addedAt
+                        : syncNow,
+                    addedAtFromServer: true,
+                  }
+                : !tr.addedAtFromServer
+                ? {
+                    ...tr,
+                    addedAt: syncNow,
+                    addedAtFromServer: true,
+                  }
+                : tr
               : tr
           );
         }
@@ -3469,7 +3481,16 @@ export function useStreamBridge() {
   );
 
   const resyncServer = useCallback(
-    async (serverId: string): Promise<{ ok: boolean; needsReconnect?: boolean }> => {
+    async (
+      serverId: string
+    ): Promise<{
+      ok: boolean;
+      needsReconnect?: boolean;
+      serverName?: string;
+      addedCount?: number;
+      totalCount?: number;
+      error?: string;
+    }> => {
       const srv = stateRef.current.servers.find((s) => s.id === serverId);
       if (!srv) {
         pushToast('Serveur introuvable.', 'error');
@@ -3568,8 +3589,15 @@ export function useStreamBridge() {
           `${srv.name} : ${normalizedTracks.length} média(s) synchronisé(s)${summary}.`,
           'success'
         );
-        return { ok: true };
+        return {
+          ok: true,
+          serverName: srv.name,
+          addedCount: addedTracks.length,
+          totalCount: normalizedTracks.length,
+        };
       } catch (err) {
+        const message =
+          err instanceof Error ? err.message : `Échec mise à jour ${srv.name}.`;
         setServers((prev) =>
           prev.map((s) => (s.id === serverId ? { ...s, status: 'error' } : s))
         );
@@ -3579,7 +3607,7 @@ export function useStreamBridge() {
             : `Échec mise à jour ${srv.name}.`,
           'error'
         );
-        return { ok: false };
+        return { ok: false, serverName: srv.name, error: message };
       } finally {
         setSyncingServerIds((prev) => {
           const next = { ...prev };

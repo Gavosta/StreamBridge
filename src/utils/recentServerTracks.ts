@@ -18,22 +18,20 @@ export function isServerAudioTrack(track: Track): boolean {
 export function getRecentServerTracks(tracks: Track[], limit = 100): Track[] {
   const serverTracks = tracks.filter(isServerAudioTrack);
 
-  // Track which servers provide explicit server timestamps, and detect tracks
-  // synced in a later batch than a dateless server's initial bulk import.
-  const serverHasExplicitDate = new Set<string>();
-  const serverMinTs = new Map<string, number>();
-  const serverMaxTs = new Map<string, number>();
+  // Compute min/max timestamps across undated tracks per server so that
+  // tracks synced in a newer batch remain visible even if other tracks on the
+  // same server have explicit server timestamps.
+  const undatedMinTs = new Map<string, number>();
+  const undatedMaxTs = new Map<string, number>();
   for (const tr of serverTracks) {
+    if (tr.addedAtFromServer === true && (tr.addedAt || 0) > 0) continue;
     const serverKey = tr.serverId || tr.sourceType;
     const ts = tr.addedAt || 0;
-    if (tr.addedAtFromServer === true && ts > 0) {
-      serverHasExplicitDate.add(serverKey);
-    }
     if (ts > 0) {
-      const prevMin = serverMinTs.get(serverKey);
-      const prevMax = serverMaxTs.get(serverKey);
-      if (prevMin === undefined || ts < prevMin) serverMinTs.set(serverKey, ts);
-      if (prevMax === undefined || ts > prevMax) serverMaxTs.set(serverKey, ts);
+      const prevMin = undatedMinTs.get(serverKey);
+      const prevMax = undatedMaxTs.get(serverKey);
+      if (prevMin === undefined || ts < prevMin) undatedMinTs.set(serverKey, ts);
+      if (prevMax === undefined || ts > prevMax) undatedMaxTs.set(serverKey, ts);
     }
   }
 
@@ -41,9 +39,8 @@ export function getRecentServerTracks(tracks: Track[], limit = 100): Track[] {
   const isEffectivelyDated = (tr: Track): boolean => {
     if (tr.addedAtFromServer === true && (tr.addedAt || 0) > 0) return true;
     const serverKey = tr.serverId || tr.sourceType;
-    if (serverHasExplicitDate.has(serverKey)) return false;
-    const minTs = serverMinTs.get(serverKey);
-    const maxTs = serverMaxTs.get(serverKey);
+    const minTs = undatedMinTs.get(serverKey);
+    const maxTs = undatedMaxTs.get(serverKey);
     const ts = tr.addedAt || 0;
     return (
       minTs !== undefined &&
