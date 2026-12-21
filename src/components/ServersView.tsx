@@ -35,7 +35,14 @@ interface ServersViewProps {
   onChangeQuality: (format: AudioQualityFormat, bitrate: AudioBitrate) => void;
   onOpenAddProvider: (provider?: ServerProviderId) => void;
   onOpenPlaylistTransfer: (tab?: 'push' | 'export' | 'import') => void;
-  onResyncServer: (serverId: string) => Promise<{ ok: boolean; needsReconnect?: boolean }>;
+  onResyncServer: (serverId: string) => Promise<{
+    ok: boolean;
+    needsReconnect?: boolean;
+    serverName?: string;
+    addedCount?: number;
+    totalCount?: number;
+    error?: string;
+  }>;
   onRemoveServer: (serverId: string, mode?: ServerRemoveMode) => void;
   onBatchDownloadOffline: (trackIds: string[]) => void;
   onCancelBatchDownload?: () => void;
@@ -65,6 +72,7 @@ export const ServersView = memo(function ServersView({
   onClearOfflineCache,
 }: ServersViewProps) {
   const [confirmServerId, setConfirmServerId] = useState<string | null>(null);
+  const [syncFeedback, setSyncFeedback] = useState<Record<string, { ok: boolean; text: string }>>({});
 
   const uncachedTrackIds = useMemo(
     () => tracks.filter((t) => !t.isLive && !t.isOffline).map((t) => t.id),
@@ -397,10 +405,25 @@ export const ServersView = memo(function ServersView({
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
                       <button
                         onClick={() => {
+                          setSyncFeedback((prev) => {
+                            const next = { ...prev };
+                            delete next[srv.id];
+                            return next;
+                          });
                           void onResyncServer(srv.id).then((res) => {
                             if (res?.needsReconnect) {
                               onOpenAddProvider(srv.provider);
+                              return;
                             }
+                            const text = res.ok
+                              ? (res.addedCount ?? 0) > 0
+                                ? `+${res.addedCount} nouveau(x) titre(s) ajouté(s) (${res.totalCount ?? 0} au total).`
+                                : `Catalogue à jour (${res.totalCount ?? 0} titre(s) retourné(s)).`
+                              : res.error || 'Échec de synchronisation.';
+                            setSyncFeedback((prev) => ({
+                              ...prev,
+                              [srv.id]: { ok: res.ok, text },
+                            }));
                           });
                         }}
                         disabled={isSyncing}
@@ -448,6 +471,18 @@ export const ServersView = memo(function ServersView({
                       </button>
                     </div>
                   </div>
+
+                  {syncFeedback[srv.id] && (
+                    <div
+                      className={`rounded-xl px-3 py-2 text-xs border ${
+                        syncFeedback[srv.id].ok
+                          ? 'border-emerald-500/25 bg-emerald-500/[0.07] text-emerald-200'
+                          : 'border-red-500/25 bg-red-500/[0.07] text-red-200'
+                      }`}
+                    >
+                      {syncFeedback[srv.id].text}
+                    </div>
+                  )}
 
                   {isConfirming && (
                     <div className="rounded-xl border border-red-500/25 bg-red-500/[0.07] p-3.5 space-y-3">

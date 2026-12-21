@@ -191,17 +191,23 @@ function dedupePlexPlaylists<T extends { ratingKey?: string; title?: string; lea
 }
 
 function parseServerTimestampMs(raw: unknown): number | undefined {
-  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
-    return raw > 1e12 ? raw : raw * 1000;
+  const toMs = (num: number): number | undefined => {
+    if (!Number.isFinite(num) || num <= 0) return undefined;
+    if (num > 1e14) {
+      let scaled = num;
+      while (scaled > 1e14) scaled /= 1000;
+      return scaled;
+    }
+    return num > 1e12 ? num : num * 1000;
+  };
+  if (typeof raw === 'number') {
+    return toMs(raw);
   }
   if (typeof raw === 'string') {
     const trimmed = raw.trim();
     if (!trimmed) return undefined;
     if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
-      const n = Number(trimmed);
-      if (Number.isFinite(n) && n > 0) {
-        return n > 1e12 ? n : n * 1000;
-      }
+      return toMs(Number(trimmed));
     }
     const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(trimmed)
       ? trimmed.replace(' ', 'T')
@@ -227,6 +233,12 @@ function extractPlayOnTrackTimestamp(track: Record<string, unknown>): number | u
     track.uploaded_at,
     track.importedAt,
     track.imported_at,
+    track.insertedAt,
+    track.inserted_at,
+    track.scannedAt,
+    track.scanned_at,
+    track.addedDate,
+    track.added_date,
     track.added,
   ];
   for (const raw of candidates) {

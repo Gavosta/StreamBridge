@@ -17,6 +17,15 @@ export function isServerAudioTrack(track: Track): boolean {
 
 export function getRecentServerTracks(tracks: Track[], limit = 100): Track[] {
   const serverTracks = tracks.filter(isServerAudioTrack);
+  const normalizeAddedAtMs = (raw?: number): number => {
+    if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return 0;
+    if (raw > 1e14) {
+      let scaled = raw;
+      while (scaled > 1e14) scaled /= 1000;
+      return scaled;
+    }
+    return raw > 1e12 ? raw : raw * 1000;
+  };
 
   // Compute min/max timestamps across undated tracks per server so that
   // tracks synced in a newer batch remain visible even if other tracks on the
@@ -24,9 +33,9 @@ export function getRecentServerTracks(tracks: Track[], limit = 100): Track[] {
   const undatedMinTs = new Map<string, number>();
   const undatedMaxTs = new Map<string, number>();
   for (const tr of serverTracks) {
-    if (tr.addedAtFromServer === true && (tr.addedAt || 0) > 0) continue;
+    const ts = normalizeAddedAtMs(tr.addedAt);
+    if (tr.addedAtFromServer === true && ts > 0) continue;
     const serverKey = tr.serverId || tr.sourceType;
-    const ts = tr.addedAt || 0;
     if (ts > 0) {
       const prevMin = undatedMinTs.get(serverKey);
       const prevMax = undatedMaxTs.get(serverKey);
@@ -37,11 +46,11 @@ export function getRecentServerTracks(tracks: Track[], limit = 100): Track[] {
 
   const NEW_BATCH_THRESHOLD_MS = 60_000;
   const isEffectivelyDated = (tr: Track): boolean => {
-    if (tr.addedAtFromServer === true && (tr.addedAt || 0) > 0) return true;
+    const ts = normalizeAddedAtMs(tr.addedAt);
+    if (tr.addedAtFromServer === true && ts > 0) return true;
     const serverKey = tr.serverId || tr.sourceType;
     const minTs = undatedMinTs.get(serverKey);
     const maxTs = undatedMaxTs.get(serverKey);
-    const ts = tr.addedAt || 0;
     return (
       minTs !== undefined &&
       maxTs !== undefined &&
@@ -56,7 +65,7 @@ export function getRecentServerTracks(tracks: Track[], limit = 100): Track[] {
     if (bHasServerDate !== aHasServerDate) {
       return bHasServerDate - aHasServerDate;
     }
-    const diff = (b.addedAt || 0) - (a.addedAt || 0);
+    const diff = normalizeAddedAtMs(b.addedAt) - normalizeAddedAtMs(a.addedAt);
     if (diff !== 0) return diff;
     return (a.title || '').localeCompare(b.title || '');
   });
