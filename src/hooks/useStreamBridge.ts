@@ -3331,6 +3331,8 @@ export function useStreamBridge() {
       }
 
       const changedArtworkIds: string[] = [];
+      const hasExistingServerTracks = oldServerTracks.length > 0;
+      const syncNow = Date.now();
       setTracks((prev) => {
         const existingMap = new Map(prev.map((t) => [t.id, t]));
         if (replaceExisting) {
@@ -3366,6 +3368,9 @@ export function useStreamBridge() {
               ? {
                   ...tr,
                   addedAt: tr.addedAtFromServer ? tr.addedAt : old.addedAt || tr.addedAt,
+                  addedAtFromServer: tr.addedAtFromServer
+                    ? true
+                    : Boolean(old.addedAtFromServer),
                   genre: nextGenre,
                   genres: nextGenres,
                   isOffline: old.isOffline,
@@ -3380,6 +3385,12 @@ export function useStreamBridge() {
                     : tr.artworkUrl || old.artworkUrl,
                   hasCachedLyrics: old.hasCachedLyrics,
                   lyrics: old.lyrics || tr.lyrics,
+                }
+              : hasExistingServerTracks && replaceExisting && !tr.addedAtFromServer
+              ? {
+                  ...tr,
+                  addedAt: syncNow,
+                  addedAtFromServer: true,
                 }
               : tr
           );

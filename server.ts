@@ -197,7 +197,7 @@ function parseServerTimestampMs(raw: unknown): number | undefined {
   if (typeof raw === 'string') {
     const trimmed = raw.trim();
     if (!trimmed) return undefined;
-    if (/^\d+$/.test(trimmed)) {
+    if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
       const n = Number(trimmed);
       if (Number.isFinite(n) && n > 0) {
         return n > 1e12 ? n : n * 1000;
@@ -210,6 +210,37 @@ function parseServerTimestampMs(raw: unknown): number | undefined {
     if (Number.isFinite(parsed) && parsed > 0) {
       return parsed;
     }
+  }
+  return undefined;
+}
+
+function extractPlayOnTrackTimestamp(track: Record<string, unknown>): number | undefined {
+  const candidates = [
+    track.addedAt,
+    track.added_at,
+    track.dateAdded,
+    track.dateadded,
+    track.date_added,
+    track.createdAt,
+    track.created_at,
+    track.uploadedAt,
+    track.uploaded_at,
+    track.importedAt,
+    track.imported_at,
+    track.updatedAt,
+    track.updated_at,
+    track.modifiedAt,
+    track.modified_at,
+    track.lastModified,
+    track.fileModifiedAt,
+    track.fileMtime,
+    track.mtime,
+    track.added,
+    track.timestamp,
+  ];
+  for (const raw of candidates) {
+    const parsed = parseServerTimestampMs(raw);
+    if (parsed !== undefined) return parsed;
   }
   return undefined;
 }
@@ -312,8 +343,13 @@ async function createApp() {
       }
       const baseUrl = normalizePlayOnBaseUrl(validated.toString());
       const headers = { Authorization: `Bearer ${token}`, Accept: 'application/json' };
+      const fetchHeaders = { ...headers, 'Cache-Control': 'no-cache', Pragma: 'no-cache' };
       const fetchPlayOnJson = async (endpointUrl: string) => {
-        const response = await fetchWithTimeout(endpointUrl, { headers }, 15000);
+        const response = await fetchWithTimeout(
+          endpointUrl,
+          { headers: fetchHeaders, cache: 'no-store' },
+          15000
+        );
         const text = await response.text().catch(() => '');
         const trimmed = text.trim();
         if (!response.ok) {
@@ -390,7 +426,7 @@ async function createApp() {
         ) {
           return [];
         }
-        const serverAddedAt = parseServerTimestampMs(track.addedAt ?? track.createdAt);
+        const serverAddedAt = extractPlayOnTrackTimestamp(track as Record<string, unknown>);
         return [{
           id: `playon-${track.id}`,
           title: track.title,
