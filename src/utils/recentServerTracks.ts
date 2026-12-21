@@ -2,7 +2,7 @@ import { Track } from '../types/audio';
 
 export const RECENT_SERVER_PLAYLIST_ID = 'recent-server';
 
-const SERVER_SOURCE_TYPES = new Set<Track['sourceType']>([
+const RECENT_SOURCE_TYPES = new Set<Track['sourceType']>([
   'plex',
   'kodi',
   'amazon',
@@ -10,37 +10,38 @@ const SERVER_SOURCE_TYPES = new Set<Track['sourceType']>([
   'playon',
 ]);
 
+export function normalizeAddedAtMs(raw?: number): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return 0;
+  if (raw > 1e14) {
+    let scaled = raw;
+    while (scaled > 1e14) scaled /= 1000;
+    return scaled;
+  }
+  return raw > 1e12 ? raw : raw * 1000;
+}
+
 export function isServerAudioTrack(track: Track): boolean {
   if (!track || track.isLive) return false;
-  return Boolean(track.serverId) || SERVER_SOURCE_TYPES.has(track.sourceType);
+  return Boolean(track.serverId) || RECENT_SOURCE_TYPES.has(track.sourceType);
 }
 
 export function getRecentServerTracks(tracks: Track[], limit = 100): Track[] {
-  const serverTracks = tracks.filter(isServerAudioTrack);
-  const normalizeAddedAtMs = (raw?: number): number => {
-    if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return 0;
-    if (raw > 1e14) {
-      let scaled = raw;
-      while (scaled > 1e14) scaled /= 1000;
-      return scaled;
-    }
-    return raw > 1e12 ? raw : raw * 1000;
-  };
+  const recentCandidates = tracks.filter(isServerAudioTrack);
 
   // Compute min/max timestamps across undated tracks per server so that
   // tracks synced in a newer batch remain visible even if other tracks on the
   // same server have explicit server timestamps.
   const undatedMinTs = new Map<string, number>();
   const undatedMaxTs = new Map<string, number>();
-  for (const tr of serverTracks) {
+  for (const tr of recentCandidates) {
     const ts = normalizeAddedAtMs(tr.addedAt);
     if (tr.addedAtFromServer === true && ts > 0) continue;
-    const serverKey = tr.serverId || tr.sourceType;
+    const sourceKey = tr.serverId || tr.sourceType;
     if (ts > 0) {
-      const prevMin = undatedMinTs.get(serverKey);
-      const prevMax = undatedMaxTs.get(serverKey);
-      if (prevMin === undefined || ts < prevMin) undatedMinTs.set(serverKey, ts);
-      if (prevMax === undefined || ts > prevMax) undatedMaxTs.set(serverKey, ts);
+      const prevMin = undatedMinTs.get(sourceKey);
+      const prevMax = undatedMaxTs.get(sourceKey);
+      if (prevMin === undefined || ts < prevMin) undatedMinTs.set(sourceKey, ts);
+      if (prevMax === undefined || ts > prevMax) undatedMaxTs.set(sourceKey, ts);
     }
   }
 
@@ -48,9 +49,9 @@ export function getRecentServerTracks(tracks: Track[], limit = 100): Track[] {
   const isEffectivelyDated = (tr: Track): boolean => {
     const ts = normalizeAddedAtMs(tr.addedAt);
     if (tr.addedAtFromServer === true && ts > 0) return true;
-    const serverKey = tr.serverId || tr.sourceType;
-    const minTs = undatedMinTs.get(serverKey);
-    const maxTs = undatedMaxTs.get(serverKey);
+    const sourceKey = tr.serverId || tr.sourceType;
+    const minTs = undatedMinTs.get(sourceKey);
+    const maxTs = undatedMaxTs.get(sourceKey);
     return (
       minTs !== undefined &&
       maxTs !== undefined &&
@@ -59,17 +60,20 @@ export function getRecentServerTracks(tracks: Track[], limit = 100): Track[] {
     );
   };
 
-  serverTracks.sort((a, b) => {
-    const aHasServerDate = isEffectivelyDated(a) ? 1 : 0;
-    const bHasServerDate = isEffectivelyDated(b) ? 1 : 0;
-    if (bHasServerDate !== aHasServerDate) {
-      return bHasServerDate - aHasServerDate;
+  recentCandidates.sort((a, b) => {
+    const aHasDate = isEffectivelyDated(a) ? 1 : 0;
+    const bHasDate = isEffectivelyDated(b) ? 1 : 0;
+    if (bHasDate !== aHasDate) {
+      return bHasDate - aHasDate;
     }
     const diff = normalizeAddedAtMs(b.addedAt) - normalizeAddedAtMs(a.addedAt);
     if (diff !== 0) return diff;
+    const aPlayOn = a.sourceType === 'playon' ? 1 : 0;
+    const bPlayOn = b.sourceType === 'playon' ? 1 : 0;
+    if (bPlayOn !== aPlayOn) return bPlayOn - aPlayOn;
     return (a.title || '').localeCompare(b.title || '');
   });
-  return limit > 0 ? serverTracks.slice(0, limit) : serverTracks;
+  return limit > 0 ? recentCandidates.slice(0, limit) : recentCandidates;
 }
 
 const GENERIC_ALBUM_LABELS = new Set([
@@ -90,6 +94,7 @@ export interface RecentServerAlbumGroup {
   key: string;
   title: string;
   subtitle: string;
+  latestAddedAt: number;
   coverTrack: Track;
   playTrack: Track;
   tracks: Track[];
@@ -111,10 +116,14 @@ export function getRecentServerAlbumGroups(
     const key = hasRealAlbum
       ? `${tr.serverId || tr.sourceType}::${normAlbum}::${rawArtist.toLowerCase()}`
       : `track::${tr.id}`;
+    const trackTs = normalizeAddedAtMs(tr.addedAt);
 
     const existing = groupByKey.get(key);
     if (existing) {
       existing.tracks.push(tr);
+      if (trackTs > existing.latestAddedAt) {
+        existing.latestAddedAt = trackTs;
+      }
       if (
         !existing.coverTrack.artworkUrl &&
         !existing.coverTrack.hasCachedArtwork &&
@@ -142,6 +151,7 @@ export function getRecentServerAlbumGroups(
         hasRealAlbum && normAlbum !== (tr.title || '').trim().toLowerCase()
           ? `${rawArtist} · ${rawAlbum}`
           : rawArtist,
+      latestAddedAt: trackTs,
       coverTrack: tr,
       playTrack: tr,
       tracks: [tr],
@@ -152,3 +162,4 @@ export function getRecentServerAlbumGroups(
 
   return groups;
 }
+

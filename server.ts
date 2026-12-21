@@ -222,11 +222,42 @@ function parseServerTimestampMs(raw: unknown): number | undefined {
 
 function extractPlayOnTrackTimestamp(track: Record<string, unknown>): number | undefined {
   const candidates = [
+    track.folderAddedAt,
+    track.folder_added_at,
+    track.sourceAddedAt,
+    track.source_added_at,
     track.addedAt,
     track.added_at,
     track.dateAdded,
     track.dateadded,
     track.date_added,
+    track.addedDate,
+    track.added_date,
+    track.added,
+    track.fileModifiedAt,
+    track.file_modified_at,
+    track.fileMtime,
+    track.file_mtime,
+    track.mtimeMs,
+    track.mtime_ms,
+    track.mtime,
+    track.birthtimeMs,
+    track.birthtime_ms,
+    track.birthtime,
+    track.fileCreatedAt,
+    track.file_created_at,
+    track.ctimeMs,
+    track.ctime_ms,
+    track.ctime,
+    track.lastModifiedAt,
+    track.last_modified_at,
+    track.lastModified,
+    track.last_modified,
+    track.modifiedAt,
+    track.modified_at,
+    track.modifiedDate,
+    track.modified_date,
+    track.modified,
     track.createdAt,
     track.created_at,
     track.uploadedAt,
@@ -237,15 +268,76 @@ function extractPlayOnTrackTimestamp(track: Record<string, unknown>): number | u
     track.inserted_at,
     track.scannedAt,
     track.scanned_at,
-    track.addedDate,
-    track.added_date,
-    track.added,
+    track.updatedAt,
+    track.updated_at,
   ];
   for (const raw of candidates) {
     const parsed = parseServerTimestampMs(raw);
     if (parsed !== undefined) return parsed;
   }
   return undefined;
+}
+
+function extractPlayOnArtworkField(item: Record<string, unknown>): string | undefined {
+  const candidates = [
+    item.artworkUrl,
+    item.artwork_url,
+    item.artworkPath,
+    item.artwork_path,
+    item.artwork,
+    item.coverUrl,
+    item.cover_url,
+    item.coverPath,
+    item.cover_path,
+    item.cover,
+    item.thumbnailUrl,
+    item.thumbnail_url,
+    item.thumbnail,
+    item.thumbUrl,
+    item.thumb_url,
+    item.thumb,
+    item.imageUrl,
+    item.image_url,
+    item.image,
+  ];
+  for (const raw of candidates) {
+    if (typeof raw === 'string' && raw.trim()) {
+      return raw.trim();
+    }
+  }
+  return undefined;
+}
+
+function isAllowedPlayOnProxyPath(pathname: string): boolean {
+  if (!pathname.startsWith('/') || pathname.includes('..')) return false;
+  if (/^\/api\/integrations\/streambridge\/stream\/[a-zA-Z0-9_-]{1,160}$/.test(pathname)) {
+    return true;
+  }
+  if (
+    /^\/api\/integrations\/streambridge\/(?:artwork|cover|covers|thumb|thumbs|thumbnail|thumbnails|image|images|art)(?:\/|$)/i.test(
+      pathname
+    )
+  ) {
+    return true;
+  }
+  if (
+    /^\/api\/(?:artwork|cover|covers|thumb|thumbs|thumbnail|thumbnails|image|images)(?:\/|$)/i.test(
+      pathname
+    )
+  ) {
+    return true;
+  }
+  if (
+    /^\/api\/(?:tracks|playlists|albums|artists)\/[^/]+\/(?:artwork|cover|thumb|thumbnail|image)(?:\/|$)/i.test(
+      pathname
+    )
+  ) {
+    return true;
+  }
+  if (/\.(?:jpe?g|png|webp|gif|avif)$/i.test(pathname)) {
+    return true;
+  }
+  return false;
 }
 
 async function createApp() {
@@ -404,16 +496,27 @@ async function createApp() {
         { provider: 'playon', baseUrl, headers },
         preferredConnectionId
       );
+      const baseOrigin = validated.origin;
       const resolvePlayOnArtwork = (raw?: string): string | undefined => {
         if (!raw || typeof raw !== 'string') return undefined;
         const trimmed = raw.trim();
         if (!trimmed) return undefined;
-        if (/^https?:\/\//i.test(trimmed)) return trimmed;
-        if (trimmed.startsWith('/api/integrations/streambridge/')) {
-          return buildStreamProxyUrl(connectionId, trimmed);
+        if (/^https?:\/\//i.test(trimmed)) {
+          try {
+            const parsedArt = new URL(trimmed);
+            if (parsedArt.origin === baseOrigin && isAllowedPlayOnProxyPath(parsedArt.pathname)) {
+              return buildStreamProxyUrl(connectionId, `${parsedArt.pathname}${parsedArt.search}`);
+            }
+          } catch {
+            return undefined;
+          }
+          return trimmed;
         }
-        if (trimmed.startsWith('/')) return `${baseUrl}${trimmed}`;
-        return `${baseUrl}/${trimmed}`;
+        const rel = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+        if (isAllowedPlayOnProxyPath(rel.split('?')[0])) {
+          return buildStreamProxyUrl(connectionId, rel);
+        }
+        return `${baseUrl}${rel}`;
       };
       const normalizeTrackId = (raw: unknown): string =>
         typeof raw === 'string'
@@ -436,7 +539,9 @@ async function createApp() {
         ) {
           return [];
         }
-        const serverAddedAt = extractPlayOnTrackTimestamp(track as Record<string, unknown>);
+        const trackRec = track as Record<string, unknown>;
+        const serverAddedAt = extractPlayOnTrackTimestamp(trackRec);
+        const rawArt = extractPlayOnArtworkField(trackRec);
         return [{
           id: `playon-${trackId}`,
           title: track.title,
@@ -445,7 +550,7 @@ async function createApp() {
           duration: Number(track.duration) || 0,
           sourceType: 'playon' as const,
           streamUrl: buildStreamProxyUrl(connectionId, track.streamPath),
-          artworkUrl: resolvePlayOnArtwork(track.artworkUrl),
+          artworkUrl: resolvePlayOnArtwork(rawArt),
           format: 'ORIGINAL',
           genre: track.genre || 'Musique',
           year: Number(track.year) || undefined,
@@ -476,7 +581,9 @@ async function createApp() {
           updatedAt: Number(playlist.updatedAt) || Date.now(),
           sourceProvider: 'playon' as const,
           serverId: connectionId,
-          artworkUrl: resolvePlayOnArtwork(playlist.artworkUrl),
+          artworkUrl: resolvePlayOnArtwork(
+            extractPlayOnArtworkField(playlist as Record<string, unknown>)
+          ),
         }];
       });
 
@@ -2842,13 +2949,8 @@ async function createApp() {
       if (target.origin !== baseOrigin) {
         return res.status(400).json({ error: 'Origine média non autorisée.' });
       }
-      if (
-        conn.provider === 'playon' &&
-        !/^\/api\/integrations\/streambridge\/stream\/[a-zA-Z0-9_-]{1,160}$/.test(
-          target.pathname
-        )
-      ) {
-        return res.status(403).json({ error: 'Le pont PlayOn ne peut streamer que les morceaux autorisés.' });
+      if (conn.provider === 'playon' && !isAllowedPlayOnProxyPath(target.pathname)) {
+        return res.status(403).json({ error: 'Le pont PlayOn ne peut streamer que les morceaux et pochettes autorisés.' });
       }
       if (conn.queryAuth) {
         for (const [k, v] of Object.entries(conn.queryAuth)) {

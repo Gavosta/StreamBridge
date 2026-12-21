@@ -60,11 +60,42 @@ function parseServerTimestampMs(raw: unknown): number | undefined {
 
 function extractPlayOnTrackTimestamp(track: Record<string, unknown>): number | undefined {
   const candidates = [
+    track.folderAddedAt,
+    track.folder_added_at,
+    track.sourceAddedAt,
+    track.source_added_at,
     track.addedAt,
     track.added_at,
     track.dateAdded,
     track.dateadded,
     track.date_added,
+    track.addedDate,
+    track.added_date,
+    track.added,
+    track.fileModifiedAt,
+    track.file_modified_at,
+    track.fileMtime,
+    track.file_mtime,
+    track.mtimeMs,
+    track.mtime_ms,
+    track.mtime,
+    track.birthtimeMs,
+    track.birthtime_ms,
+    track.birthtime,
+    track.fileCreatedAt,
+    track.file_created_at,
+    track.ctimeMs,
+    track.ctime_ms,
+    track.ctime,
+    track.lastModifiedAt,
+    track.last_modified_at,
+    track.lastModified,
+    track.last_modified,
+    track.modifiedAt,
+    track.modified_at,
+    track.modifiedDate,
+    track.modified_date,
+    track.modified,
     track.createdAt,
     track.created_at,
     track.uploadedAt,
@@ -75,13 +106,42 @@ function extractPlayOnTrackTimestamp(track: Record<string, unknown>): number | u
     track.inserted_at,
     track.scannedAt,
     track.scanned_at,
-    track.addedDate,
-    track.added_date,
-    track.added,
+    track.updatedAt,
+    track.updated_at,
   ];
   for (const raw of candidates) {
     const parsed = parseServerTimestampMs(raw);
     if (parsed !== undefined) return parsed;
+  }
+  return undefined;
+}
+
+function extractPlayOnArtworkField(item: Record<string, unknown>): string | undefined {
+  const candidates = [
+    item.artworkUrl,
+    item.artwork_url,
+    item.artworkPath,
+    item.artwork_path,
+    item.artwork,
+    item.coverUrl,
+    item.cover_url,
+    item.coverPath,
+    item.cover_path,
+    item.cover,
+    item.thumbnailUrl,
+    item.thumbnail_url,
+    item.thumbnail,
+    item.thumbUrl,
+    item.thumb_url,
+    item.thumb,
+    item.imageUrl,
+    item.image_url,
+    item.image,
+  ];
+  for (const raw of candidates) {
+    if (typeof raw === 'string' && raw.trim()) {
+      return raw.trim();
+    }
   }
   return undefined;
 }
@@ -1623,7 +1683,9 @@ async function syncPlayOnDirect(params: {
     ) {
       return [];
     }
-    const serverAddedAt = extractPlayOnTrackTimestamp(track as Record<string, unknown>);
+    const trackRec = track as Record<string, unknown>;
+    const serverAddedAt = extractPlayOnTrackTimestamp(trackRec);
+    const rawArt = extractPlayOnArtworkField(trackRec);
     return [
       {
         id: `playon-${trackId}`,
@@ -1633,7 +1695,7 @@ async function syncPlayOnDirect(params: {
         duration: Number(track.duration) || 0,
         sourceType: 'playon' as const,
         streamUrl: `${baseUrl}${track.streamPath}`,
-        artworkUrl: resolveAssetUrl(track.artworkUrl),
+        artworkUrl: resolveAssetUrl(rawArt),
         format: 'ORIGINAL',
         genre: track.genre || 'Musique',
         year: Number(track.year) || undefined,
@@ -1668,7 +1730,9 @@ async function syncPlayOnDirect(params: {
         updatedAt: Number(playlist.updatedAt) || Date.now(),
         sourceProvider: 'playon' as const,
         serverId,
-        artworkUrl: resolveAssetUrl(playlist.artworkUrl),
+        artworkUrl: resolveAssetUrl(
+          extractPlayOnArtworkField(playlist as Record<string, unknown>)
+        ),
       },
     ];
   });

@@ -88,3 +88,32 @@ export function getTimeGreeting(): string {
   if (hour >= 12) return 'Bon après-midi';
   return 'Bonjour';
 }
+
+export function formatAddedDateTime(rawTimestamp?: number): string {
+  if (typeof rawTimestamp !== 'number' || !Number.isFinite(rawTimestamp) || rawTimestamp <= 0) {
+    return '';
+  }
+  let ms = rawTimestamp;
+  if (ms > 1e14) {
+    while (ms > 1e14) ms /= 1000;
+  } else if (ms <= 1e12) {
+    ms *= 1000;
+  }
+  const date = new Date(ms);
+  if (Number.isNaN(date.getTime())) return '';
+
+  const now = new Date();
+  const sameYear = date.getFullYear() === now.getFullYear();
+  const datePart = date.toLocaleDateString('fr-FR', {
+    day: 'numeric',
+    month: 'short',
+    ...(sameYear ? {} : { year: 'numeric' }),
+  });
+  const timePart = date.toLocaleTimeString('fr-FR', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+  return `${datePart} · ${timePart}`;
+}
+

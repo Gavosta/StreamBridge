@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { AudioSourceType, Playlist, Track } from '../types/audio';
 import {
+  formatAddedDateTime,
   formatDuration,
   formatFileSize,
   formatSourceLabel,
@@ -67,6 +68,7 @@ interface TrackListProps {
   onChangeAlphabetSort?: (mode: 'title' | 'artist') => void;
   scrollContainerRef?: RefObject<HTMLElement | null>;
   constrainedScroll?: boolean;
+  showAddedDate?: boolean;
 }
 
 const VIRTUAL_ROW_HEIGHT = 61;
@@ -99,6 +101,7 @@ interface TrackRowProps {
   onDownloadOffline?: (track: Track) => void;
   onRemoveOffline?: (trackId: string) => void;
   onRelinkFiles: () => void;
+  showAddedDate?: boolean;
 }
 
 const TrackRow = memo(function TrackRow({
@@ -129,7 +132,9 @@ const TrackRow = memo(function TrackRow({
   onDownloadOffline,
   onRemoveOffline,
   onRelinkFiles,
+  showAddedDate = false,
 }: TrackRowProps) {
+  const addedLabel = showAddedDate ? formatAddedDateTime(track.addedAt) : '';
   return (
     <div
       ref={rowRef}
@@ -259,6 +264,11 @@ const TrackRow = memo(function TrackRow({
           </div>
           <div className="text-xs text-zinc-400 truncate">
             {track.artist}
+            {addedLabel && (
+              <span className="sm:hidden text-amber-400/90 font-mono-tabular">
+                {' '}· {addedLabel}
+              </span>
+            )}
           </div>
         </div>
       </div>
@@ -276,12 +286,22 @@ const TrackRow = memo(function TrackRow({
         ) : (
           <div className="flex items-center gap-1.5 truncate">
             <span className="truncate">
-              {formatSourceLabel(track.sourceType)}
-              {track.format ? ` · ${track.format}` : ''}
-              {track.bitrate ? ` · ${track.bitrate}` : ''}
-              {track.offlineSizeBytes || track.fileSize
-                ? ` · ${formatFileSize(track.offlineSizeBytes || track.fileSize)}`
-                : ''}
+              {addedLabel ? (
+                <>
+                  <span className="text-amber-300/90 font-mono-tabular">{addedLabel}</span>
+                  {' · '}
+                  {formatSourceLabel(track.sourceType)}
+                </>
+              ) : (
+                <>
+                  {formatSourceLabel(track.sourceType)}
+                  {track.format ? ` · ${track.format}` : ''}
+                  {track.bitrate ? ` · ${track.bitrate}` : ''}
+                  {track.offlineSizeBytes || track.fileSize
+                    ? ` · ${formatFileSize(track.offlineSizeBytes || track.fileSize)}`
+                    : ''}
+                </>
+              )}
             </span>
             {(track.lyrics || track.hasCachedLyrics) && (
               <span
@@ -510,6 +530,7 @@ export const TrackList = memo(function TrackList({
   onChangeAlphabetSort,
   scrollContainerRef,
   constrainedScroll = false,
+  showAddedDate = false,
 }: TrackListProps) {
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [selectionMode, setSelectionMode] = useState(false);
@@ -842,7 +863,7 @@ export const TrackList = memo(function TrackList({
       <div className="hidden sm:grid shrink-0 grid-cols-[40px_minmax(0,2.2fr)_minmax(0,1.2fr)_72px_116px] gap-4 px-4 py-3 border-b border-white/6 text-xs font-medium text-zinc-500">
         <span className="text-center">{selectionMode ? 'Choix' : '#'}</span>
         <span>Titre & Artiste</span>
-        <span>Source · Qualité</span>
+        <span>{showAddedDate ? 'Ajouté le · Source' : 'Source · Qualité'}</span>
         <span className="text-right">Durée</span>
         <span className="text-right">Actions</span>
       </div>
@@ -891,6 +912,7 @@ export const TrackList = memo(function TrackList({
                     onDownloadOffline={onDownloadOffline}
                     onRemoveOffline={onRemoveOffline}
                     onRelinkFiles={onRelinkFiles}
+                    showAddedDate={showAddedDate}
                   />
                 );
               })}
@@ -930,6 +952,7 @@ export const TrackList = memo(function TrackList({
                 onDownloadOffline={onDownloadOffline}
                 onRemoveOffline={onRemoveOffline}
                 onRelinkFiles={onRelinkFiles}
+                showAddedDate={showAddedDate}
               />
             );
           })

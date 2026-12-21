@@ -828,7 +828,7 @@ export function App() {
                         : selectedPlaylistId === 'offline'
                         ? 'Titres hors ligne'
                         : selectedPlaylistId === RECENT_SERVER_PLAYLIST_ID
-                        ? 'Ajouts récents · Serveur'
+                        ? 'Ajouts récents'
                         : activePlaylist?.name ?? 'Playlists'}
                     </h1>
                     <p className="text-sm text-zinc-400 mt-1">
@@ -837,7 +837,7 @@ export function App() {
                         : selectedPlaylistId === 'offline'
                         ? 'Chansons enregistrées localement pour écoute sans connexion.'
                         : selectedPlaylistId === RECENT_SERVER_PLAYLIST_ID
-                        ? 'Pistes audio récemment ajoutées sur vos serveurs connectés.'
+                        ? 'Pistes les plus récentes classées par date et heure d’ajout sur le serveur (PlayOn, Plex, Kodi…).'
                         : activePlaylist?.description ??
                           'Playlists synchronisées et personnalisées.'}
                     </p>
@@ -992,6 +992,7 @@ export function App() {
                   onBatchRemoveOffline={handleBatchRemoveOffline}
                   onRelinkFiles={handleRelinkFiles}
                   onOpenAddSource={handleOpenAddProviderDefault}
+                  showAddedDate={selectedPlaylistId === RECENT_SERVER_PLAYLIST_ID}
                 />
               </div>
             )}

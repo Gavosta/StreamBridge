@@ -1009,10 +1009,16 @@ export function useStreamBridge() {
     const snapshotTracks = stateRef.current.tracks;
     const snapshotRecentIds = recentIdsRef.current;
 
+    const recentPlayOnOrder = getRecentServerTracks(snapshotTracks, 150)
+      .filter((t) => t.sourceType === 'playon' && !t.artworkUrl && !t.hasCachedArtwork);
+    const recentPlayOnRank = new Map(recentPlayOnOrder.map((t, idx) => [t.id, idx]));
+
     const candidates = snapshotTracks.filter((t) => {
       if (t.isLive) return false;
-      if (t.sourceType !== 'local' && t.sourceType !== 'url') return false;
-      if (!isPlaceholderGenre(t.genre)) return false;
+      const isLocalOrUrlNeedingGenre =
+        (t.sourceType === 'local' || t.sourceType === 'url') && isPlaceholderGenre(t.genre);
+      const isRecentPlayOnNeedingArt = recentPlayOnRank.has(t.id);
+      if (!isLocalOrUrlNeedingGenre && !isRecentPlayOnNeedingArt) return false;
       const lastAttempt = attempted[t.id];
       if (lastAttempt && now - lastAttempt < retryMs) return false;
       return Boolean(t.title && t.title.trim());
@@ -1028,6 +1034,9 @@ export function useStreamBridge() {
 
       const recentRank = new Map(snapshotRecentIds.map((id, idx) => [id, idx]));
       const sorted = [...candidates].sort((a, b) => {
+        const pa = recentPlayOnRank.has(a.id) ? recentPlayOnRank.get(a.id)! : 999999;
+        const pb = recentPlayOnRank.has(b.id) ? recentPlayOnRank.get(b.id)! : 999999;
+        if (pa !== pb) return pa - pb;
         const ra = recentRank.has(a.id) ? recentRank.get(a.id)! : 999999;
         const rb = recentRank.has(b.id) ? recentRank.get(b.id)! : 999999;
         return ra - rb;
@@ -1048,7 +1057,8 @@ export function useStreamBridge() {
       const remainingForLookup: Track[] = [];
       for (const tr of sorted) {
         const artKey = (tr.artist || '').trim().toLowerCase();
-        const known = artKey ? artistGenreCache.get(artKey) : undefined;
+        const needsArt = tr.sourceType === 'playon' && !tr.artworkUrl && !tr.hasCachedArtwork;
+        const known = !needsArt && artKey ? artistGenreCache.get(artKey) : undefined;
         if (known) {
           immediateUpdates.set(tr.id, { genre: known });
         } else {
@@ -1065,11 +1075,16 @@ export function useStreamBridge() {
         );
       }
 
-      // Prioritize 1 track per unique artist so Genres populates across the library quickly
+      // Prioritize recent PlayOn tracks missing artwork, then 1 track per unique artist
       const seenArtists = new Set<string>();
+      const playOnArtPass: Track[] = [];
       const primaryPass: Track[] = [];
       const secondaryPass: Track[] = [];
       for (const tr of remainingForLookup) {
+        if (recentPlayOnRank.has(tr.id)) {
+          playOnArtPass.push(tr);
+          continue;
+        }
         const artKey = (tr.artist || '').trim().toLowerCase();
         if (artKey && !seenArtists.has(artKey)) {
           seenArtists.add(artKey);
@@ -1079,10 +1094,10 @@ export function useStreamBridge() {
         }
       }
 
-      const queue = [...primaryPass, ...secondaryPass].slice(0, 50);
+      const queue = [...playOnArtPass, ...primaryPass, ...secondaryPass].slice(0, 60);
       const pendingUpdates = new Map<
         string,
-        { genre: string; year?: number; artworkUrl?: string }
+        { genre?: string; year?: number; artworkUrl?: string }
       >();
 
       const flushUpdates = () => {
@@ -1108,7 +1123,7 @@ export function useStreamBridge() {
             if (!u) return t;
             return {
               ...t,
-              genre: u.genre,
+              genre: u.genre && isPlaceholderGenre(t.genre) ? u.genre : t.genre,
               year: t.year || u.year,
               artworkUrl: t.artworkUrl || u.artworkUrl,
             };
@@ -1120,11 +1135,12 @@ export function useStreamBridge() {
         if (!genreMountedRef.current) break;
         const tr = queue[i];
         const artKey = (tr.artist || '').trim().toLowerCase();
+        const needsArt = tr.sourceType === 'playon' && !tr.artworkUrl && !tr.hasCachedArtwork;
         const cachedArtistGenre = artKey ? artistGenreCache.get(artKey) : undefined;
 
         attempted[tr.id] = Date.now();
 
-        if (cachedArtistGenre) {
+        if (!needsArt && cachedArtistGenre) {
           pendingUpdates.set(tr.id, { genre: cachedArtistGenre });
           if (pendingUpdates.size >= 6) flushUpdates();
           continue;
@@ -1133,13 +1149,16 @@ export function useStreamBridge() {
         try {
           const meta = await lookupOnlineTrackMetadata(tr.title, tr.artist);
           if (!genreMountedRef.current) break;
-          if (meta?.genre && !isPlaceholderGenre(meta.genre)) {
-            const resolvedGenre = meta.genre.trim();
-            if (artKey) artistGenreCache.set(artKey, resolvedGenre);
+          const resolvedGenre =
+            meta?.genre && !isPlaceholderGenre(meta.genre) ? meta.genre.trim() : undefined;
+          if (resolvedGenre && artKey) {
+            artistGenreCache.set(artKey, resolvedGenre);
+          }
+          if (resolvedGenre || meta?.artworkUrl) {
             pendingUpdates.set(tr.id, {
               genre: resolvedGenre,
-              year: meta.year,
-              artworkUrl: meta.artworkUrl,
+              year: meta?.year,
+              artworkUrl: meta?.artworkUrl,
             });
           }
         } catch {
@@ -2489,6 +2508,12 @@ export function useStreamBridge() {
         let resolvedAlbum = tags.album || 'Appareil local';
         let resolvedGenre = tags.genre || 'Fichier local';
         let resolvedYear = tags.year || new Date().getFullYear();
+        const fileModifiedAt =
+          typeof file.lastModified === 'number' &&
+          Number.isFinite(file.lastModified) &&
+          file.lastModified > 0
+            ? file.lastModified
+            : undefined;
         const resolvedBitrate = tags.bitrate || (meta.format === 'WAV' ? '1411 kbps' : '320 kbps');
 
         const existingRelink = tracks.find(
@@ -2597,6 +2622,8 @@ export function useStreamBridge() {
                     hasCachedArtwork: Boolean(cachedArtUrl) || t.hasCachedArtwork,
                     lyrics: tags.lyrics || t.lyrics,
                     hasCachedLyrics: Boolean(tags.lyrics) || t.hasCachedLyrics,
+                    addedAt: fileModifiedAt ?? t.addedAt,
+                    addedAtFromServer: fileModifiedAt !== undefined ? true : t.addedAtFromServer,
                   }
                 : t
             )
@@ -2619,7 +2646,8 @@ export function useStreamBridge() {
             year: resolvedYear,
             lyrics: tags.lyrics,
             hasCachedLyrics: Boolean(tags.lyrics),
-            addedAt: Date.now(),
+            addedAt: fileModifiedAt ?? Date.now(),
+            addedAtFromServer: fileModifiedAt !== undefined,
             isOffline: savedOffline,
             offlineSizeBytes: savedOffline ? offlineSize : undefined,
           };
@@ -3387,17 +3415,7 @@ export function useStreamBridge() {
                   lyrics: old.lyrics || tr.lyrics,
                 }
               : hasExistingServerTracks && replaceExisting
-              ? tr.sourceType === 'playon'
-                ? {
-                    ...tr,
-                    addedAt:
-                      tr.addedAtFromServer &&
-                      tr.addedAt >= Math.max(0, (connection.lastSyncedAt || 0) - 60_000)
-                        ? tr.addedAt
-                        : syncNow,
-                    addedAtFromServer: true,
-                  }
-                : !tr.addedAtFromServer
+              ? !tr.addedAtFromServer || !tr.addedAt || tr.addedAt <= 0
                 ? {
                     ...tr,
                     addedAt: syncNow,

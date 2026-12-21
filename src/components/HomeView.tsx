@@ -23,7 +23,7 @@ import {
   ServerConnection,
   Track,
 } from '../types/audio';
-import { formatSourceLabel } from '../utils/formatters';
+import { formatAddedDateTime, formatSourceLabel } from '../utils/formatters';
 import {
   getRecentServerAlbumGroups,
   getRecentServerTracks,
@@ -700,7 +700,7 @@ export const HomeView = memo(function HomeView({
           <div className="flex items-center justify-between gap-2">
             <h2 className="font-display text-lg font-bold text-white flex items-center gap-2">
               <FolderClock className="w-4 h-4 text-amber-400" />
-              <span>Ajouts récents · Serveur</span>
+              <span>Ajouts récents</span>
             </h2>
             {recentServerTracks.length > 0 && (
               <button
@@ -716,7 +716,7 @@ export const HomeView = memo(function HomeView({
 
           {recentServerTracks.length === 0 ? (
             <div className="rounded-2xl border border-white/8 bg-white/[0.02] px-4 py-5 text-center text-xs text-zinc-400">
-              Synchronisez un serveur pour afficher automatiquement les pistes ajoutées récemment.
+              Synchronisez votre serveur PlayOn (ou autre serveur) pour afficher automatiquement les ajouts récents.
             </div>
           ) : (
             <div className="flex gap-3 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
@@ -760,6 +760,11 @@ export const HomeView = memo(function HomeView({
                     <div className="text-[11px] text-zinc-400 truncate mt-0.5">
                       {group.subtitle}
                     </div>
+                    {group.latestAddedAt > 0 && (
+                      <div className="text-[10px] text-amber-400/90 font-mono-tabular truncate mt-0.5">
+                        {formatAddedDateTime(group.latestAddedAt)}
+                      </div>
+                    )}
                   </button>
                 );
               })}
