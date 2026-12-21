@@ -757,6 +757,26 @@ export async function deleteOfflineArtworksBatch(trackIds: string[]): Promise<vo
   }
 }
 
+export async function deleteOfflineLyricsBatch(trackIds: string[]): Promise<void> {
+  const uniqueIds = Array.from(new Set(trackIds.filter(Boolean)));
+  if (uniqueIds.length === 0) return;
+
+  try {
+    const db = await openDb();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction([LYRICS_STORE], 'readwrite');
+      const lyricsStore = tx.objectStore(LYRICS_STORE);
+      for (const trackId of uniqueIds) {
+        lyricsStore.delete(trackId);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch {
+    // Ignore
+  }
+}
+
 export async function clearAllOfflineTracks(): Promise<void> {
   for (const url of memoryBlobUrlCache.values()) URL.revokeObjectURL(url);
   for (const url of memoryArtworkUrlCache.values()) URL.revokeObjectURL(url);

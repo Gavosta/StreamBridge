@@ -746,6 +746,7 @@ export function App() {
                   onOpenAddProvider={openProviderSheet}
                   onOpenPlaylistTransfer={openTransferModal}
                   onResyncServer={player.resyncServer}
+                  onRefreshServerMetadata={player.refreshServerMetadata}
                   onRemoveServer={player.removeServer}
                   onBatchDownloadOffline={handleBatchDownloadOffline}
                   onCancelBatchDownload={player.cancelBatchDownload}

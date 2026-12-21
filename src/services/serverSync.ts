@@ -1587,6 +1587,7 @@ async function syncPlayOnDirect(params: {
   serverUrl: string;
   token: string;
   connectionId?: string;
+  forceRefresh?: boolean;
 }): Promise<ServerSyncResult> {
   const stripInvisible = (s: string) =>
     s.replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, '').trim();
@@ -1615,6 +1616,14 @@ async function syncPlayOnDirect(params: {
     Authorization: `Bearer ${token}`,
     Accept: 'application/json',
   };
+
+  if (params.forceRefresh) {
+    await directRequestJson(`${baseUrl}/api/integrations/streambridge/rescan`, {
+      method: 'POST',
+      headers,
+      timeoutMs: 3000,
+    }).catch(() => null);
+  }
 
   const [catalogPayload, playlistPayload] = await Promise.all([
     directRequestJson<{
@@ -1751,6 +1760,7 @@ export async function syncPlayOnServer(params: {
   token: string;
   connectionId?: string;
   connectionMode?: 'proxy' | 'browser';
+  forceRefresh?: boolean;
 }): Promise<ServerSyncResult> {
   if (params.connectionMode === 'browser') {
     return await syncPlayOnDirect(params);
@@ -1763,6 +1773,7 @@ export async function syncPlayOnServer(params: {
       serverUrl: params.serverUrl.trim(),
       token: params.token.trim(),
       connectionId: params.connectionId,
+      forceRefresh: Boolean(params.forceRefresh),
     }),
   });
 

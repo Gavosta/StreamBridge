@@ -7,6 +7,7 @@ import {
   Loader2,
   Plus,
   RefreshCw,
+  RotateCcw,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -40,6 +41,20 @@ interface ServersViewProps {
     needsReconnect?: boolean;
     serverName?: string;
     addedCount?: number;
+    updatedCount?: number;
+    artworkClearedCount?: number;
+    modifiedAudioCount?: number;
+    totalCount?: number;
+    error?: string;
+  }>;
+  onRefreshServerMetadata?: (serverId: string) => Promise<{
+    ok: boolean;
+    needsReconnect?: boolean;
+    serverName?: string;
+    addedCount?: number;
+    updatedCount?: number;
+    artworkClearedCount?: number;
+    modifiedAudioCount?: number;
     totalCount?: number;
     error?: string;
   }>;
@@ -64,6 +79,7 @@ export const ServersView = memo(function ServersView({
   onOpenAddProvider,
   onOpenPlaylistTransfer,
   onResyncServer,
+  onRefreshServerMetadata,
   onRemoveServer,
   onBatchDownloadOffline,
   onCancelBatchDownload,
@@ -72,6 +88,7 @@ export const ServersView = memo(function ServersView({
   onClearOfflineCache,
 }: ServersViewProps) {
   const [confirmServerId, setConfirmServerId] = useState<string | null>(null);
+  const [refreshingMetaIds, setRefreshingMetaIds] = useState<Record<string, boolean>>({});
   const [syncFeedback, setSyncFeedback] = useState<Record<string, { ok: boolean; text: string }>>({});
 
   const uncachedTrackIds = useMemo(
@@ -355,6 +372,7 @@ export const ServersView = memo(function ServersView({
               const stats = serverStatsMap[srv.id];
               const isConfirming = confirmServerId === srv.id;
               const isSyncing = Boolean(syncingServerIds[srv.id]);
+              const isRefreshingMeta = Boolean(refreshingMetaIds[srv.id]);
               const liveTracks = stats?.trackCount ?? srv.trackCount;
               const livePlaylists = stats?.playlistCount ?? srv.playlistCount;
               const allCached = Boolean(liveTracks > 0 && stats && stats.cachedAudio >= liveTracks);
@@ -426,16 +444,75 @@ export const ServersView = memo(function ServersView({
                             }));
                           });
                         }}
-                        disabled={isSyncing}
+                        disabled={isSyncing || isRefreshingMeta}
                         className="px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold flex items-center gap-1.5 transition-colors disabled:opacity-60"
                       >
-                        {isSyncing ? (
+                        {isSyncing && !isRefreshingMeta ? (
                           <Loader2 className="w-3.5 h-3.5 animate-spin" />
                         ) : (
                           <RefreshCw className="w-3.5 h-3.5" />
                         )}
-                        <span>{isSyncing ? 'Mise à jour...' : 'Mettre à jour'}</span>
+                        <span>{isSyncing && !isRefreshingMeta ? 'Mise à jour...' : 'Mettre à jour'}</span>
                       </button>
+
+                      {srv.provider === 'playon' && onRefreshServerMetadata && (
+                        <button
+                          onClick={() => {
+                            setSyncFeedback((prev) => {
+                              const next = { ...prev };
+                              delete next[srv.id];
+                              return next;
+                            });
+                            setRefreshingMetaIds((prev) => ({ ...prev, [srv.id]: true }));
+                            void onRefreshServerMetadata(srv.id)
+                              .then((res) => {
+                                if (res?.needsReconnect) {
+                                  onOpenAddProvider(srv.provider);
+                                  return;
+                                }
+                                const parts: string[] = [];
+                                if (res.ok) {
+                                  parts.push(`${res.totalCount ?? 0} titre(s) vérifié(s)`);
+                                  if ((res.updatedCount ?? 0) > 0) {
+                                    parts.push(`${res.updatedCount} modifié(s)`);
+                                  }
+                                  if ((res.artworkClearedCount ?? 0) > 0) {
+                                    parts.push(`${res.artworkClearedCount} pochette(s) rechargée(s)`);
+                                  }
+                                  if ((res.modifiedAudioCount ?? 0) > 0) {
+                                    parts.push(`${res.modifiedAudioCount} audio remis en file`);
+                                  }
+                                }
+                                const text = res.ok
+                                  ? `Métadonnées actualisées : ${parts.join(' · ')}.`
+                                  : res.error || 'Échec de l’actualisation des métadonnées.';
+                                setSyncFeedback((prev) => ({
+                                  ...prev,
+                                  [srv.id]: { ok: res.ok, text },
+                                }));
+                              })
+                              .finally(() => {
+                                setRefreshingMetaIds((prev) => {
+                                  const next = { ...prev };
+                                  delete next[srv.id];
+                                  return next;
+                                });
+                              });
+                          }}
+                          disabled={isSyncing || isRefreshingMeta}
+                          title="Recharger les titres, artistes, albums, genres, paroles, pochettes et fichiers modifiés depuis PlayOn"
+                          className="px-3 py-2 rounded-xl bg-white/8 hover:bg-white/14 border border-white/10 text-zinc-100 text-xs font-semibold flex items-center gap-1.5 transition-colors disabled:opacity-60"
+                        >
+                          {isRefreshingMeta ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
+                          ) : (
+                            <RotateCcw className="w-3.5 h-3.5 text-amber-400" />
+                          )}
+                          <span>
+                            {isRefreshingMeta ? 'Actualisation...' : 'Actualiser métadonnées'}
+                          </span>
+                        </button>
+                      )}
 
                       {liveTracks > 0 && (
                         <button

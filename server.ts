@@ -457,6 +457,14 @@ async function createApp() {
         }
         return JSON.parse(trimmed);
       };
+      const forceRefresh = Boolean(req.body?.forceRefresh);
+      if (forceRefresh) {
+        await fetchWithTimeout(
+          `${baseUrl}/api/integrations/streambridge/rescan`,
+          { method: 'POST', headers: fetchHeaders, cache: 'no-store' },
+          3000
+        ).catch(() => null);
+      }
       const [catalogResult, playlistResult] = await Promise.all([
         fetchPlayOnJson(`${baseUrl}/api/integrations/streambridge/catalog`),
         fetchPlayOnJson(`${baseUrl}/api/integrations/streambridge/playlists`),
@@ -2960,12 +2968,20 @@ async function createApp() {
         }
       }
 
+      const bypassCache = typeof req.query.v === 'string' && req.query.v.length > 0;
       const forwardHeaders: Record<string, string> = { ...conn.headers };
+      if (bypassCache) {
+        forwardHeaders['Cache-Control'] = 'no-cache';
+        forwardHeaders.Pragma = 'no-cache';
+      }
       if (typeof req.headers.range === 'string') {
         forwardHeaders.Range = req.headers.range;
       }
 
-      const upstream = await fetch(target.toString(), { headers: forwardHeaders });
+      const upstream = await fetch(target.toString(), {
+        headers: forwardHeaders,
+        ...(bypassCache ? { cache: 'no-store' as RequestCache } : {}),
+      });
       if (!upstream.ok && upstream.status !== 206) {
         return res.status(upstream.status).end();
       }
@@ -2975,6 +2991,9 @@ async function createApp() {
       for (const h of copyHeaders) {
         const val = upstream.headers.get(h);
         if (val) res.setHeader(h, val);
+      }
+      if (bypassCache) {
+        res.setHeader('Cache-Control', 'no-store');
       }
 
       if (!upstream.body) {

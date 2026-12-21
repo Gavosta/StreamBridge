@@ -14,6 +14,7 @@ import {
   cacheTrackForOffline,
   clearAllOfflineTracks,
   deleteOfflineArtworksBatch,
+  deleteOfflineLyricsBatch,
   deleteOfflineTrack,
   deleteOfflineTracksBatch,
   getAllOfflineSnapshot,
@@ -3268,9 +3269,10 @@ export function useStreamBridge() {
       targetServerId: string,
       connection: ServerConnection,
       syncResult: ServerSyncResult,
-      options?: { replaceExistingMedia?: boolean }
+      options?: { replaceExistingMedia?: boolean; forceMetadataRefresh?: boolean }
     ) => {
       const replaceExisting = options?.replaceExistingMedia !== false;
+      const forceMetadataRefresh = Boolean(options?.forceMetadataRefresh);
       const {
         tracks: allTracks,
         servers: allServers,
@@ -3359,8 +3361,25 @@ export function useStreamBridge() {
       }
 
       const changedArtworkIds: string[] = [];
+      const lyricsToPurgeIds: string[] = [];
+      const modifiedAudioIds: string[] = [];
+      let updatedCount = 0;
       const hasExistingServerTracks = oldServerTracks.length > 0;
       const syncNow = Date.now();
+      const appendCacheBust = (url?: string): string | undefined => {
+        if (!url || !forceMetadataRefresh) return url;
+        if (url.startsWith('/api/proxy/stream?')) {
+          try {
+            const qIndex = url.indexOf('?');
+            const params = new URLSearchParams(url.slice(qIndex + 1));
+            params.set('v', String(syncNow));
+            return `${url.slice(0, qIndex)}?${params.toString()}`;
+          } catch {
+            return url;
+          }
+        }
+        return url;
+      };
       setTracks((prev) => {
         const existingMap = new Map(prev.map((t) => [t.id, t]));
         if (replaceExisting) {
@@ -3370,14 +3389,14 @@ export function useStreamBridge() {
         }
         for (const tr of normalizedTracks) {
           const old = existingMap.get(tr.id);
-          const nextGenres = serverAuthoritativePlex
+          const nextGenres = forceMetadataRefresh || serverAuthoritativePlex
             ? tr.genres
             : tr.genres && tr.genres.length > 0
             ? tr.genres
             : !isPlaceholderGenre(tr.genre)
             ? undefined
             : old?.genres;
-          const nextGenre = serverAuthoritativePlex
+          const nextGenre = forceMetadataRefresh || serverAuthoritativePlex
             ? tr.genre
             : !isPlaceholderGenre(tr.genre)
             ? tr.genre
@@ -3387,9 +3406,53 @@ export function useStreamBridge() {
           const oldArtSig = old ? extractArtworkSignature(old.artworkUrl) : '';
           const newArtSig = extractArtworkSignature(tr.artworkUrl);
           const artworkChanged = Boolean(old && newArtSig && oldArtSig && oldArtSig !== newArtSig);
-          if (artworkChanged) {
+          const shouldPurgeArtwork = Boolean(
+            old && (artworkChanged || (forceMetadataRefresh && old.hasCachedArtwork))
+          );
+          if (shouldPurgeArtwork) {
             changedArtworkIds.push(tr.id);
           }
+          if (forceMetadataRefresh && old?.hasCachedLyrics) {
+            lyricsToPurgeIds.push(tr.id);
+          }
+          const metadataChanged = Boolean(
+            old &&
+              (old.title !== tr.title ||
+                old.artist !== tr.artist ||
+                old.album !== tr.album ||
+                old.genre !== nextGenre ||
+                old.year !== tr.year ||
+                old.duration !== tr.duration ||
+                old.fileSize !== tr.fileSize ||
+                artworkChanged ||
+                (tr.addedAtFromServer && old.addedAt !== tr.addedAt))
+          );
+          const audioFileChanged = Boolean(
+            forceMetadataRefresh &&
+              old?.isOffline &&
+              ((tr.fileSize && old.fileSize && tr.fileSize !== old.fileSize) ||
+                (tr.addedAtFromServer &&
+                  old.addedAt &&
+                  tr.addedAt > old.addedAt + 1000))
+          );
+          if (metadataChanged) {
+            updatedCount++;
+          }
+          if (audioFileChanged) {
+            modifiedAudioIds.push(tr.id);
+          }
+          if (forceMetadataRefresh && genreAttemptedRef.current) {
+            delete genreAttemptedRef.current[tr.id];
+          }
+          const resolvedArtworkUrl = forceMetadataRefresh
+            ? appendCacheBust(tr.artworkUrl) || (old?.artworkUrl?.startsWith('blob:') ? undefined : old?.artworkUrl)
+            : artworkChanged
+            ? tr.artworkUrl
+            : old?.hasCachedArtwork && old.artworkUrl
+            ? old.artworkUrl.startsWith('blob:')
+              ? old.artworkUrl
+              : tr.artworkUrl || old.artworkUrl
+            : tr.artworkUrl || old?.artworkUrl;
           existingMap.set(
             tr.id,
             old
@@ -3401,18 +3464,12 @@ export function useStreamBridge() {
                     : Boolean(old.addedAtFromServer),
                   genre: nextGenre,
                   genres: nextGenres,
-                  isOffline: old.isOffline,
-                  offlineSizeBytes: old.offlineSizeBytes,
-                  hasCachedArtwork: artworkChanged ? false : old.hasCachedArtwork,
-                  artworkUrl: artworkChanged
-                    ? tr.artworkUrl
-                    : old.hasCachedArtwork && old.artworkUrl
-                    ? old.artworkUrl.startsWith('blob:')
-                      ? old.artworkUrl
-                      : tr.artworkUrl || old.artworkUrl
-                    : tr.artworkUrl || old.artworkUrl,
-                  hasCachedLyrics: old.hasCachedLyrics,
-                  lyrics: old.lyrics || tr.lyrics,
+                  isOffline: audioFileChanged ? false : old.isOffline,
+                  offlineSizeBytes: audioFileChanged ? undefined : old.offlineSizeBytes,
+                  hasCachedArtwork: shouldPurgeArtwork ? false : old.hasCachedArtwork,
+                  artworkUrl: resolvedArtworkUrl,
+                  hasCachedLyrics: forceMetadataRefresh ? false : old.hasCachedLyrics,
+                  lyrics: forceMetadataRefresh ? tr.lyrics : old.lyrics || tr.lyrics,
                 }
               : hasExistingServerTracks && replaceExisting
               ? !tr.addedAtFromServer || !tr.addedAt || tr.addedAt <= 0
@@ -3430,6 +3487,19 @@ export function useStreamBridge() {
 
       if (changedArtworkIds.length > 0) {
         void deleteOfflineArtworksBatch(changedArtworkIds);
+      }
+      if (lyricsToPurgeIds.length > 0) {
+        void deleteOfflineLyricsBatch(lyricsToPurgeIds);
+      }
+      if (forceMetadataRefresh && genreAttemptedRef.current) {
+        try {
+          localStorage.setItem(
+            STORAGE_KEYS.genreLookupCache,
+            JSON.stringify(genreAttemptedRef.current)
+          );
+        } catch {
+          // Ignore quota errors
+        }
       }
 
       if (removedTrackIdSet.size > 0) {
@@ -3467,6 +3537,9 @@ export function useStreamBridge() {
         addedTracks,
         removedTrackIds,
         hadCachedTracks,
+        updatedCount,
+        artworkClearedCount: changedArtworkIds.length,
+        modifiedAudioIds,
       };
     },
     []
@@ -3500,15 +3573,20 @@ export function useStreamBridge() {
 
   const resyncServer = useCallback(
     async (
-      serverId: string
+      serverId: string,
+      options?: { forceMetadataRefresh?: boolean }
     ): Promise<{
       ok: boolean;
       needsReconnect?: boolean;
       serverName?: string;
       addedCount?: number;
+      updatedCount?: number;
+      artworkClearedCount?: number;
+      modifiedAudioCount?: number;
       totalCount?: number;
       error?: string;
     }> => {
+      const forceMetadataRefresh = Boolean(options?.forceMetadataRefresh);
       const srv = stateRef.current.servers.find((s) => s.id === serverId);
       if (!srv) {
         pushToast('Serveur introuvable.', 'error');
@@ -3575,6 +3653,7 @@ export function useStreamBridge() {
             token: cfg!.token!,
             connectionId: srv.connectionId || srv.id,
             connectionMode: isNativeCapacitorApp() ? 'browser' : srv.connectionMode,
+            forceRefresh: forceMetadataRefresh,
           });
         } else {
           result = await syncAmazonBridgeServer({
@@ -3585,32 +3664,60 @@ export function useStreamBridge() {
           });
         }
 
-        const { addedTracks, removedTrackIds, hadCachedTracks, normalizedTracks } =
-          reconcileServerSync(srv.id, srv, result, { replaceExistingMedia: true });
+        const {
+          addedTracks,
+          removedTrackIds,
+          hadCachedTracks,
+          normalizedTracks,
+          updatedCount,
+          artworkClearedCount,
+          modifiedAudioIds,
+        } = reconcileServerSync(srv.id, srv, result, {
+          replaceExistingMedia: true,
+          forceMetadataRefresh,
+        });
 
         const autoCacheTargets = addedTracks.filter((tr) => !tr.isLive);
+        const recacheIds = Array.from(
+          new Set([
+            ...(hadCachedTracks ? autoCacheTargets.map((t) => t.id) : []),
+            ...modifiedAudioIds,
+          ])
+        );
         const queuedForCache =
-          hadCachedTracks &&
-          autoCacheTargets.length > 0 &&
+          recacheIds.length > 0 &&
           (cacheOptions.cacheAudio || cacheOptions.cacheLyrics || cacheOptions.cacheArtwork);
         if (queuedForCache) {
-          void batchDownloadOffline(autoCacheTargets.map((t) => t.id));
+          void batchDownloadOffline(recacheIds);
         }
 
-        const diffParts: string[] = [];
-        if (addedTracks.length > 0) diffParts.push(`+${addedTracks.length} ajouté(s)`);
-        if (removedTrackIds.length > 0) diffParts.push(`-${removedTrackIds.length} retiré(s)`);
-        if (queuedForCache) diffParts.push(`${autoCacheTargets.length} en file de cache`);
-        const summary = diffParts.length > 0 ? ` (${diffParts.join(' · ')})` : ' (à jour)';
-
-        pushToast(
-          `${srv.name} : ${normalizedTracks.length} média(s) synchronisé(s)${summary}.`,
-          'success'
-        );
+        if (forceMetadataRefresh) {
+          const parts: string[] = [`${normalizedTracks.length} titre(s) vérifié(s)`];
+          if (updatedCount > 0) parts.push(`${updatedCount} modifié(s)`);
+          if (addedTracks.length > 0) parts.push(`+${addedTracks.length} ajouté(s)`);
+          if (artworkClearedCount > 0) parts.push(`${artworkClearedCount} pochette(s) rechargée(s)`);
+          if (modifiedAudioIds.length > 0) {
+            parts.push(`${modifiedAudioIds.length} fichier(s) audio remis en file`);
+          }
+          pushToast(`${srv.name} — Métadonnées actualisées : ${parts.join(' · ')}.`, 'success');
+        } else {
+          const diffParts: string[] = [];
+          if (addedTracks.length > 0) diffParts.push(`+${addedTracks.length} ajouté(s)`);
+          if (removedTrackIds.length > 0) diffParts.push(`-${removedTrackIds.length} retiré(s)`);
+          if (queuedForCache) diffParts.push(`${recacheIds.length} en file de cache`);
+          const summary = diffParts.length > 0 ? ` (${diffParts.join(' · ')})` : ' (à jour)';
+          pushToast(
+            `${srv.name} : ${normalizedTracks.length} média(s) synchronisé(s)${summary}.`,
+            'success'
+          );
+        }
         return {
           ok: true,
           serverName: srv.name,
           addedCount: addedTracks.length,
+          updatedCount,
+          artworkClearedCount,
+          modifiedAudioCount: modifiedAudioIds.length,
           totalCount: normalizedTracks.length,
         };
       } catch (err) {
@@ -4556,6 +4663,10 @@ export function useStreamBridge() {
     fetchTrackLyrics,
     registerSyncedServer,
     resyncServer,
+    refreshServerMetadata: useCallback(
+      (serverId: string) => resyncServer(serverId, { forceMetadataRefresh: true }),
+      [resyncServer]
+    ),
     removeServer,
     importPlaylistContent,
     importPlaylistFile,
