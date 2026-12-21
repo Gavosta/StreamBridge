@@ -131,12 +131,6 @@ export function getRecentServerAlbumGroups(
       ) {
         existing.coverTrack = tr;
       }
-      if (existing.tracks.length === 2 && hasRealAlbum) {
-        existing.title = rawAlbum;
-      }
-      if (existing.tracks.length >= 2) {
-        existing.subtitle = `${rawArtist} · ${existing.tracks.length} titres`;
-      }
       continue;
     }
 
@@ -147,10 +141,7 @@ export function getRecentServerAlbumGroups(
     const group: RecentServerAlbumGroup = {
       key,
       title: tr.title,
-      subtitle:
-        hasRealAlbum && normAlbum !== (tr.title || '').trim().toLowerCase()
-          ? `${rawArtist} · ${rawAlbum}`
-          : rawArtist,
+      subtitle: rawArtist,
       latestAddedAt: trackTs,
       coverTrack: tr,
       playTrack: tr,

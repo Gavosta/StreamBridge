@@ -992,7 +992,6 @@ export function App() {
                   onBatchRemoveOffline={handleBatchRemoveOffline}
                   onRelinkFiles={handleRelinkFiles}
                   onOpenAddSource={handleOpenAddProviderDefault}
-                  showAddedDate={selectedPlaylistId === RECENT_SERVER_PLAYLIST_ID}
                 />
               </div>
             )}

@@ -23,7 +23,7 @@ import {
   ServerConnection,
   Track,
 } from '../types/audio';
-import { formatAddedDateTime, formatSourceLabel } from '../utils/formatters';
+import { formatSourceLabel } from '../utils/formatters';
 import {
   getRecentServerAlbumGroups,
   getRecentServerTracks,
@@ -760,11 +760,6 @@ export const HomeView = memo(function HomeView({
                     <div className="text-[11px] text-zinc-400 truncate mt-0.5">
                       {group.subtitle}
                     </div>
-                    {group.latestAddedAt > 0 && (
-                      <div className="text-[10px] text-amber-400/90 font-mono-tabular truncate mt-0.5">
-                        {formatAddedDateTime(group.latestAddedAt)}
-                      </div>
-                    )}
                   </button>
                 );
               })}
