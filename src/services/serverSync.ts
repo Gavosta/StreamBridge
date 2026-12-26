@@ -2942,3 +2942,598 @@ export async function fetchPlexTrackGenres(
   }
 }
 
+export interface ServerSearchResult {
+  serverId: string;
+  serverName: string;
+  provider: ServerConnection['provider'];
+  tracks: Track[];
+  error?: string;
+}
+
+const directPlayOnCatalogCache = new Map<
+  string,
+  { fetchedAt: number; serverName: string; tracks: Track[] }
+>();
+const DIRECT_PLAYON_CACHE_TTL_MS = 45_000;
+
+function matchesSearchQuery(queryLower: string, fields: Array<unknown>): boolean {
+  return fields.some((f) =>
+    typeof f === 'string'
+      ? f.toLowerCase().includes(queryLower)
+      : typeof f === 'number'
+      ? String(f).includes(queryLower)
+      : false
+  );
+}
+
+async function searchServerDirect(
+  server: ServerConnection,
+  query: string,
+  options: {
+    limit: number;
+    preferredFormat: AudioQualityFormat;
+    preferredBitrate: AudioBitrate;
+    signal?: AbortSignal;
+  }
+): Promise<Track[]> {
+  const { limit, preferredFormat, preferredBitrate, signal } = options;
+  const cleanBase = server.serverUrl.trim().replace(/\/$/, '');
+  const cfg = server.syncConfig || {};
+  const qLower = query.toLowerCase();
+
+  if (server.provider === 'plex') {
+    const authToken = (cfg.authToken || '').trim();
+    const clientId = (cfg.clientId || 'streambridge-web').trim();
+    if (!authToken) throw new Error('Jeton Plex manquant.');
+    const headers = {
+      Accept: 'application/json',
+      'X-Plex-Token': authToken,
+      'X-Plex-Client-Identifier': clientId,
+      'X-Plex-Product': 'StreamBridge',
+    };
+    const enc = encodeURIComponent(query);
+    type PlexItem = {
+      ratingKey?: string;
+      title?: string;
+      grandparentTitle?: string;
+      originalTitle?: string;
+      parentTitle?: string;
+      parentGenre?: string;
+      Genre?: Array<{ tag?: string }>;
+      year?: number;
+      parentYear?: number;
+      duration?: number;
+      addedAt?: number;
+      thumb?: string;
+      parentThumb?: string;
+      grandparentThumb?: string;
+      Media?: Array<{
+        audioCodec?: string;
+        bitrate?: number;
+        Part?: Array<{ key?: string; size?: number; container?: string }>;
+      }>;
+    };
+    const [directRes, hubsRes] = await Promise.all([
+      fetch(
+        `${cleanBase}/search?query=${enc}&type=10&X-Plex-Container-Start=0&X-Plex-Container-Size=${limit}`,
+        { headers, signal }
+      )
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null) as Promise<{
+        MediaContainer?: { Metadata?: PlexItem[] };
+      } | null>,
+      fetch(
+        `${cleanBase}/hubs/search?query=${enc}&limit=${Math.min(limit, 40)}&includeCollections=0`,
+        { headers, signal }
+      )
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null) as Promise<{
+        MediaContainer?: { Hub?: Array<{ type?: string; Metadata?: PlexItem[] }> };
+      } | null>,
+    ]);
+
+    const seen = new Map<string, Track>();
+    const pushItem = (item: PlexItem) => {
+      if (seen.size >= limit) return;
+      const part = item.Media?.[0]?.Part?.[0];
+      if (!part?.key || !item.ratingKey) return;
+      const rk = String(item.ratingKey);
+      const id = `plex-${rk}`;
+      if (seen.has(id)) return;
+      const thumb = item.parentThumb || item.thumb || item.grandparentThumb;
+      const rawFormat = (item.Media?.[0]?.audioCodec || part.container || preferredFormat).toUpperCase();
+      const format = rawFormat === 'M4A' || rawFormat === 'AAC' ? 'MP4' : rawFormat;
+      const genres = (item.Genre || [])
+        .map((g) => g.tag?.trim())
+        .filter((g): g is string => Boolean(g));
+      const serverAddedAt = parseServerTimestampMs(item.addedAt);
+      seen.set(id, {
+        id,
+        externalId: rk,
+        title: item.title || 'Piste Plex',
+        artist: item.grandparentTitle || item.originalTitle || 'Artiste Plex',
+        album: item.parentTitle || 'Plex Music',
+        duration: item.duration ? Math.round(item.duration / 1000) : 0,
+        sourceType: 'plex',
+        streamUrl: `${cleanBase}${part.key}${part.key.includes('?') ? '&' : '?'}X-Plex-Token=${encodeURIComponent(authToken)}`,
+        artworkUrl: thumb
+          ? `${cleanBase}${thumb}${thumb.includes('?') ? '&' : '?'}X-Plex-Token=${encodeURIComponent(authToken)}`
+          : undefined,
+        format,
+        bitrate: item.Media?.[0]?.bitrate
+          ? `${Math.max(item.Media[0].bitrate, preferredBitrate)} kbps`
+          : `${preferredBitrate} kbps`,
+        fileSize: part.size,
+        genre: genres[0] || item.parentGenre?.trim() || 'Plex Server',
+        genres: genres.length > 0 ? genres : undefined,
+        year: item.parentYear || item.year,
+        addedAt: serverAddedAt ?? Date.now(),
+        addedAtFromServer: serverAddedAt !== undefined,
+        serverId: server.id,
+        serverName: server.name,
+      });
+    };
+
+    for (const item of directRes?.MediaContainer?.Metadata || []) pushItem(item);
+    const albumKeys: string[] = [];
+    for (const hub of hubsRes?.MediaContainer?.Hub || []) {
+      if (hub.type === 'track') {
+        for (const item of hub.Metadata || []) pushItem(item);
+      } else if (hub.type === 'album') {
+        for (const item of hub.Metadata || []) {
+          if (item.ratingKey && albumKeys.length < 3) albumKeys.push(String(item.ratingKey));
+        }
+      }
+    }
+    if (seen.size < limit && albumKeys.length > 0) {
+      const albRes = await Promise.all(
+        albumKeys.map((k) =>
+          fetch(`${cleanBase}/library/metadata/${encodeURIComponent(k)}/children`, {
+            headers,
+            signal,
+          })
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null) as Promise<{
+            MediaContainer?: { Metadata?: PlexItem[] };
+          } | null>
+        )
+      );
+      for (const alb of albRes) {
+        for (const item of alb?.MediaContainer?.Metadata || []) pushItem(item);
+      }
+    }
+    return Array.from(seen.values());
+  }
+
+  if (server.provider === 'kodi') {
+    const rpcUrl = cleanBase.endsWith('/jsonrpc') ? cleanBase : `${cleanBase}/jsonrpc`;
+    const rootBase = cleanBase.replace(/\/jsonrpc$/, '');
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    };
+    const username = (cfg.username || '').trim();
+    const password = (cfg.password || '').trim();
+    if (username || password) {
+      headers.Authorization = `Basic ${btoa(`${username}:${password}`)}`;
+    }
+    const resp = await directRequestJson<{
+      result?: {
+        songs?: Array<{
+          songid: number;
+          title?: string;
+          label?: string;
+          artist?: string[];
+          album?: string;
+          duration?: number;
+          file?: string;
+          thumbnail?: string;
+          genre?: string[];
+          year?: number;
+          dateadded?: string;
+        }>;
+      };
+      error?: { message?: string };
+    }>(rpcUrl, {
+      method: 'POST',
+      headers,
+      timeoutMs: 10000,
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        method: 'AudioLibrary.GetSongs',
+        params: {
+          filter: {
+            or: [
+              { field: 'title', operator: 'contains', value: query },
+              { field: 'artist', operator: 'contains', value: query },
+              { field: 'album', operator: 'contains', value: query },
+              { field: 'genre', operator: 'contains', value: query },
+            ],
+          },
+          properties: ['title', 'artist', 'album', 'duration', 'file', 'thumbnail', 'genre', 'year', 'dateadded'],
+          limits: { start: 0, end: limit },
+        },
+        id: 1,
+      }),
+    });
+    if (resp.error) throw new Error(resp.error.message || 'Erreur Kodi.');
+    return (resp.result?.songs || [])
+      .filter((s) => Boolean(s.file))
+      .slice(0, limit)
+      .map((s) => {
+        const ext = s.file!.split('.').pop()?.toUpperCase();
+        const serverAddedAt = parseServerTimestampMs(s.dateadded);
+        return {
+          id: `kodi-${server.id.slice(0, 6)}-${s.songid}`,
+          externalId: String(s.songid),
+          title: s.title || s.label || 'Piste Kodi',
+          artist: Array.isArray(s.artist) && s.artist.length > 0 ? s.artist.join(', ') : 'Artiste Kodi',
+          album: s.album || 'Kodi AudioLibrary',
+          duration: s.duration || 0,
+          sourceType: 'kodi',
+          streamUrl: `${rootBase}/vfs/${encodeURIComponent(s.file!)}`,
+          artworkUrl: s.thumbnail ? `${rootBase}/image/${encodeURIComponent(s.thumbnail)}` : undefined,
+          format: ext && ext.length <= 5 ? ext : 'FLAC',
+          genre: Array.isArray(s.genre) && s.genre[0] ? s.genre[0] : 'Kodi',
+          genres: Array.isArray(s.genre) && s.genre.length > 0 ? s.genre : undefined,
+          year: s.year && s.year > 0 ? s.year : undefined,
+          addedAt: serverAddedAt ?? Date.now(),
+          addedAtFromServer: serverAddedAt !== undefined,
+          serverId: server.id,
+          serverName: server.name,
+        };
+      });
+  }
+
+  if (server.provider === 'subsonic') {
+    const username = (cfg.username || '').trim();
+    const password = (cfg.password || '').trim();
+    if (!username || !password) throw new Error('Identifiants Subsonic manquants.');
+    const u = new URL(`${cleanBase}/rest/search3.view`);
+    u.searchParams.set('u', username);
+    u.searchParams.set('p', password);
+    u.searchParams.set('v', '1.16.1');
+    u.searchParams.set('c', 'StreamBridge');
+    u.searchParams.set('f', 'json');
+    u.searchParams.set('query', query);
+    u.searchParams.set('songCount', String(limit));
+    u.searchParams.set('albumCount', '10');
+    u.searchParams.set('artistCount', '10');
+
+    const resp = await directRequestJson<{
+      'subsonic-response'?: {
+        status?: string;
+        error?: { message?: string };
+        searchResult3?: {
+          song?: Array<{
+            id: string;
+            title: string;
+            artist?: string;
+            album?: string;
+            duration?: number;
+            suffix?: string;
+            bitRate?: number;
+            size?: number;
+            coverArt?: string;
+            genre?: string;
+            year?: number;
+            created?: string;
+          }>;
+        };
+      };
+    }>(u.toString(), { timeoutMs: 10000 });
+    if (resp['subsonic-response']?.status === 'failed') {
+      throw new Error(resp['subsonic-response'].error?.message || 'Recherche Subsonic refusée.');
+    }
+    const buildSubAuth = (endpoint: string, id: string) => {
+      const su = new URL(`${cleanBase}/rest/${endpoint}`);
+      su.searchParams.set('u', username);
+      su.searchParams.set('p', password);
+      su.searchParams.set('v', '1.16.1');
+      su.searchParams.set('c', 'StreamBridge');
+      su.searchParams.set('id', id);
+      return su.toString();
+    };
+    return (resp['subsonic-response']?.searchResult3?.song || [])
+      .slice(0, limit)
+      .map((entry) => {
+        const serverAddedAt = parseServerTimestampMs(entry.created);
+        return {
+          id: `sub-${server.id.slice(0, 6)}-${entry.id}`,
+          externalId: entry.id,
+          title: entry.title,
+          artist: entry.artist || 'Artiste Subsonic',
+          album: entry.album || 'Subsonic',
+          duration: entry.duration || 0,
+          sourceType: 'subsonic',
+          streamUrl: buildSubAuth('stream.view', entry.id),
+          artworkUrl: entry.coverArt ? buildSubAuth('getCoverArt.view', entry.coverArt) : undefined,
+          format: (entry.suffix || 'MP3').toUpperCase(),
+          bitrate: entry.bitRate ? `${entry.bitRate} kbps` : undefined,
+          fileSize: entry.size,
+          genre: entry.genre?.trim() || 'Subsonic',
+          year: entry.year && entry.year > 0 ? entry.year : undefined,
+          addedAt: serverAddedAt ?? Date.now(),
+          addedAtFromServer: serverAddedAt !== undefined,
+          serverId: server.id,
+          serverName: server.name,
+        };
+      });
+  }
+
+  if (server.provider === 'playon') {
+    const token = (cfg.token || '').trim();
+    if (!token) throw new Error('Clé privée PlayOn manquante.');
+    let cached = directPlayOnCatalogCache.get(cleanBase);
+    if (!cached || Date.now() - cached.fetchedAt > DIRECT_PLAYON_CACHE_TTL_MS) {
+      const payload = await directRequestJson<{
+        serverName?: string;
+        tracks?: Array<Record<string, unknown>>;
+      }>(`${cleanBase}/api/integrations/streambridge/catalog`, {
+        headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+        timeoutMs: 12000,
+      });
+      const parsedTracks: Track[] = (Array.isArray(payload.tracks) ? payload.tracks : []).flatMap(
+        (tr) => {
+          const trackId =
+            typeof tr.id === 'string'
+              ? tr.id.trim()
+              : typeof tr.id === 'number' && Number.isFinite(tr.id)
+              ? String(tr.id)
+              : '';
+          const streamPath = typeof tr.streamPath === 'string' ? tr.streamPath : '';
+          if (
+            !trackId ||
+            typeof tr.title !== 'string' ||
+            !streamPath.startsWith('/api/integrations/streambridge/stream/')
+          ) {
+            return [];
+          }
+          const rawArt = extractPlayOnArtworkField(tr);
+          const resolvedArt = rawArt
+            ? /^https?:\/\//i.test(rawArt)
+              ? rawArt
+              : `${cleanBase}${rawArt.startsWith('/') ? rawArt : `/${rawArt}`}`
+            : undefined;
+          const serverAddedAt = extractPlayOnTrackTimestamp(tr);
+          return [
+            {
+              id: `playon-${trackId}`,
+              externalId: trackId,
+              title: tr.title,
+              artist: typeof tr.artist === 'string' ? tr.artist : 'Artiste inconnu',
+              album: typeof tr.album === 'string' ? tr.album : '',
+              duration: Number(tr.duration) || 0,
+              sourceType: 'playon',
+              streamUrl: `${cleanBase}${streamPath}`,
+              artworkUrl: resolvedArt,
+              format: 'ORIGINAL',
+              genre: typeof tr.genre === 'string' ? tr.genre : 'Musique',
+              year: Number(tr.year) || undefined,
+              addedAt: serverAddedAt ?? Date.now(),
+              addedAtFromServer: serverAddedAt !== undefined,
+              serverId: server.id,
+              serverName: payload.serverName || server.name,
+            },
+          ];
+        }
+      );
+      cached = {
+        fetchedAt: Date.now(),
+        serverName: payload.serverName || server.name,
+        tracks: parsedTracks,
+      };
+      directPlayOnCatalogCache.set(cleanBase, cached);
+      if (directPlayOnCatalogCache.size > 10) {
+        const oldestKey = directPlayOnCatalogCache.keys().next().value;
+        if (oldestKey) directPlayOnCatalogCache.delete(oldestKey);
+      }
+    }
+    return cached.tracks
+      .filter((t) => matchesSearchQuery(qLower, [t.title, t.artist, t.album, t.genre, t.year]))
+      .slice(0, limit);
+  }
+
+  if (server.provider === 'amazon') {
+    const token = (cfg.token || '').trim();
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const payload = await directRequestJson<{
+      playlists?: Array<{
+        name: string;
+        tracks?: Array<{
+          id?: string;
+          title: string;
+          artist?: string;
+          album?: string;
+          duration?: number;
+          streamUrl: string;
+          artworkUrl?: string;
+          format?: string;
+        }>;
+      }>;
+    }>(`${cleanBase}/playlists`, { headers, timeoutMs: 10000 });
+    const results: Track[] = [];
+    for (const pl of payload.playlists || []) {
+      for (const tr of pl.tracks || []) {
+        if (results.length >= limit) break;
+        if (!matchesSearchQuery(qLower, [tr.title, tr.artist, tr.album, pl.name])) continue;
+        results.push({
+          id: `amz-${server.id.slice(0, 6)}-${tr.id || `${tr.title}-${tr.artist || ''}`}`,
+          externalId: tr.id,
+          title: tr.title,
+          artist: tr.artist || 'Amazon Music',
+          album: tr.album || pl.name,
+          duration: tr.duration || 0,
+          sourceType: 'amazon',
+          streamUrl: tr.streamUrl.startsWith('/') ? `${cleanBase}${tr.streamUrl}` : tr.streamUrl,
+          artworkUrl: tr.artworkUrl,
+          format: tr.format || 'AAC',
+          genre: 'Amazon Music',
+          addedAt: Date.now(),
+          serverId: server.id,
+          serverName: server.name,
+        });
+      }
+    }
+    return results;
+  }
+
+  return [];
+}
+
+export async function searchConnectedServer(
+  server: ServerConnection,
+  query: string,
+  options: {
+    limit?: number;
+    preferredFormat?: AudioQualityFormat;
+    preferredBitrate?: AudioBitrate;
+    signal?: AbortSignal;
+  } = {}
+): Promise<ServerSearchResult> {
+  const cleanQuery = query.trim();
+  const limit = options.limit ?? 60;
+  const preferredFormat = options.preferredFormat ?? server.preferredFormat ?? 'mp3';
+  const preferredBitrate = options.preferredBitrate ?? server.preferredBitrate ?? 320;
+
+  if (cleanQuery.length < 2 || !server.serverUrl) {
+    return {
+      serverId: server.id,
+      serverName: server.name,
+      provider: server.provider,
+      tracks: [],
+    };
+  }
+
+  try {
+    let tracks: Track[] = [];
+    const preferDirect =
+      server.connectionMode === 'browser' ||
+      proxyBackendUnavailable ||
+      Boolean(getNativeMediaVolumePlugin());
+
+    if (!preferDirect) {
+      const backend = await tryBackendJson<{ connectionId?: string; tracks?: Track[] }>(
+        '/api/servers/search',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: options.signal,
+          body: JSON.stringify({
+            provider: server.provider,
+            serverUrl: server.serverUrl,
+            connectionId: server.connectionId,
+            query: cleanQuery,
+            limit,
+            preferredFormat,
+            preferredBitrate,
+            syncConfig: server.syncConfig || {},
+          }),
+        }
+      );
+
+      if (backend.available && backend.ok && backend.data) {
+        tracks = (backend.data.tracks || []).map((tr) => ({
+          ...tr,
+          serverId: server.id,
+          serverName: tr.serverName || server.name,
+        }));
+        return {
+          serverId: server.id,
+          serverName: server.name,
+          provider: server.provider,
+          tracks,
+        };
+      }
+
+      if (!backend.available) {
+        proxyBackendUnavailable = true;
+      }
+      // If proxy rejected (e.g. private LAN/Tailscale IP) or is unavailable, try direct request
+    }
+
+    if (options.signal?.aborted) {
+      return {
+        serverId: server.id,
+        serverName: server.name,
+        provider: server.provider,
+        tracks: [],
+      };
+    }
+
+    tracks = await searchServerDirect(server, cleanQuery, {
+      limit,
+      preferredFormat,
+      preferredBitrate,
+      signal: options.signal,
+    });
+
+    return {
+      serverId: server.id,
+      serverName: server.name,
+      provider: server.provider,
+      tracks,
+    };
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      return {
+        serverId: server.id,
+        serverName: server.name,
+        provider: server.provider,
+        tracks: [],
+      };
+    }
+    return {
+      serverId: server.id,
+      serverName: server.name,
+      provider: server.provider,
+      tracks: [],
+      error: err instanceof Error ? err.message : 'Serveur inaccessible.',
+    };
+  }
+}
+
+export async function searchAllConnectedServers(
+  servers: ServerConnection[],
+  query: string,
+  options: {
+    limitPerServer?: number;
+    preferredFormat?: AudioQualityFormat;
+    preferredBitrate?: AudioBitrate;
+    signal?: AbortSignal;
+  } = {}
+): Promise<ServerSearchResult[]> {
+  const cleanQuery = query.trim();
+  if (cleanQuery.length < 2 || servers.length === 0) return [];
+
+  const eligible = servers.filter(
+    (s) => Boolean(s.serverUrl?.trim()) && ['plex', 'kodi', 'subsonic', 'playon', 'amazon'].includes(s.provider)
+  );
+  if (eligible.length === 0) return [];
+
+  const settled = await Promise.allSettled(
+    eligible.map((srv) =>
+      searchConnectedServer(srv, cleanQuery, {
+        limit: options.limitPerServer ?? 60,
+        preferredFormat: options.preferredFormat,
+        preferredBitrate: options.preferredBitrate,
+        signal: options.signal,
+      })
+    )
+  );
+
+  return settled.map((res, idx) => {
+    const srv = eligible[idx];
+    if (res.status === 'fulfilled') return res.value;
+    return {
+      serverId: srv.id,
+      serverName: srv.name,
+      provider: srv.provider,
+      tracks: [],
+      error: res.reason instanceof Error ? res.reason.message : 'Erreur de recherche.',
+    };
+  });
+}
+
+

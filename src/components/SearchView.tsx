@@ -1,11 +1,23 @@
 import { memo, useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, Play, Search, X } from 'lucide-react';
-import { AudioSourceType, NavSection, Playlist, Track } from '../types/audio';
+import { ArrowLeft, Loader2, Play, Search, Server, X } from 'lucide-react';
+import {
+  AudioBitrate,
+  AudioQualityFormat,
+  AudioSourceType,
+  NavSection,
+  Playlist,
+  ServerConnection,
+  Track,
+} from '../types/audio';
+import { searchAllConnectedServers } from '../services/serverSync';
 import { TrackArtwork } from './TrackArtwork';
 import { TrackList } from './TrackList';
 
 interface SearchViewProps {
   tracks: Track[];
+  servers: ServerConnection[];
+  preferredFormat: AudioQualityFormat;
+  preferredBitrate: AudioBitrate;
   playlists: Playlist[];
   favoriteIds: string[];
   downloadingIds: Record<string, boolean>;
@@ -13,6 +25,7 @@ interface SearchViewProps {
   isPlaying: boolean;
   initialGenre?: string | null;
   onConsumeInitialGenre?: () => void;
+  onRegisterDiscoveredTracks?: (tracks: Track[]) => void;
   onPlayTrack: (track: Track, context?: Track[]) => void;
   onShufflePlay?: (contextTracks: Track[]) => void;
   onTogglePlayPause: () => void;
@@ -147,6 +160,9 @@ const GENRE_GRADIENTS = [
 
 export const SearchView = memo(function SearchView({
   tracks,
+  servers,
+  preferredFormat,
+  preferredBitrate,
   playlists,
   favoriteIds,
   downloadingIds,
@@ -154,6 +170,7 @@ export const SearchView = memo(function SearchView({
   isPlaying,
   initialGenre,
   onConsumeInitialGenre,
+  onRegisterDiscoveredTracks,
   onPlayTrack,
   onShufflePlay,
   onTogglePlayPause,
@@ -174,12 +191,74 @@ export const SearchView = memo(function SearchView({
   const [selectedGenre, setSelectedGenre] = useState<string>('all');
   const [showGenresFolder, setShowGenresFolder] = useState(false);
 
+  const [remoteTracks, setRemoteTracks] = useState<Track[]>([]);
+  const [isSearchingServers, setIsSearchingServers] = useState(false);
+  const [serverErrors, setServerErrors] = useState<Array<{ serverName: string; error: string }>>([]);
+
+  const targetServers = useMemo(() => {
+    const eligible = servers.filter((s) => Boolean(s.serverUrl?.trim()));
+    const filterSrc = selectedCategory?.filterSource;
+    if (filterSrc && SERVER_SOURCE_TYPES.has(filterSrc as AudioSourceType)) {
+      return eligible.filter((s) => s.provider === filterSrc);
+    }
+    if (filterSrc === 'library' || filterSrc === 'local' || filterSrc === 'offline' || filterSrc === 'favorites') {
+      return [];
+    }
+    return eligible;
+  }, [servers, selectedCategory]);
+
   useEffect(() => {
     if (initialGenre) {
       setSelectedGenre(initialGenre);
       onConsumeInitialGenre?.();
     }
   }, [initialGenre, onConsumeInitialGenre]);
+
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (trimmed.length < 2 || targetServers.length === 0) {
+      setRemoteTracks([]);
+      setServerErrors([]);
+      setIsSearchingServers(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    setIsSearchingServers(true);
+    setServerErrors([]);
+
+    const timer = window.setTimeout(() => {
+      void searchAllConnectedServers(targetServers, trimmed, {
+        limitPerServer: 60,
+        preferredFormat,
+        preferredBitrate,
+        signal: controller.signal,
+      }).then((results) => {
+        if (controller.signal.aborted) return;
+        const collected: Track[] = [];
+        const errors: Array<{ serverName: string; error: string }> = [];
+        for (const r of results) {
+          if (r.tracks.length > 0) {
+            collected.push(...r.tracks);
+          }
+          if (r.error) {
+            errors.push({ serverName: r.serverName, error: r.error });
+          }
+        }
+        if (collected.length > 0) {
+          onRegisterDiscoveredTracks?.(collected);
+        }
+        setRemoteTracks(collected);
+        setServerErrors(errors);
+        setIsSearchingServers(false);
+      });
+    }, 300);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [query, targetServers, preferredFormat, preferredBitrate, onRegisterDiscoveredTracks]);
 
   const genreStats = useMemo(() => {
     const map = new Map<string, { name: string; count: number }>();
@@ -220,9 +299,10 @@ export const SearchView = memo(function SearchView({
     Boolean(selectedCategory) ||
     selectedGenre !== 'all';
 
-  const matchingTracks = useMemo(() => {
+  const { matchingTracks, remoteAddedCount } = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return tracks.filter((t) => {
+
+    const passesFilters = (t: Track, fromRemote: boolean) => {
       if (selectedCategory?.filterSource) {
         if (selectedCategory.filterSource === 'offline' && !t.isOffline) return false;
         else if (
@@ -252,6 +332,7 @@ export const SearchView = memo(function SearchView({
       }
 
       if (!q) return hasActiveFilter;
+      if (fromRemote) return true;
 
       return (
         t.title.toLowerCase().includes(q) ||
@@ -263,9 +344,50 @@ export const SearchView = memo(function SearchView({
         (t.year && String(t.year).includes(q)) ||
         (t.format && t.format.toLowerCase().includes(q))
       );
-    });
+    };
+
+    const localMatches = tracks.filter((t) => passesFilters(t, false));
+    if (!q || remoteTracks.length === 0) {
+      return { matchingTracks: localMatches, remoteAddedCount: 0 };
+    }
+
+    const seenIds = new Set(tracks.map((t) => t.id));
+    const seenExt = new Set<string>();
+    const seenMeta = new Set<string>();
+    for (const t of tracks) {
+      if (t.externalId) seenExt.add(`${t.sourceType}:${t.serverId || ''}:${t.externalId}`);
+      if (t.serverId) {
+        seenMeta.add(
+          `${t.serverId}:${t.title.trim().toLowerCase()}:${t.artist.trim().toLowerCase()}`
+        );
+      }
+    }
+
+    const extraRemote: Track[] = [];
+    for (const rt of remoteTracks) {
+      if (!passesFilters(rt, true)) continue;
+      const extKey = rt.externalId
+        ? `${rt.sourceType}:${rt.serverId || ''}:${rt.externalId}`
+        : '';
+      const metaKey = rt.serverId
+        ? `${rt.serverId}:${rt.title.trim().toLowerCase()}:${rt.artist.trim().toLowerCase()}`
+        : '';
+      if (seenIds.has(rt.id)) continue;
+      if (extKey && seenExt.has(extKey)) continue;
+      if (metaKey && seenMeta.has(metaKey)) continue;
+      seenIds.add(rt.id);
+      if (extKey) seenExt.add(extKey);
+      if (metaKey) seenMeta.add(metaKey);
+      extraRemote.push(rt);
+    }
+
+    return {
+      matchingTracks: [...localMatches, ...extraRemote],
+      remoteAddedCount: extraRemote.length,
+    };
   }, [
     tracks,
+    remoteTracks,
     query,
     selectedCategory,
     selectedGenre,
@@ -288,6 +410,8 @@ export const SearchView = memo(function SearchView({
     setSelectedCategory(null);
     setSelectedGenre('all');
     setShowGenresFolder(false);
+    setRemoteTracks([]);
+    setServerErrors([]);
   };
 
   return (
@@ -390,26 +514,47 @@ export const SearchView = memo(function SearchView({
         </section>
       ) : (
         <div className="space-y-6">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-xs sm:text-sm text-zinc-300">
-              <span className="font-display text-base sm:text-lg font-bold text-white">
-                {selectedCategory
-                  ? selectedCategory.label
-                  : selectedGenre !== 'all'
-                  ? selectedGenre
-                  : 'Résultats'}
-              </span>
-              {selectedCategory && selectedGenre !== 'all' && <span>· {selectedGenre}</span>}
-              <span className="text-zinc-400 font-mono-tabular">
-                · {matchingTracks.length} titre{matchingTracks.length > 1 ? 's' : ''}
-              </span>
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm text-zinc-300">
+                <span className="font-display text-base sm:text-lg font-bold text-white">
+                  {selectedCategory
+                    ? selectedCategory.label
+                    : selectedGenre !== 'all'
+                    ? selectedGenre
+                    : 'Résultats'}
+                </span>
+                {selectedCategory && selectedGenre !== 'all' && <span>· {selectedGenre}</span>}
+                <span className="text-zinc-400 font-mono-tabular">
+                  · {matchingTracks.length} titre{matchingTracks.length > 1 ? 's' : ''}
+                </span>
+                {isSearchingServers && (
+                  <span className="inline-flex items-center gap-1.5 text-xs text-amber-300">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    Recherche sur {targetServers.length} serveur{targetServers.length > 1 ? 's' : ''}…
+                  </span>
+                )}
+                {!isSearchingServers && remoteAddedCount > 0 && (
+                  <span className="inline-flex items-center gap-1 text-xs text-zinc-400">
+                    <Server className="w-3.5 h-3.5 text-amber-400" />
+                    dont {remoteAddedCount} sur serveur{targetServers.length > 1 ? 's' : ''}
+                  </span>
+                )}
+              </div>
+              <button
+                onClick={clearAllFilters}
+                className="text-xs font-medium text-amber-400 hover:text-amber-300"
+              >
+                Réinitialiser les filtres
+              </button>
             </div>
-            <button
-              onClick={clearAllFilters}
-              className="text-xs font-medium text-amber-400 hover:text-amber-300"
-            >
-              Réinitialiser les filtres
-            </button>
+
+            {!isSearchingServers && serverErrors.length > 0 && (
+              <p className="text-xs text-zinc-400">
+                Serveur{serverErrors.length > 1 ? 's' : ''} non joignable{serverErrors.length > 1 ? 's' : ''} :{' '}
+                {serverErrors.map((e) => e.serverName).join(', ')}
+              </p>
+            )}
           </div>
 
           {matchingPlaylists.length > 0 && (

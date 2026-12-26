@@ -76,6 +76,7 @@ export function App() {
   const [activeSection, setActiveSection] = useState<NavSection>('home');
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [playlistSearchQuery, setPlaylistSearchQuery] = useState('');
   const [pendingSearchGenre, setPendingSearchGenre] = useState<string | null>(null);
 
   const [isProviderSheetOpen, setIsProviderSheetOpen] = useState(false);
@@ -171,6 +172,25 @@ export function App() {
       .map((id) => tracksById.get(id))
       .filter((t): t is Track => Boolean(t));
   }, [selectedPlaylistId, activePlaylist, player.tracks, favoriteIdSet, player.offlineTracks, tracksById]);
+
+  useEffect(() => {
+    setPlaylistSearchQuery('');
+  }, [selectedPlaylistId]);
+
+  const filteredPlaylistTracks = useMemo(() => {
+    const q = playlistSearchQuery.trim().toLowerCase();
+    if (!q) return playlistTracks;
+    return playlistTracks.filter(
+      (track) =>
+        (track.title || '').toLowerCase().includes(q) ||
+        (track.artist || '').toLowerCase().includes(q) ||
+        (track.album || '').toLowerCase().includes(q) ||
+        (track.genre && track.genre.toLowerCase().includes(q)) ||
+        (Array.isArray(track.genres) &&
+          track.genres.some((g) => g.toLowerCase().includes(q))) ||
+        (track.year && String(track.year).includes(q))
+    );
+  }, [playlistTracks, playlistSearchQuery]);
 
   const syncPopHistoryIfState = useCallback((stateKey: 'sbNav' | 'sbOverlay') => {
     if (typeof window === 'undefined' || !window.history) return;
@@ -649,6 +669,9 @@ export function App() {
               <Suspense fallback={<ViewFallback />}>
                 <SearchView
                   tracks={player.tracks}
+                  servers={player.servers}
+                  preferredFormat={player.preferredFormat}
+                  preferredBitrate={player.preferredBitrate}
                   playlists={player.playlists}
                   favoriteIds={player.favoriteIds}
                   downloadingIds={player.downloadingIds}
@@ -656,6 +679,7 @@ export function App() {
                   isPlaying={player.isPlaying}
                   initialGenre={pendingSearchGenre}
                   onConsumeInitialGenre={handleConsumeInitialGenre}
+                  onRegisterDiscoveredTracks={player.registerDiscoveredTracks}
                   onPlayTrack={handlePlayFromNonPlaylist}
                   onShufflePlay={handleShuffleFromNonPlaylist}
                   onTogglePlayPause={handleTogglePlayPause}
@@ -957,8 +981,48 @@ export function App() {
                   </div>
                 )}
 
+                {playlistTracks.length > 0 && (
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+                    <div className="relative flex-1 max-w-md">
+                      <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={playlistSearchQuery}
+                        onChange={(e) => setPlaylistSearchQuery(e.target.value)}
+                        placeholder={`Rechercher dans « ${
+                          selectedPlaylistId === 'favorites'
+                            ? 'Titres likés'
+                            : selectedPlaylistId === 'offline'
+                            ? 'Titres hors ligne'
+                            : selectedPlaylistId === RECENT_SERVER_PLAYLIST_ID
+                            ? 'Ajouts récents'
+                            : activePlaylist?.name ?? 'cette playlist'
+                        } »…`}
+                        aria-label="Rechercher dans cette playlist"
+                        className="w-full h-10 pl-10 pr-9 rounded-xl bg-white/[0.06] border border-white/10 text-sm text-white placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-amber-500/70 focus:border-amber-500/60 transition-colors"
+                      />
+                      {playlistSearchQuery && (
+                        <button
+                          type="button"
+                          onClick={() => setPlaylistSearchQuery('')}
+                          aria-label="Effacer la recherche de la playlist"
+                          className="absolute right-2 top-1/2 -translate-y-1/2 w-6 h-6 rounded-md flex items-center justify-center text-zinc-400 hover:text-white hover:bg-white/10 transition-colors"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                    {playlistSearchQuery.trim() && (
+                      <span className="text-xs text-zinc-400 font-mono-tabular whitespace-nowrap">
+                        {filteredPlaylistTracks.length} / {playlistTracks.length} titre
+                        {playlistTracks.length > 1 ? 's' : ''}
+                      </span>
+                    )}
+                  </div>
+                )}
+
                 <TrackList
-                  tracks={playlistTracks}
+                  tracks={filteredPlaylistTracks}
                   currentTrackId={player.currentTrack?.id ?? null}
                   isPlaying={player.isPlaying}
                   favoriteIds={player.favoriteIds}
@@ -966,7 +1030,9 @@ export function App() {
                   downloadingIds={player.downloadingIds}
                   activePlaylistId={selectedPlaylistId}
                   emptyTitle={
-                    selectedPlaylistId === 'favorites'
+                    playlistSearchQuery.trim()
+                      ? 'Aucun titre trouvé dans cette playlist'
+                      : selectedPlaylistId === 'favorites'
                       ? 'Aucun titre liké'
                       : selectedPlaylistId === 'offline'
                       ? 'Aucun titre hors ligne'
@@ -975,7 +1041,9 @@ export function App() {
                       : 'Cette playlist est vide'
                   }
                   emptySubtitle={
-                    selectedPlaylistId === RECENT_SERVER_PLAYLIST_ID
+                    playlistSearchQuery.trim()
+                      ? 'Essayez un autre mot-clé ou effacez la recherche.'
+                      : selectedPlaylistId === RECENT_SERVER_PLAYLIST_ID
                       ? 'Connectez ou synchronisez un serveur pour remplir automatiquement ce dossier.'
                       : 'Ajoutez des morceaux ou synchronisez vos playlists Plex, Kodi ou Amazon Music.'
                   }

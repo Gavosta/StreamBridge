@@ -1496,6 +1496,39 @@ export function useStreamBridge() {
   const vaultHydratedRef = useRef(false);
   const playbackIntentIdRef = useRef(0);
   const pendingProxyCheckRef = useRef(false);
+  const ephemeralTracksRef = useRef<Map<string, Track>>(new Map());
+
+  const registerDiscoveredTracks = useCallback((incoming: Track[]) => {
+    if (!Array.isArray(incoming) || incoming.length === 0) return;
+    const map = ephemeralTracksRef.current;
+    for (const tr of incoming) {
+      if (tr?.id) {
+        map.set(tr.id, tr);
+      }
+    }
+    if (map.size > 600) {
+      const excess = map.size - 600;
+      let removed = 0;
+      for (const k of map.keys()) {
+        if (removed >= excess) break;
+        map.delete(k);
+        removed++;
+      }
+    }
+  }, []);
+
+  const ensureTrackPersisted = useCallback((trackOrId: Track | string): Track | null => {
+    const id = typeof trackOrId === 'string' ? trackOrId : trackOrId.id;
+    const existing = stateRef.current.tracks.find((t) => t.id === id);
+    if (existing) return existing;
+    const candidate =
+      typeof trackOrId === 'string' ? ephemeralTracksRef.current.get(id) ?? null : trackOrId;
+    if (!candidate) return null;
+    ephemeralTracksRef.current.set(id, candidate);
+    stateRef.current.tracks = [candidate, ...stateRef.current.tracks];
+    setTracks((prev) => (prev.some((t) => t.id === id) ? prev : [candidate, ...prev]));
+    return candidate;
+  }, []);
 
   const buildVaultSnapshot = useCallback((): StreamBridgeVaultPayload => {
     const s = stateRef.current;
@@ -1826,8 +1859,8 @@ export function useStreamBridge() {
       }
       if (playbackContextIdsRef.current.length > 0) {
         const ctxTracks = playbackContextIdsRef.current
-          .map((id) => playableById.get(id))
-          .filter((t): t is Track => Boolean(t));
+          .map((id) => playableById.get(id) ?? ephemeralTracksRef.current.get(id))
+          .filter((t): t is Track => Boolean(t && (!t.needsRelink || t.isOffline)));
         if (ctxTracks.length > 0) return ctxTracks;
       }
       return Array.from(playableById.values());
@@ -1931,9 +1964,12 @@ export function useStreamBridge() {
           return next;
         });
       }
-      const syncArt = getCachedOfflineArtworkUrlSync(track.id);
+      const persistedTrack = ensureTrackPersisted(track) ?? track;
+      const syncArt = getCachedOfflineArtworkUrlSync(persistedTrack.id);
       const activeTrack =
-        syncArt && syncArt !== track.artworkUrl ? { ...track, artworkUrl: syncArt } : track;
+        syncArt && syncArt !== persistedTrack.artworkUrl
+          ? { ...persistedTrack, artworkUrl: syncArt }
+          : persistedTrack;
 
       const resumeAt = !activeTrack.isLive && startTimeSec > 0 ? startTimeSec : 0;
 
@@ -1962,7 +1998,10 @@ export function useStreamBridge() {
       const nextIds = stateRef.current.queueIds.slice(0, 2);
       const nextCandidateId = nextIds[0];
       if (nextCandidateId) {
-        const nextCandidate = allTracks.find((t) => t.id === nextCandidateId) || null;
+        const nextCandidate =
+          allTracks.find((t) => t.id === nextCandidateId) ??
+          ephemeralTracksRef.current.get(nextCandidateId) ??
+          null;
         audioEngine.prewarmTrack(nextCandidate);
       }
       for (const qid of nextIds) {
@@ -2013,6 +2052,11 @@ export function useStreamBridge() {
       const playableById = new Map<string, Track>();
       for (const t of allTracks) {
         if (!t.needsRelink || t.isOffline) {
+          playableById.set(t.id, t);
+        }
+      }
+      for (const t of ephemeralTracksRef.current.values()) {
+        if (!playableById.has(t.id) && (!t.needsRelink || t.isOffline)) {
           playableById.set(t.id, t);
         }
       }
@@ -2122,7 +2166,8 @@ export function useStreamBridge() {
       const nextHist = hist.slice(0, -1);
       historyIdsRef.current = nextHist;
       setHistoryIds(nextHist);
-      const prevTrack = allTracks.find((t) => t.id === prevId);
+      const prevTrack =
+        allTracks.find((t) => t.id === prevId) ?? ephemeralTracksRef.current.get(prevId);
       if (prevTrack) {
         playTrackInternal(prevTrack, false);
         return;
@@ -2447,15 +2492,20 @@ export function useStreamBridge() {
     audioEngine.setPlaybackRate(rate);
   }, []);
 
-  const toggleFavorite = useCallback((trackId: string) => {
-    setFavoriteIds((prev) =>
-      prev.includes(trackId) ? prev.filter((id) => id !== trackId) : [...prev, trackId]
-    );
-  }, []);
+  const toggleFavorite = useCallback(
+    (trackId: string) => {
+      ensureTrackPersisted(trackId);
+      setFavoriteIds((prev) =>
+        prev.includes(trackId) ? prev.filter((id) => id !== trackId) : [...prev, trackId]
+      );
+    },
+    [ensureTrackPersisted]
+  );
 
   const addToQueue = useCallback(
     (trackId: string, playNextPos = false) => {
-      const target = tracks.find((t) => t.id === trackId);
+      const target =
+        tracks.find((t) => t.id === trackId) ?? ensureTrackPersisted(trackId);
       if (!target) return;
       setQueueIds((prev) => {
         const filtered = prev.filter((id) => id !== trackId);
@@ -2468,7 +2518,7 @@ export function useStreamBridge() {
         'success'
       );
     },
-    [tracks, pushToast]
+    [tracks, ensureTrackPersisted, pushToast]
   );
 
   const removeFromQueue = useCallback((trackId: string) => {
@@ -2691,7 +2741,8 @@ export function useStreamBridge() {
         if (ownsBackgroundService) {
           await startBackgroundCacheService(1, track.title);
         }
-        const { targetTrack, authHeaders } = getPlayOnCacheTarget(track);
+        const persistedTrack = ensureTrackPersisted(track) ?? track;
+        const { targetTrack, authHeaders } = getPlayOnCacheTarget(persistedTrack);
         if (!authHeaders) {
           await ensureProxyConnection(targetTrack, stateRef.current.servers);
         }
@@ -2760,7 +2811,7 @@ export function useStreamBridge() {
       for (const id of trackIds) {
         if (seen.has(id)) continue;
         seen.add(id);
-        const tr = initialTrackMap.get(id);
+        const tr = initialTrackMap.get(id) ?? ensureTrackPersisted(id);
         if (tr && !tr.isLive) uniqueTargets.push(tr);
       }
 
@@ -4392,6 +4443,7 @@ export function useStreamBridge() {
     (playlistId: string, trackId: string) => {
       const pl = stateRef.current.playlists.find((p) => p.id === playlistId);
       if (!pl) return;
+      ensureTrackPersisted(trackId);
       if (pl.trackIds.includes(trackId)) {
         pushToast(`Déjà présent dans "${pl.name}".`, 'info');
         return;
@@ -4411,7 +4463,7 @@ export function useStreamBridge() {
       void syncPlaylistToPlayOnServers(updatedPlaylist);
       pushToast(`Ajouté à "${pl.name}".`, 'success');
     },
-    [pushToast, syncPlaylistToPlayOnServers]
+    [ensureTrackPersisted, pushToast, syncPlaylistToPlayOnServers]
   );
 
   const removeTrackFromPlaylist = useCallback(
@@ -4464,7 +4516,7 @@ export function useStreamBridge() {
   const queueTracks = useMemo(
     () =>
       queueIds
-        .map((id) => tracksById.get(id))
+        .map((id) => tracksById.get(id) ?? ephemeralTracksRef.current.get(id))
         .filter((t): t is Track => Boolean(t)),
     [queueIds, tracksById]
   );
@@ -4634,6 +4686,7 @@ export function useStreamBridge() {
     setOtaAutoCheck,
     dismissToast,
     playTrack,
+    registerDiscoveredTracks,
     shufflePlayTracks,
     togglePlayPause,
     playNext,
