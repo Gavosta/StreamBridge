@@ -12,7 +12,12 @@ if (!fs.existsSync(pkgDir)) {
   process.exit(0);
 }
 
-for (const fileName of ['MediaVolumePlugin.java', 'OfflineCacheService.java', 'MediaPlaybackService.java']) {
+for (const fileName of [
+  'MediaVolumePlugin.java',
+  'OfflineCacheService.java',
+  'MediaPlaybackService.java',
+  'MediaButtonIntentReceiver.java',
+]) {
   const src = path.join(root, 'android-native', fileName);
   const dst = path.join(pkgDir, fileName);
   if (fs.existsSync(src)) {
@@ -44,6 +49,7 @@ import android.content.pm.PackageInfo;
 import android.os.Build;
 import android.os.Bundle;
 import android.webkit.RenderProcessGoneDetail;
+import android.webkit.WebSettings;
 import android.webkit.WebView;
 import androidx.activity.OnBackPressedCallback;
 import com.getcapacitor.BridgeActivity;
@@ -252,13 +258,24 @@ public class MainActivity extends BridgeActivity {
     registerPlugin(MediaVolumePlugin.class);
     super.onCreate(savedInstanceState);
 
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && getBridge() != null && getBridge().getWebView() != null) {
+    if (getBridge() != null && getBridge().getWebView() != null) {
       final WebView webView = getBridge().getWebView();
       try {
-        webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
+        WebSettings settings = webView.getSettings();
+        settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+        settings.setDomStorageEnabled(true);
+        settings.setDatabaseEnabled(true);
+        settings.setMediaPlaybackRequiresUserGesture(false);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+          settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+          webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
+        }
       } catch (Exception ignored) {
       }
-      getBridge().setWebViewClient(new BridgeWebViewClient(getBridge()) {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        getBridge().setWebViewClient(new BridgeWebViewClient(getBridge()) {
         @Override
         public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
           runOnUiThread(() -> {
@@ -267,9 +284,10 @@ public class MainActivity extends BridgeActivity {
             } catch (Exception ignored) {
             }
           });
-          return true;
-        }
-      });
+            return true;
+          }
+        });
+      }
     }
 
     getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
@@ -360,9 +378,16 @@ if (fs.existsSync(manifestPath)) {
     manifest = manifest.replace('<application', `${permTags}\n\n    <application`);
   }
 
-  const servicesToAdd = [];
+  if (manifest.includes('<application') && !manifest.includes('android:usesCleartextTraffic=')) {
+    manifest = manifest.replace(
+      '<application',
+      '<application android:usesCleartextTraffic="true"'
+    );
+  }
+
+  const componentsToAdd = [];
   if (!manifest.includes('OfflineCacheService')) {
-    servicesToAdd.push(
+    componentsToAdd.push(
       '        <service\n' +
       '            android:name="com.gavosta.streambridge.OfflineCacheService"\n' +
       '            android:exported="false"\n' +
@@ -370,20 +395,31 @@ if (fs.existsSync(manifestPath)) {
     );
   }
   if (!manifest.includes('MediaPlaybackService')) {
-    servicesToAdd.push(
+    componentsToAdd.push(
       '        <service\n' +
       '            android:name="com.gavosta.streambridge.MediaPlaybackService"\n' +
       '            android:exported="false"\n' +
       '            android:foregroundServiceType="mediaPlayback" />'
     );
   }
-  if (servicesToAdd.length > 0 && manifest.includes('</application>')) {
+  if (!manifest.includes('MediaButtonIntentReceiver')) {
+    componentsToAdd.push(
+      '        <receiver\n' +
+      '            android:name="com.gavosta.streambridge.MediaButtonIntentReceiver"\n' +
+      '            android:exported="true">\n' +
+      '            <intent-filter>\n' +
+      '                <action android:name="android.intent.action.MEDIA_BUTTON" />\n' +
+      '            </intent-filter>\n' +
+      '        </receiver>'
+    );
+  }
+  if (componentsToAdd.length > 0 && manifest.includes('</application>')) {
     manifest = manifest.replace(
       '</application>',
-      `${servicesToAdd.join('\n')}\n    </application>`
+      `${componentsToAdd.join('\n')}\n    </application>`
     );
   }
 
   fs.writeFileSync(manifestPath, manifest, 'utf8');
-  console.log('Patched AndroidManifest.xml with foreground dataSync & mediaPlayback services.');
+  console.log('Patched AndroidManifest.xml with foreground services & media button receiver.');
 }

@@ -25,4 +25,4 @@ npm install
 npm run dev
 ```
 
-The development server runs on `http://0.0.0.0:3000`.
+The development server runs on `http://0.0.0.0:4178` (override with `PORT=<port>` or `--port <port>`).

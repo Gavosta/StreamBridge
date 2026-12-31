@@ -45,7 +45,6 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,woff,woff2}'],
-        globIgnores: ['assets/aistudio/**'],
         runtimeCaching: [
           {
             urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -94,7 +93,8 @@ export default defineConfig({
   },
   server: {
     host: '0.0.0.0',
-    port: 3000,
+    port: Number(process.env.PORT) || 4178,
+    strictPort: false,
     allowedHosts: true,
     hmr: false,
     ws: false,

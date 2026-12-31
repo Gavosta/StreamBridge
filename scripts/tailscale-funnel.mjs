@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const port = Number.parseInt(process.env.PORT || '3000', 10);
+const port = Number.parseInt(process.env.PORT || '4178', 10);
 const password =
   process.env.STREAMBRIDGE_REMOTE_ACCESS_PASSWORD || randomBytes(24).toString('base64url');
 const tailscaleCommand = process.platform === 'win32' ? 'tailscale.exe' : 'tailscale';

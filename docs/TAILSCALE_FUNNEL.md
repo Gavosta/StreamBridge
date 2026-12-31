@@ -27,7 +27,7 @@ Ouvrez PowerShell, Terminal ou votre terminal préféré dans le dossier du proj
 npm install
 ```
 
-Fermez toute autre instance de StreamBridge qui occupe déjà le port 3000. Le script va compiler l’application et démarrer un serveur web de production protégé.
+Fermez toute autre instance de StreamBridge qui occupe déjà le port 4178. Le script va compiler l’application et démarrer un serveur web de production protégé.
 
 ## 3. Démarrer le Funnel
 
@@ -83,7 +83,7 @@ Si une configuration Funnel reste active après un arrêt forcé du terminal, ut
 | --- | --- |
 | « Tailscale absent ou déconnecté » | Ouvrez le client Tailscale, connectez le PC au tailnet et relancez la commande. Vérifiez que la commande `tailscale status` fonctionne. |
 | Funnel refuse de démarrer ou permission refusée | Demandez à l’administrateur du tailnet d’autoriser Funnel pour ce nœud dans la politique d’accès. |
-| Le port 3000 ne démarre pas | Fermez l’application StreamBridge ou un autre serveur qui utilise le port. Vous pouvez choisir un autre port avec `PORT=3100` avant la commande (PowerShell : `$env:PORT = "3100"`). |
+| Le port 4178 ne démarre pas | Fermez l’application StreamBridge ou un autre serveur qui utilise le port. Vous pouvez choisir un autre port avec `PORT=4200` avant la commande (PowerShell : `$env:PORT = "4200"`). |
 | Le navigateur affiche une fenêtre de connexion en boucle | Utilisez le nom `streambridge` et le mot de passe affiché dans le terminal. Supprimez les anciens identifiants enregistrés par le navigateur en cas de changement. |
 | L’URL ne répond pas | Gardez le terminal ouvert, vérifiez l’accès Internet du PC hôte et consultez `tailscale funnel status`. |
 | L’application ne se charge pas | Vérifiez la fin de la compilation `npm run build` et redémarrez `npm run funnel`. |
@@ -93,6 +93,6 @@ Si une configuration Funnel reste active après un arrêt forcé du terminal, ut
 - **Funnel est public.** L’URL n’est pas une protection; toute personne qui la connaît peut essayer de se connecter.
 - Le serveur protège la page, les API StreamBridge et les flux audio par authentification HTTP Basic lorsqu’il est démarré par `npm run funnel`. Le navigateur conserve parfois ces identifiants.
 - Funnel chiffre le transport avec HTTPS, mais le mot de passe reste une information sensible. Ne le partagez pas et arrêtez Funnel quand vous n’en avez plus besoin.
-- Ne lancez pas `tailscale funnel 3000` séparément pour exposer un serveur StreamBridge qui n’a pas été lancé avec le script sécurisé.
+- Ne lancez pas `tailscale funnel 4178` séparément pour exposer un serveur StreamBridge qui n’a pas été lancé avec le script sécurisé.
 - Le PC hôte doit rester allumé et connecté à Internet. Les performances audio dépendent de sa connexion montante.
 - Le script `npm run funnel` est prévu pour un clone de développement du projet avec ses dépendances. Il ne démarre pas automatiquement depuis une installation mobile ni depuis l’application Electron empaquetée.

@@ -7,8 +7,26 @@ import { Readable } from 'node:stream';
 import express from 'express';
 import type { Request, Response } from 'express';
 
-const PORT = Number(process.env.PORT) || 3000;
-const HOST = '0.0.0.0';
+function readCliArg(name: string): string | undefined {
+  const args = process.argv.slice(2);
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === name && args[i + 1]) return args[i + 1];
+    if (arg.startsWith(`${name}=`)) return arg.slice(name.length + 1);
+  }
+  return undefined;
+}
+
+const DEFAULT_PORT = 4178;
+const cliPort = readCliArg('--port');
+const cliHost = readCliArg('--host');
+const hasExplicitPort = Boolean(cliPort || process.env.PORT);
+const parsedPort = Number(cliPort || process.env.PORT);
+const PORT =
+  Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535
+    ? parsedPort
+    : DEFAULT_PORT;
+const HOST = cliHost || process.env.HOST || '0.0.0.0';
 const APP_ROOT = process.env.STREAMBRIDGE_ROOT
   ? path.resolve(process.env.STREAMBRIDGE_ROOT)
   : process.cwd();
@@ -3813,9 +3831,24 @@ export class ErrorOverlay {
     });
   }
 
-  app.listen(PORT, HOST, () => {
-    console.log(`StreamBridge server listening on http://${HOST}:${PORT}`);
-  });
+  const startListening = (targetPort: number, allowFallback: boolean) => {
+    const server = app.listen(targetPort, HOST, () => {
+      const addr = server.address();
+      const boundPort = addr && typeof addr === 'object' ? addr.port : targetPort;
+      console.log(`StreamBridge server listening on http://${HOST}:${boundPort}`);
+    });
+    server.on('error', (err: NodeJS.ErrnoException) => {
+      if (err.code === 'EADDRINUSE' && allowFallback) {
+        console.warn(`Port ${targetPort} déjà utilisé — sélection automatique d’un port libre...`);
+        startListening(0, false);
+        return;
+      }
+      console.error(`Impossible de démarrer StreamBridge sur ${HOST}:${targetPort}:`, err.message);
+      process.exitCode = 1;
+    });
+  };
+
+  startListening(PORT, !hasExplicitPort);
 }
 
 void createApp();

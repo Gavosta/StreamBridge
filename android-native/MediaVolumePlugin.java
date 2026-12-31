@@ -64,6 +64,8 @@ public class MediaVolumePlugin extends Plugin {
   private ScheduledFuture<?> activePinTask;
   private ExecutorService otaExecutor;
   private ExecutorService downloadExecutor;
+  private ExecutorService vaultExecutor;
+  private final Object vaultLock = new Object();
 
   @Override
   public void load() {
@@ -139,6 +141,15 @@ public class MediaVolumePlugin extends Plugin {
     if (downloadExecutor != null) {
       downloadExecutor.shutdownNow();
       downloadExecutor = null;
+    }
+    if (vaultExecutor != null) {
+      vaultExecutor.shutdown();
+      try {
+        vaultExecutor.awaitTermination(1500, TimeUnit.MILLISECONDS);
+      } catch (InterruptedException ignored) {
+        Thread.currentThread().interrupt();
+      }
+      vaultExecutor = null;
     }
     if (volumeObserver != null) {
       getContext().getContentResolver().unregisterContentObserver(volumeObserver);
@@ -520,6 +531,7 @@ public class MediaVolumePlugin extends Plugin {
       conn.setInstanceFollowRedirects(false);
       conn.setConnectTimeout(20000);
       conn.setReadTimeout(60000);
+      conn.setUseCaches(false);
       conn.setRequestProperty("User-Agent", "StreamBridge-Android-OTA/1.2");
       conn.setRequestProperty("Accept", "application/octet-stream, application/zip, */*");
       try {
@@ -542,7 +554,7 @@ public class MediaVolumePlugin extends Plugin {
         }
         try (InputStream in = new BufferedInputStream(conn.getInputStream());
              FileOutputStream out = new FileOutputStream(targetFile)) {
-          byte[] buf = new byte[16384];
+          byte[] buf = new byte[32768];
           int read;
           while ((read = in.read(buf)) != -1) {
             out.write(buf, 0, read);
@@ -564,7 +576,9 @@ public class MediaVolumePlugin extends Plugin {
       throw new IOException("Impossible de créer le dossier OTA temporaire.");
     }
     String destCanonical = destDir.getCanonicalPath();
-    byte[] buf = new byte[16384];
+    byte[] buf = new byte[32768];
+    long totalExtracted = 0L;
+    final long maxExtractedBytes = 250L * 1024L * 1024L;
     try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(new FileInputStream(zipFile)))) {
       ZipEntry entry;
       while ((entry = zis.getNextEntry()) != null) {
@@ -602,6 +616,10 @@ public class MediaVolumePlugin extends Plugin {
           try (FileOutputStream fos = new FileOutputStream(outFile)) {
             int len;
             while ((len = zis.read(buf)) != -1) {
+              totalExtracted += len;
+              if (totalExtracted > maxExtractedBytes) {
+                throw new IOException("Archive OTA trop volumineuse après décompression.");
+              }
               fos.write(buf, 0, len);
             }
           }
@@ -1195,7 +1213,7 @@ public class MediaVolumePlugin extends Plugin {
               InputStream in = new BufferedInputStream(conn.getInputStream());
               FileOutputStream out = new FileOutputStream(tempFile)
             ) {
-              byte[] buf = new byte[16384];
+              byte[] buf = new byte[32768];
               int read;
               while ((read = in.read(buf)) != -1) {
                 out.write(buf, 0, read);
@@ -1274,82 +1292,99 @@ public class MediaVolumePlugin extends Plugin {
   private static final String VAULT_FILE_NAME = "streambridge-vault.json";
   private static final String VAULT_PREFS = "StreamBridgeVaultPrefs";
 
+  private synchronized ExecutorService ensureVaultExecutor() {
+    if (vaultExecutor == null || vaultExecutor.isShutdown()) {
+      vaultExecutor = Executors.newSingleThreadExecutor();
+    }
+    return vaultExecutor;
+  }
+
   @PluginMethod
-  public synchronized void savePersistentVault(PluginCall call) {
-    String data = call.getString("data", "");
+  public void savePersistentVault(PluginCall call) {
+    final String data = call.getString("data", "");
     if (data == null || data.isEmpty()) {
       call.reject("Données du coffre manquantes");
       return;
     }
-    try {
-      File vaultFile = new File(getContext().getFilesDir(), VAULT_FILE_NAME);
-      File tempFile = new File(getContext().getFilesDir(), VAULT_FILE_NAME + ".tmp");
-      try (FileOutputStream fos = new FileOutputStream(tempFile)) {
-        fos.write(data.getBytes(StandardCharsets.UTF_8));
-        fos.getFD().sync();
-      }
-      if (!tempFile.renameTo(vaultFile)) {
-        try (FileOutputStream fos = new FileOutputStream(vaultFile)) {
-          fos.write(data.getBytes(StandardCharsets.UTF_8));
-          fos.getFD().sync();
-        }
-        //noinspection ResultOfMethodCallIgnored
-        tempFile.delete();
-      }
+    final Context appContext = getContext().getApplicationContext();
+    ensureVaultExecutor().execute(() -> {
+      synchronized (vaultLock) {
+        try {
+          File vaultFile = new File(appContext.getFilesDir(), VAULT_FILE_NAME);
+          File tempFile = new File(appContext.getFilesDir(), VAULT_FILE_NAME + ".tmp");
+          try (FileOutputStream fos = new FileOutputStream(tempFile)) {
+            fos.write(data.getBytes(StandardCharsets.UTF_8));
+            fos.getFD().sync();
+          }
+          if (!tempFile.renameTo(vaultFile)) {
+            try (FileOutputStream fos = new FileOutputStream(vaultFile)) {
+              fos.write(data.getBytes(StandardCharsets.UTF_8));
+              fos.getFD().sync();
+            }
+            //noinspection ResultOfMethodCallIgnored
+            tempFile.delete();
+          }
 
-      try {
-        JSONObject parsed = new JSONObject(data);
-        SharedPreferences vaultPrefs = getContext().getSharedPreferences(VAULT_PREFS, Context.MODE_PRIVATE);
-        SharedPreferences.Editor editor = vaultPrefs.edit();
-        if (parsed.has("updatedAt")) {
-          editor.putLong("updatedAt", parsed.optLong("updatedAt", System.currentTimeMillis()));
-        }
-        if (parsed.has("servers")) {
-          editor.putString("serversJson", parsed.getJSONArray("servers").toString());
-        }
-        if (parsed.has("playlists")) {
-          editor.putString("playlistsJson", parsed.getJSONArray("playlists").toString());
-        }
-        if (parsed.has("githubRepo")) {
-          editor.putString("githubRepo", parsed.optString("githubRepo", "Gavosta/StreamBridge"));
-        }
-        if (parsed.has("plexClientId")) {
-          editor.putString("plexClientId", parsed.optString("plexClientId", ""));
-        }
-        editor.apply();
-      } catch (Exception ignored) {
-      }
+          try {
+            JSONObject parsed = new JSONObject(data);
+            SharedPreferences vaultPrefs = appContext.getSharedPreferences(VAULT_PREFS, Context.MODE_PRIVATE);
+            SharedPreferences.Editor editor = vaultPrefs.edit();
+            if (parsed.has("updatedAt")) {
+              editor.putLong("updatedAt", parsed.optLong("updatedAt", System.currentTimeMillis()));
+            }
+            if (parsed.has("servers")) {
+              editor.putString("serversJson", parsed.getJSONArray("servers").toString());
+            }
+            if (parsed.has("playlists")) {
+              editor.putString("playlistsJson", parsed.getJSONArray("playlists").toString());
+            }
+            if (parsed.has("githubRepo")) {
+              editor.putString("githubRepo", parsed.optString("githubRepo", "Gavosta/StreamBridge"));
+            }
+            if (parsed.has("plexClientId")) {
+              editor.putString("plexClientId", parsed.optString("plexClientId", ""));
+            }
+            editor.apply();
+          } catch (Exception ignored) {
+          }
 
-      JSObject res = new JSObject();
-      res.put("ok", true);
-      call.resolve(res);
-    } catch (Exception ex) {
-      call.reject(ex.getMessage() != null ? ex.getMessage() : "Erreur sauvegarde coffre natif.");
-    }
+          JSObject res = new JSObject();
+          res.put("ok", true);
+          call.resolve(res);
+        } catch (Exception ex) {
+          call.reject(ex.getMessage() != null ? ex.getMessage() : "Erreur sauvegarde coffre natif.");
+        }
+      }
+    });
   }
 
   @PluginMethod
-  public synchronized void loadPersistentVault(PluginCall call) {
-    try {
-      File vaultFile = new File(getContext().getFilesDir(), VAULT_FILE_NAME);
-      File targetFile = vaultFile.isFile() ? vaultFile : new File(getContext().getFilesDir(), VAULT_FILE_NAME + ".tmp");
-      String data = null;
-      if (targetFile.isFile() && targetFile.length() > 0) {
-        data = readUtf8Bounded(targetFile, 32 * 1024 * 1024);
+  public void loadPersistentVault(PluginCall call) {
+    final Context appContext = getContext().getApplicationContext();
+    ensureVaultExecutor().execute(() -> {
+      synchronized (vaultLock) {
+        try {
+          File vaultFile = new File(appContext.getFilesDir(), VAULT_FILE_NAME);
+          File targetFile = vaultFile.isFile() ? vaultFile : new File(appContext.getFilesDir(), VAULT_FILE_NAME + ".tmp");
+          String data = null;
+          if (targetFile.isFile() && targetFile.length() > 0) {
+            data = readUtf8Bounded(targetFile, 32 * 1024 * 1024);
+          }
+          SharedPreferences vaultPrefs = appContext.getSharedPreferences(VAULT_PREFS, Context.MODE_PRIVATE);
+          JSObject res = new JSObject();
+          res.put("data", data != null && !data.isEmpty() ? data : null);
+          res.put("updatedAt", vaultPrefs.getLong("updatedAt", 0L));
+          res.put("serversFallback", vaultPrefs.getString("serversJson", null));
+          res.put("playlistsFallback", vaultPrefs.getString("playlistsJson", null));
+          res.put("githubRepoFallback", vaultPrefs.getString("githubRepo", null));
+          res.put("plexClientIdFallback", vaultPrefs.getString("plexClientId", null));
+          call.resolve(res);
+        } catch (Exception ex) {
+          JSObject res = new JSObject();
+          res.put("data", null);
+          call.resolve(res);
+        }
       }
-      SharedPreferences vaultPrefs = getContext().getSharedPreferences(VAULT_PREFS, Context.MODE_PRIVATE);
-      JSObject res = new JSObject();
-      res.put("data", data != null && !data.isEmpty() ? data : null);
-      res.put("updatedAt", vaultPrefs.getLong("updatedAt", 0L));
-      res.put("serversFallback", vaultPrefs.getString("serversJson", null));
-      res.put("playlistsFallback", vaultPrefs.getString("playlistsJson", null));
-      res.put("githubRepoFallback", vaultPrefs.getString("githubRepo", null));
-      res.put("plexClientIdFallback", vaultPrefs.getString("plexClientId", null));
-      call.resolve(res);
-    } catch (Exception ex) {
-      JSObject res = new JSObject();
-      res.put("data", null);
-      call.resolve(res);
-    }
+    });
   }
 }

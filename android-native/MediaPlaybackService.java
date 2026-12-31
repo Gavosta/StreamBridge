@@ -20,6 +20,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.view.KeyEvent;
 import java.util.concurrent.atomic.AtomicReference;
 
 public class MediaPlaybackService extends Service {
@@ -44,7 +45,7 @@ public class MediaPlaybackService extends Service {
     void onMediaControl(String action, long seekPositionMs);
   }
 
-  private static final long PAUSE_LOCK_GRACE_MS = 15 * 60 * 1000L;
+  private static final long PAUSE_LOCK_GRACE_MS = 3 * 60 * 1000L;
   private static final AtomicReference<MediaPlaybackService> instanceRef = new AtomicReference<>(null);
   private static final AtomicReference<ControlListener> controlListenerRef = new AtomicReference<>(null);
   private static final Object pendingControlLock = new Object();
@@ -63,6 +64,7 @@ public class MediaPlaybackService extends Service {
 
   private MediaSession mediaSession;
   private volatile boolean foregroundStarted = false;
+  private String lastNotifSignature = "";
   private PowerManager.WakeLock wakeLock;
   private WifiManager.WifiLock wifiLock;
   private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -452,7 +454,10 @@ public class MediaPlaybackService extends Service {
       if (wifiLock == null) {
         WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
         if (wm != null) {
-          wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "StreamBridge:PlaybackWifiLock");
+          int wifiMode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+            ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+          wifiLock = wm.createWifiLock(wifiMode, "StreamBridge:PlaybackWifiLock");
           wifiLock.setReferenceCounted(false);
         }
       }
@@ -516,16 +521,26 @@ public class MediaPlaybackService extends Service {
       scheduleLockReleaseIfPaused();
     }
     updateMediaSessionState(isPlaying, isBuffering, title, artist, album, durationMs, positionMs);
-    Notification notification = buildNotification(isPlaying, isBuffering, title, artist, album);
-    if (!foregroundStarted) {
-      ensureForegroundNotification(notification);
-    }
-    try {
-      NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-      if (nm != null) {
-        nm.notify(NOTIFICATION_ID, notification);
+    String notifSignature =
+      (isPlaying ? "1" : "0") + "|" +
+      (isBuffering ? "1" : "0") + "|" +
+      (title != null ? title : "") + "|" +
+      (artist != null ? artist : "") + "|" +
+      (album != null ? album : "");
+    if (!foregroundStarted || !notifSignature.equals(lastNotifSignature)) {
+      Notification notification = buildNotification(isPlaying, isBuffering, title, artist, album);
+      if (!foregroundStarted) {
+        ensureForegroundNotification(notification);
+      } else {
+        try {
+          NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+          if (nm != null) {
+            nm.notify(NOTIFICATION_ID, notification);
+          }
+        } catch (Exception ignored) {
+        }
       }
-    } catch (Exception ignored) {
+      lastNotifSignature = notifSignature;
     }
   }
 
@@ -534,6 +549,7 @@ public class MediaPlaybackService extends Service {
     playingNow = false;
     bufferingNow = false;
     foregroundStarted = false;
+    lastNotifSignature = "";
     releaseLocks();
     if (mediaSession != null) {
       try {
@@ -585,6 +601,49 @@ public class MediaPlaybackService extends Service {
       shutdownService();
       return START_NOT_STICKY;
     }
+    if (Intent.ACTION_MEDIA_BUTTON.equals(action) && intent != null) {
+      if (!foregroundStarted) {
+        ensureForegroundNotification(
+          buildNotification(playingNow, bufferingNow, lastTitle, lastArtist, lastAlbum)
+        );
+      }
+      KeyEvent ke = Build.VERSION.SDK_INT >= 33
+        ? intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent.class)
+        : getLegacyKeyEvent(intent);
+      if (ke != null && ke.getAction() == KeyEvent.ACTION_DOWN) {
+        switch (ke.getKeyCode()) {
+          case KeyEvent.KEYCODE_MEDIA_PLAY:
+            acquireLocks();
+            dispatchControl("play", -1L);
+            break;
+          case KeyEvent.KEYCODE_MEDIA_PAUSE:
+          case KeyEvent.KEYCODE_MEDIA_STOP:
+            dispatchControl("pause", -1L);
+            break;
+          case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+          case KeyEvent.KEYCODE_HEADSETHOOK:
+            if (playingNow) {
+              dispatchControl("pause", -1L);
+            } else {
+              acquireLocks();
+              dispatchControl("play", -1L);
+            }
+            break;
+          case KeyEvent.KEYCODE_MEDIA_NEXT:
+            acquireLocks();
+            dispatchControl("next", -1L);
+            break;
+          case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
+            acquireLocks();
+            dispatchControl("previous", -1L);
+            break;
+          default:
+            break;
+        }
+      }
+      return sessionActive ? START_STICKY : START_NOT_STICKY;
+    }
+
     if (ACTION_TOGGLE.equals(action) || ACTION_NEXT.equals(action) || ACTION_PREV.equals(action)) {
       if (!foregroundStarted) {
         ensureForegroundNotification(
@@ -690,6 +749,11 @@ public class MediaPlaybackService extends Service {
       mediaSession = null;
     }
     super.onDestroy();
+  }
+
+  @SuppressWarnings("deprecation")
+  private static KeyEvent getLegacyKeyEvent(Intent intent) {
+    return intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
   }
 
   @Override

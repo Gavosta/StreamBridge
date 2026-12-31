@@ -122,7 +122,7 @@ export function TailscaleSettingsPanel() {
             reste inchangé lorsqu’il est lancé sans ce script.
           </li>
           <li>
-            Si le port 3000 est déjà utilisé, fermez l’autre serveur StreamBridge ou choisissez
+            Si le port 4178 est déjà utilisé, fermez l’autre serveur StreamBridge ou choisissez
             un port libre avant le lancement.
           </li>
         </ul>

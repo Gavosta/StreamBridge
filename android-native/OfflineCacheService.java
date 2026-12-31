@@ -164,7 +164,7 @@ public class OfflineCacheService extends Service {
         }
       }
       if (wakeLock != null && !wakeLock.isHeld()) {
-        wakeLock.acquire(6 * 60 * 60 * 1000L);
+        wakeLock.acquire(2 * 60 * 60 * 1000L);
       }
     } catch (Exception ignored) {
     }
@@ -173,7 +173,10 @@ public class OfflineCacheService extends Service {
       if (wifiLock == null) {
         WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
         if (wm != null) {
-          wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "StreamBridge:OfflineCacheWifiLock");
+          int wifiMode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+            ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+          wifiLock = wm.createWifiLock(wifiMode, "StreamBridge:OfflineCacheWifiLock");
           wifiLock.setReferenceCounted(false);
         }
       }

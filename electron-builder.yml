@@ -1,5 +1,6 @@
 appId: com.gavosta.streambridge
 productName: StreamBridge
+compression: normal
 directories:
   output: release-builds
 files:
@@ -10,11 +11,14 @@ files:
   - public/ota-manifest.json
   - server.ts
   - package.json
+  - "!dist/assets/aistudio/**/*"
+  - "!**/*.map"
 asar: true
 npmRebuild: false
 buildDependenciesFromSource: false
 win:
   icon: public/pwa-512x512.png
+  requestedExecutionLevel: asInvoker
   signAndEditExecutable: false
   target:
     - target: nsis
@@ -26,6 +30,10 @@ win:
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
+  createDesktopShortcut: always
+  shortcutName: StreamBridge
+  deleteAppDataOnUninstall: false
+  runAfterFinish: true
   artifactName: StreamBridge-Setup-${version}.exe
 portable:
   artifactName: StreamBridge-Portable-${version}.exe
